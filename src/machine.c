@@ -364,7 +364,10 @@ static int is_bad_line(uint16_t raster_line, uint8_t d011) {
 
 static void render_character_column(a64_machine *machine, uint32_t x_column,
                                     uint32_t y_pixel) {
-  const uint8_t glyph_row = (uint8_t)(y_pixel & 7U);
+  const uint8_t y_scroll =
+      (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
+  const uint8_t glyph_row =
+      (uint8_t)((y_pixel + UINT32_C(8) - (uint32_t)y_scroll) & UINT32_C(0x07));
   const uint8_t code = machine->vic.matrix[x_column];
   const uint8_t color = machine->vic.matrix_color[x_column];
   const uint8_t bank = machine->vic.bank;
@@ -577,6 +580,9 @@ a64_status a64_machine_reset(a64_machine *machine) {
   a64_cpu6510_reset(machine);
   machine->irq_asserted = 0U;
   machine->nmi_pending = 0U;
+  machine->cpu_halt_cycle = 0U;
+  machine->cpu_halt_observed = 0U;
+  machine->cpu_halt_trace = (a64_trace_event){0};
   machine->guest_cycles = 0U;
   machine->frame_cycle = 0U;
   machine->audio_phase = 0U;
@@ -627,6 +633,7 @@ static void apply_input_event(a64_machine *machine) {
 
 static void machine_cycle(a64_machine *machine, int16_t *audio,
                           size_t *audio_index) {
+  const uint8_t cpu_was_halted = machine->cpu.halted;
   const uint16_t raster_line =
       (uint16_t)(machine->frame_cycle / A64_PAL_CYCLES_PER_LINE);
   const uint32_t raster_cycle =
@@ -675,6 +682,11 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
       (uint8_t)(machine->vic.registers[0x19U] & UINT8_C(0x0F));
   machine->current_trace.sid_phase = machine->sid.phase;
   machine->current_trace.sid_envelope = machine->sid.envelope;
+  if (cpu_was_halted == 0U && machine->cpu.halted != 0U) {
+    machine->cpu_halt_observed = 1U;
+    machine->cpu_halt_cycle = machine->guest_cycles;
+    machine->cpu_halt_trace = machine->current_trace;
+  }
   a64_machine_trace_commit(machine);
   ++machine->guest_cycles;
   ++machine->frame_cycle;
