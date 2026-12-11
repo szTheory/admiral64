@@ -83,6 +83,9 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_cpy_abs PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_inc_abs COMMAND open_firmware_test --inc-abs)
   set_tests_properties(open_firmware_inc_abs PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_zp_index
+    COMMAND open_firmware_test --zp-index)
+  set_tests_properties(open_firmware_zp_index PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_vic_scroll
     COMMAND open_firmware_test --vic-y-scroll)
   set_tests_properties(open_firmware_vic_scroll PROPERTIES TIMEOUT 5)
