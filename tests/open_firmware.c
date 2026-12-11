@@ -556,6 +556,114 @@ done:
   return ok;
 }
 
+static int make_indy_machine(a64_machine **out_machine,
+                             uint8_t basic[A64_BASIC_ROM_BYTES],
+                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                             uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xB1); /* LDA ($10),Y at $FCE2 */
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_lda_indirect_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_indy_machine(&crossing, basic, kernal,
+                                           character),
+                         "page-crossing indirect,Y image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x0010U] = UINT8_C(0xF8);
+  crossing->bus.ram[0x0011U] = UINT8_C(0x20);
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing indirect,Y completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.y = UINT8_C(0x10);
+  crossing->cpu.a = UINT8_C(0x33);
+  crossing->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 6U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.pc == UINT16_C(0xFCE4) &&
+                             crossing->cpu.a == UINT8_C(0x80) &&
+                             crossing->cpu.p == UINT8_C(0xA4) &&
+                             a64_machine_guest_cycles(crossing) == 8U,
+                         "indirect,Y reads target after a page-cross dummy cycle")) {
+    report_cpu_stop(crossing, "LDA indirect,Y did not complete page crossing");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0011),
+        UINT16_C(0x2008), UINT16_C(0x2108)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xB1), UINT8_C(0x10),
+        UINT8_C(0xF8), UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x80)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(crossing, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "indirect,Y pointer and crossed-page reads are ordered")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_indy_machine(&same_page, basic, kernal,
+                                           character),
+                         "same-page indirect,Y image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x0010U] = UINT8_C(0x00);
+  same_page->bus.ram[0x0011U] = UINT8_C(0x21);
+  same_page->bus.ram[0x2108U] = UINT8_C(0x5A);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page indirect,Y completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.y = UINT8_C(0x08);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 5U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->cpu.pc == UINT16_C(0xFCE4) &&
+                             same_page->cpu.a == UINT8_C(0x5A) &&
+                             a64_machine_guest_cycles(same_page) == 7U &&
+                             a64_machine_test_trace_count(same_page) == 7U,
+                         "same-page indirect,Y skips the extra read cycle")) {
+    report_cpu_stop(same_page, "same-page LDA indirect,Y did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
 static int make_cmpx_machine(a64_machine **out_machine,
                              uint8_t basic[A64_BASIC_ROM_BYTES],
                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -1565,6 +1673,13 @@ int main(int argc, char **argv) {
     const int passed = test_sty_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_sty: zero-page store witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--lda-indy") == 0) {
+    const int passed = test_lda_indirect_y();
+    if (passed != 0) {
+      (void)puts("open_firmware_indy: pointer and indexed-read witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
