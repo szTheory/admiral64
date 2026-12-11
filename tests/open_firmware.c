@@ -953,6 +953,79 @@ done:
   return ok;
 }
 
+static int test_sty_zero_page(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xA0); /* LDY #$27 */
+  kernal[0x1CE3U] = UINT8_C(0x27);
+  kernal[0x1CE4U] = UINT8_C(0x84); /* STY $01 */
+  kernal[0x1CE5U] = UINT8_C(0x01);
+  kernal[0x1CE6U] = UINT8_C(0x84); /* STY $00 */
+  kernal[0x1CE7U] = UINT8_C(0x00);
+  kernal[0x1CE8U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic zero-page STY reset image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 10U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE8) &&
+                             machine->cpu.y == UINT8_C(0x27) &&
+                             machine->cpu.p == UINT8_C(0x24) &&
+                             machine->bus.cpu_port_data == UINT8_C(0x27) &&
+                             machine->bus.cpu_port_ddr == UINT8_C(0x27),
+                         "STY zero-page writes Y to CPU port and DDR without flags")) {
+    report_cpu_stop(machine, "STY zero-page did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[10] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0xFCE5),
+        UINT16_C(0x0001), UINT16_C(0xFCE6), UINT16_C(0xFCE7),
+        UINT16_C(0x0000)};
+    static const uint8_t values[10] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xA0), UINT8_C(0x27),
+        UINT8_C(0x84), UINT8_C(0x01), UINT8_C(0x27), UINT8_C(0x84),
+        UINT8_C(0x00), UINT8_C(0x27)};
+    static const uint8_t phases[10] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_WRITE, A64_CPU_PHASE_OPCODE_FETCH,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DATA_WRITE};
+    size_t index;
+    for (index = 0U; index < 10U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "STY zero-page uses operand and write bus cycles")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int make_stay_machine(a64_machine **out_machine,
                              uint8_t basic[A64_BASIC_ROM_BYTES],
                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -1485,6 +1558,13 @@ int main(int argc, char **argv) {
     const int passed = test_cpx_absolute();
     if (passed != 0) {
       (void)puts("open_firmware_cpx: absolute compare witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sty-zp") == 0) {
+    const int passed = test_sty_zero_page();
+    if (passed != 0) {
+      (void)puts("open_firmware_sty: zero-page store witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
