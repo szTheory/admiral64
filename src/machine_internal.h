@@ -1,0 +1,169 @@
+#ifndef ADMIRAL64_MACHINE_INTERNAL_H
+#define ADMIRAL64_MACHINE_INTERNAL_H
+
+#include <admiral64/machine.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define A64_TRACE_CAPACITY A64_PAL_CYCLES_PER_FRAME
+#define A64_DISPLAY_X UINT32_C(32)
+#define A64_DISPLAY_Y UINT32_C(36)
+#define A64_DISPLAY_FIRST_RASTER UINT32_C(56)
+
+typedef enum a64_bus_owner {
+  A64_BUS_OWNER_NONE = 0,
+  A64_BUS_OWNER_CPU = 1,
+  A64_BUS_OWNER_VIC = 2
+} a64_bus_owner;
+
+typedef enum a64_cpu_phase {
+  A64_CPU_PHASE_NONE = 0,
+  A64_CPU_PHASE_RESET_VECTOR,
+  A64_CPU_PHASE_OPCODE_FETCH,
+  A64_CPU_PHASE_OPERAND,
+  A64_CPU_PHASE_DATA_READ,
+  A64_CPU_PHASE_DATA_WRITE,
+  A64_CPU_PHASE_DUMMY_READ,
+  A64_CPU_PHASE_STACK,
+  A64_CPU_PHASE_IRQ_VECTOR,
+  A64_CPU_PHASE_NMI_VECTOR
+} a64_cpu_phase;
+
+typedef struct a64_trace_event {
+  uint64_t guest_cycle;
+  uint16_t address;
+  uint8_t value;
+  uint8_t requested_phase;
+  uint8_t owner;
+  uint8_t ba_low;
+  uint8_t aec_low;
+  uint8_t irq_asserted;
+  uint8_t nmi_pending;
+} a64_trace_event;
+
+typedef enum a64_cpu_state {
+  A64_CPU_RESET_LOW = 0,
+  A64_CPU_RESET_HIGH,
+  A64_CPU_FETCH,
+  A64_CPU_IMMEDIATE,
+  A64_CPU_ABSOLUTE_LOW,
+  A64_CPU_ABSOLUTE_HIGH,
+  A64_CPU_DATA_READ,
+  A64_CPU_DATA_WRITE,
+  A64_CPU_BRANCH_OFFSET,
+  A64_CPU_BRANCH_DUMMY,
+  A64_CPU_IMPLIED,
+  A64_CPU_IRQ_DUMMY_ONE,
+  A64_CPU_IRQ_DUMMY_TWO,
+  A64_CPU_IRQ_PUSH_HIGH,
+  A64_CPU_IRQ_PUSH_LOW,
+  A64_CPU_IRQ_PUSH_STATUS,
+  A64_CPU_IRQ_VECTOR_LOW,
+  A64_CPU_IRQ_VECTOR_HIGH,
+  A64_CPU_RTI_DUMMY,
+  A64_CPU_RTI_STACK_DUMMY,
+  A64_CPU_RTI_STATUS,
+  A64_CPU_RTI_LOW,
+  A64_CPU_RTI_HIGH,
+  A64_CPU_HALTED
+} a64_cpu_state;
+
+typedef struct a64_cpu {
+  uint16_t pc;
+  uint16_t effective_address;
+  uint8_t a;
+  uint8_t x;
+  uint8_t y;
+  uint8_t p;
+  uint8_t sp;
+  uint8_t opcode;
+  uint8_t operand_low;
+  uint8_t operand_high;
+  uint8_t irq_vector_low;
+  uint8_t state;
+  uint8_t phase;
+  uint8_t halted;
+  uint8_t nmi_seen;
+} a64_cpu;
+
+typedef struct a64_cia {
+  uint8_t registers[16];
+  uint16_t timer_a_latch;
+  uint16_t timer_b_latch;
+  uint16_t timer_a;
+  uint16_t timer_b;
+  uint8_t icr_flags;
+  uint8_t icr_mask;
+  uint8_t irq;
+} a64_cia;
+
+typedef struct a64_sid {
+  uint8_t registers[32];
+  uint32_t phase;
+  uint16_t frequency;
+  uint16_t envelope;
+  uint8_t gate;
+  uint8_t attack;
+  uint8_t release;
+  uint8_t waveform;
+} a64_sid;
+
+typedef struct a64_bus {
+  uint8_t *basic_rom;
+  uint8_t *kernal_rom;
+  uint8_t *character_rom;
+  uint8_t ram[65536];
+  uint8_t color_ram[1024];
+  uint8_t cpu_port_ddr;
+  uint8_t cpu_port_data;
+} a64_bus;
+
+typedef struct a64_vic {
+  uint8_t registers[64];
+  uint8_t border_color;
+  uint8_t background_color;
+  uint8_t matrix[40];
+  uint8_t matrix_color[40];
+  uint8_t frame[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
+  uint16_t raster_line;
+  uint8_t raster_irq_latched;
+} a64_vic;
+
+struct a64_machine {
+  a64_allocate_fn allocate;
+  a64_deallocate_fn deallocate;
+  void *allocator_context;
+  a64_bus bus;
+  a64_vic vic;
+  a64_cpu cpu;
+  a64_cia cia1;
+  a64_cia cia2;
+  a64_sid sid;
+  uint64_t guest_cycles;
+  uint32_t frame_cycle;
+  uint8_t irq_asserted;
+  uint8_t nmi_pending;
+  uint8_t trace_enabled;
+  size_t trace_count;
+  a64_trace_event trace[A64_TRACE_CAPACITY];
+  a64_trace_event current_trace;
+};
+
+uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address);
+void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value);
+uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address);
+void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
+                       uint8_t aec_low);
+void a64_cpu6510_reset(a64_machine *machine);
+void a64_cia_tick(a64_machine *machine);
+void a64_sid_tick(a64_machine *machine);
+void a64_machine_trace_commit(a64_machine *machine);
+
+/* Test-only, read-only scheduler witness; intentionally not in the installed
+ * public include tree. */
+size_t a64_machine_test_trace_count(const a64_machine *machine);
+int a64_machine_test_trace_get(const a64_machine *machine, size_t index,
+                               a64_trace_event *out_event);
+
+#endif
