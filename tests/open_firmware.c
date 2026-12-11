@@ -3925,6 +3925,8 @@ static int verify_ready_glyphs(const a64_machine *machine,
       {0xBBU, 0xBBU, 0xBBU},
   };
   uint8_t frame[FRAME_BYTES];
+  const uint8_t y_scroll =
+      (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
   size_t index;
   if (a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
                                    FRAME_STRIDE) != A64_OK) {
@@ -3933,7 +3935,8 @@ static int verify_ready_glyphs(const a64_machine *machine,
   for (index = 0U; index < READY_CELLS; ++index) {
     const uint32_t x = A64_DISPLAY_X +
                        ((uint32_t)checkpoint->column + (uint32_t)index) * 8U;
-    const uint32_t y = A64_DISPLAY_Y + (uint32_t)checkpoint->row * 8U;
+    const uint32_t y = A64_DISPLAY_Y + (uint32_t)checkpoint->row * 8U +
+                       (uint32_t)y_scroll;
     const uint8_t code = ready_codes[index];
     const uint8_t color = (uint8_t)(machine->bus.color_ram[
         ((size_t)checkpoint->row * 40U + checkpoint->column + index) &
@@ -3957,6 +3960,20 @@ static int verify_ready_glyphs(const a64_machine *machine,
         if (rgb[0] != palette[expected_color][0] ||
             rgb[1] != palette[expected_color][1] ||
             rgb[2] != palette[expected_color][2]) {
+          (void)fprintf(stderr,
+                        "READY pixel mismatch screen=(%u,%u) cell=%zu"
+                        " code=$%02X matrix=$%02X d011=$%02X d018=$%02X"
+                        " raster=%u glyph=(%u,%u)"
+                        " bits=$%02X color=%u bg=%u expected=%02X/%02X/%02X"
+                        " actual=%02X/%02X/%02X\n",
+                        checkpoint->row, checkpoint->column, index, code,
+                        machine->vic.matrix[checkpoint->column + index],
+                        machine->vic.registers[0x11U],
+                        machine->vic.registers[0x18U],
+                        machine->vic.raster_line, glyph_x, glyph_y, bits,
+                        expected_color, background, palette[expected_color][0],
+                        palette[expected_color][1], palette[expected_color][2],
+                        rgb[0], rgb[1], rgb[2]);
           return 0;
         }
       }
@@ -4002,9 +4019,32 @@ static int boot_to_ready(a64_machine *machine,
       return 0;
     }
     if (find_ready_screen(machine, &row, &column, checkpoint->screen)) {
+      uint16_t refreshed_row = 0U;
+      uint16_t refreshed_column = 0U;
+      if (frame + 2U > 300U) {
+        report_cpu_stop(machine, "READY pixel refresh would exceed frame budget");
+        return require_condition(0,
+                                 "READY glyph frame completes within 300 PAL frames");
+      }
+      if (a64_machine_advance_cycles(
+              machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) != A64_OK) {
+        report_cpu_stop(machine, "could not advance READY pixel refresh frame");
+        return 0;
+      }
+      if (machine->cpu.halted != 0U) {
+        report_cpu_stop(machine, "firmware stopped during READY pixel refresh");
+        return 0;
+      }
+      if (!find_ready_screen(machine, &refreshed_row, &refreshed_column,
+                             checkpoint->screen) ||
+          refreshed_row != row || refreshed_column != column) {
+        report_cpu_stop(machine, "READY screen changed during pixel refresh");
+        return require_condition(0,
+                                 "READY screen persists through full raster refresh");
+      }
       checkpoint->guest_cycle = a64_machine_guest_cycles(machine);
-      checkpoint->row = row;
-      checkpoint->column = column;
+      checkpoint->row = refreshed_row;
+      checkpoint->column = refreshed_column;
       if (!require_condition(
               a64_machine_copy_frame_rgb24(machine, checkpoint->frame,
                                            sizeof(checkpoint->frame),
@@ -4022,6 +4062,97 @@ static int boot_to_ready(a64_machine *machine,
   }
   report_cpu_stop(machine, "300 PAL-frame READY budget exhausted");
   return require_condition(0, "firmware reaches guest-generated BASIC READY");
+}
+
+static int frame_pixel_is(const uint8_t *frame, uint32_t x, uint32_t y,
+                          uint8_t red, uint8_t green, uint8_t blue) {
+  const size_t offset = ((size_t)y * (size_t)A64_FRAME_WIDTH + x) * 3U;
+  return frame[offset] == red && frame[offset + 1U] == green &&
+         frame[offset + 2U] == blue;
+}
+
+static int test_vic_y_scroll(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t frame[FRAME_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  character[8U] = UINT8_C(0x80);
+  character[15U] = UINT8_C(0x01);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic VIC scroll image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0400U] = UINT8_C(0x01);
+  machine->bus.color_ram[0] = UINT8_C(0x01);
+  machine->vic.registers[0x11U] = UINT8_C(0x18);
+  machine->vic.registers[0x18U] = UINT8_C(0x14);
+  machine->vic.background_color = UINT8_C(0x06);
+  {
+    a64_status advance_status = a64_machine_advance_cycles(
+        machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME);
+    if (advance_status == A64_OK) {
+      advance_status = a64_machine_advance_cycles(
+          machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME);
+    }
+    const a64_status frame_status = a64_machine_copy_frame_rgb24(
+        machine, frame, sizeof(frame), FRAME_STRIDE);
+    if (!require_condition(advance_status == A64_OK && frame_status == A64_OK,
+                          "VIC completes a zero-scroll frame")) {
+      (void)fprintf(stderr,
+                    "VIC scroll diagnostics: advance=%d frame=%d halted=%u\n",
+                    (int)advance_status, (int)frame_status,
+                    machine->cpu.halted);
+      report_cpu_stop(machine, "zero-scroll rendering frame failed");
+      goto done;
+    }
+  }
+  if (!require_condition(frame_pixel_is(frame, A64_DISPLAY_X, A64_DISPLAY_Y,
+                                        UINT8_C(0xFF), UINT8_C(0xFF),
+                                        UINT8_C(0xFF)) &&
+                             frame_pixel_is(frame, A64_DISPLAY_X + 7U,
+                                            A64_DISPLAY_Y + 7U, UINT8_C(0xFF),
+                                            UINT8_C(0xFF), UINT8_C(0xFF)),
+                         "zero-scroll glyph starts at row zero and ends at row seven")) {
+    goto done;
+  }
+  machine->vic.registers[0x11U] = UINT8_C(0x1B);
+  if (!require_condition(
+          a64_machine_advance_cycles(machine,
+                                     (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                  A64_OK &&
+              a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                           FRAME_STRIDE) == A64_OK,
+          "VIC completes a three-line-scroll frame")) {
+    goto done;
+  }
+  if (!require_condition(frame_pixel_is(
+                                 frame, A64_DISPLAY_X,
+                                 A64_DISPLAY_Y + UINT32_C(3), UINT8_C(0xFF),
+                                 UINT8_C(0xFF), UINT8_C(0xFF)) &&
+                             frame_pixel_is(
+                                 frame, A64_DISPLAY_X + UINT32_C(7),
+                                 A64_DISPLAY_Y + UINT32_C(10), UINT8_C(0xFF),
+                                 UINT8_C(0xFF), UINT8_C(0xFF)),
+                         "three-line scroll keeps glyph rows zero through seven in order")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
 }
 
 static int test_ready(const char *directory) {
@@ -4201,6 +4332,13 @@ int main(int argc, char **argv) {
     const int passed = test_bit_absolute();
     if (passed != 0) {
       (void)puts("open_firmware_bit: absolute bit-test witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-y-scroll") == 0) {
+    const int passed = test_vic_y_scroll();
+    if (passed != 0) {
+      (void)puts("open_firmware_vic_scroll: scroll phase witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
