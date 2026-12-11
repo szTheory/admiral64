@@ -1798,6 +1798,83 @@ static int make_inczp_machine(a64_machine **out_machine,
          a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
 }
 
+static int make_sbc_immediate_machine(
+    a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
+    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+    uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xE9); /* SBC #$01 */
+  kernal[0x1CE3U] = UINT8_C(0x01);
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_sbc_immediate(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *overflow = NULL;
+  a64_machine *borrow = NULL;
+  int ok = 0;
+  if (!require_condition(make_sbc_immediate_machine(&overflow, basic, kernal,
+                                                     character),
+                         "overflow SBC immediate image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(overflow, 2U) == A64_OK,
+                         "overflow SBC completes reset vector")) {
+    goto done;
+  }
+  overflow->cpu.a = UINT8_C(0x80);
+  overflow->cpu.p = UINT8_C(0xA5);
+  if (!require_condition(a64_machine_advance_cycles(overflow, 2U) == A64_OK &&
+                             overflow->cpu.halted == 0U &&
+                             overflow->cpu.a == UINT8_C(0x7F) &&
+                             overflow->cpu.p == UINT8_C(0x65) &&
+                             overflow->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(overflow) == 4U,
+                         "SBC immediate sets carry and signed overflow")) {
+    report_cpu_stop(overflow, "overflow SBC immediate did not complete");
+    goto done;
+  }
+  if (!require_condition(make_sbc_immediate_machine(&borrow, basic, kernal,
+                                                     character),
+                         "borrow SBC immediate image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(borrow, 2U) == A64_OK,
+                         "borrow SBC completes reset vector")) {
+    goto done;
+  }
+  borrow->cpu.a = UINT8_C(0x00);
+  borrow->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(borrow, 2U) == A64_OK &&
+                             borrow->cpu.halted == 0U &&
+                             borrow->cpu.a == UINT8_C(0xFF) &&
+                             borrow->cpu.p == UINT8_C(0xA4) &&
+                             borrow->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(borrow) == 4U,
+                         "SBC immediate applies incoming borrow and sets negative")) {
+    report_cpu_stop(borrow, "borrow SBC immediate did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&overflow);
+  a64_machine_destroy(&borrow);
+  return ok;
+}
+
 static int test_inc_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -3760,6 +3837,13 @@ int main(int argc, char **argv) {
     const int passed = test_sbc_absolute();
     if (passed != 0) {
       (void)puts("open_firmware_sbca: absolute subtract witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sbc-immediate") == 0) {
+    const int passed = test_sbc_immediate();
+    if (passed != 0) {
+      (void)puts("open_firmware_sbci: immediate subtract witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
