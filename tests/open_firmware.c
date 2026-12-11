@@ -1491,6 +1491,76 @@ done:
   return ok;
 }
 
+static int test_adc_absolute(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x6D); /* ADC $2000 */
+  kernal[0x1CE3U] = UINT8_C(0x00);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic absolute ADC reset image loads")) {
+    goto done;
+  }
+  machine->bus.ram[UINT16_C(0x2000)] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "absolute ADC test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x7F);
+  machine->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0xE4) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 6U,
+                         "ADC absolute reads then sets signed overflow and negative result")) {
+    report_cpu_stop(machine, "ADC absolute did not complete arithmetic");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[6] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2000)};
+    static const uint8_t values[6] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x6D), UINT8_C(0x00),
+        UINT8_C(0x20), UINT8_C(0x01)};
+    static const uint8_t phases[6] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 6U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "ADC absolute fetches its address before data")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int make_ldazp_machine(a64_machine **out_machine,
                               uint8_t basic[A64_BASIC_ROM_BYTES],
                               uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -5628,9 +5698,9 @@ static int type_run_and_verify_sys(a64_machine *machine,
       UINT8_C(0x01), UINT8_C(0x8D), UINT8_C(0x00), UINT8_C(0xD8),
       UINT8_C(0x60)};
   static const uint8_t run_keys[4][2] = {
-      {2U, UINT8_C(0x40)}, /* R */
-      {3U, UINT8_C(0x02)}, /* U */
-      {4U, UINT8_C(0x01)}, /* N */
+      {2U, UINT8_C(0x02)}, /* R */
+      {3U, UINT8_C(0x40)}, /* U */
+      {4U, UINT8_C(0x80)}, /* N */
       {0U, UINT8_C(0x02)}, /* RETURN */
   };
   static const uint8_t white[3] = {UINT8_C(0xFF), UINT8_C(0xFF), UINT8_C(0xFF)};
@@ -5672,17 +5742,82 @@ static int type_run_and_verify_sys(a64_machine *machine,
                          "pinned READY session stages the linked $0801 SYS PRG")) {
     return 0;
   }
-  for (index = 0U; index < 4U; ++index) {
+  for (index = 0U; index < 3U; ++index) {
     a64_input_state pressed = {0};
     pressed.keyboard_rows[run_keys[index][0]] = run_keys[index][1];
     if (!schedule_key_tap(machine, &next_cycle, &pressed)) {
       return require_condition(0, "RUN key taps schedule through the public matrix API");
     }
   }
+  if (!advance_to_cycle(machine, next_cycle, partition_cycles)) {
+    return 0;
+  }
+  if (!find_ready_screen(machine, &marker_row, &marker_column, screen)) {
+    return require_condition(0, "BASIC READY prompt remains visible before RUN return");
+  }
+  {
+    int run_text_visible = 0;
+    for (index = 0U; index + 3U <= 1000U; ++index) {
+      if (screen[index] == UINT8_C(18) && screen[index + 1U] == UINT8_C(21) &&
+          screen[index + 2U] == UINT8_C(14)) {
+        run_text_visible = 1;
+        break;
+      }
+    }
+    if (!require_condition(run_text_visible,
+                           "keyboard matrix displays the typed RUN command")) {
+      dump_nonempty_screen_rows(screen);
+      return 0;
+    }
+  }
+  machine->trace_count = 0U;
+  {
+    a64_input_state enter = {0};
+    enter.keyboard_rows[run_keys[3][0]] = run_keys[3][1];
+    next_cycle = a64_machine_guest_cycles(machine) + 1U;
+    if (!schedule_key_tap(machine, &next_cycle, &enter)) {
+      return require_condition(0, "RUN RETURN tap schedules through the public matrix API");
+    }
+  }
   release_cycle = next_cycle - scan_interval;
   deadline = release_cycle + scan_interval * 20U;
-  if (!advance_to_cycle(machine, deadline, partition_cycles) ||
-      !require_condition(machine->cpu.halted == 0U &&
+  if (!advance_to_cycle(machine, deadline, partition_cycles)) {
+    return 0;
+  }
+  if (machine->cpu.halted != 0U ||
+      machine->bus.ram[UINT16_C(0x0400)] != UINT8_C(0x18) ||
+      machine->bus.color_ram[0] != UINT8_C(0x01)) {
+    (void)fprintf(stderr,
+                  "RUN diagnostics: halted=%u pc=$%04X cycle=%" PRIu64
+                  " screen=$%02X color=%u trace_count=%zu"
+                  " entry=%02X%02X%02X%02X%02X%02X\n",
+                  machine->cpu.halted, machine->cpu.pc,
+                  a64_machine_guest_cycles(machine),
+                  machine->bus.ram[UINT16_C(0x0400)],
+                  machine->bus.color_ram[0],
+                  a64_machine_test_trace_count(machine), machine->bus.ram[0x080D],
+                  machine->bus.ram[0x080E], machine->bus.ram[0x080F],
+                  machine->bus.ram[0x0810], machine->bus.ram[0x0811],
+                  machine->bus.ram[0x0812]);
+    dump_nonempty_screen_rows(machine->bus.ram + UINT16_C(0x0400));
+    for (index = 0U; index < a64_machine_test_trace_count(machine); ++index) {
+      a64_trace_event event;
+      if (a64_machine_test_trace_get(machine, index, &event) &&
+          event.owner == A64_BUS_OWNER_CPU &&
+          ((event.address >= UINT16_C(0x0801) &&
+            event.address <= UINT16_C(0x0818)) ||
+           event.address == UINT16_C(0x0400) ||
+           event.address == UINT16_C(0xD800) || index < 3U ||
+           index + 3U >= a64_machine_test_trace_count(machine))) {
+        (void)fprintf(stderr,
+                      "RUN TRACE: cycle=%" PRIu64 " address=$%04X"
+                      " value=$%02X phase=%u\n",
+                      event.guest_cycle, event.address, event.value,
+                      event.requested_phase);
+      }
+    }
+  }
+  if (!require_condition(machine->cpu.halted == 0U &&
                              machine->bus.ram[UINT16_C(0x0400)] == UINT8_C(0x18) &&
                              machine->bus.color_ram[0] == UINT8_C(0x01),
                          "typed RUN enters SYS code and writes the visible marker")) {
@@ -6091,6 +6226,13 @@ int main(int argc, char **argv) {
     const int passed = test_adc_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_adczp: zero-page arithmetic witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--adc-absolute") == 0) {
+    const int passed = test_adc_absolute();
+    if (passed != 0) {
+      (void)puts("open_firmware_adc_absolute: accumulator and bus witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
