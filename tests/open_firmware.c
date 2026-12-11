@@ -5805,6 +5805,8 @@ static int type_run_and_verify_sys(a64_machine *machine,
   static const uint8_t white[3] = {UINT8_C(0xFF), UINT8_C(0xFF), UINT8_C(0xFF)};
   const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
   const uint64_t partition_cycles = scan_interval / 4U;
+  const uint8_t y_scroll =
+      (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
   uint64_t next_cycle = a64_machine_guest_cycles(machine) + 1U;
   uint64_t release_cycle;
   uint64_t deadline;
@@ -5922,8 +5924,9 @@ static int type_run_and_verify_sys(a64_machine *machine,
                          "typed RUN enters SYS code and writes the visible marker")) {
     return 0;
   }
+  /* Observe the marker after a complete raster pass with the new screen data. */
   if (!advance_to_cycle(machine,
-                        a64_machine_guest_cycles(machine) + scan_interval,
+                        (a64_machine_frame_count(machine) + 2U) * scan_interval,
                         partition_cycles) ||
       !require_condition(find_ready_screen(machine, &marker_row, &marker_column,
                                            screen),
@@ -5935,7 +5938,8 @@ static int type_run_and_verify_sys(a64_machine *machine,
     unsigned bit;
     for (bit = 0U; bit < 8U; ++bit) {
       const size_t pixel =
-          (((size_t)A64_DISPLAY_Y + index) * (size_t)A64_FRAME_WIDTH +
+          (((size_t)A64_DISPLAY_Y + (size_t)y_scroll + index) *
+               (size_t)A64_FRAME_WIDTH +
            (size_t)A64_DISPLAY_X + bit) * 3U;
       if ((bits & (uint8_t)(UINT8_C(0x80) >> bit)) != 0U &&
           memcmp(machine->vic.frame + pixel, white, sizeof(white)) == 0) {

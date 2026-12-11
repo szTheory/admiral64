@@ -806,6 +806,186 @@ a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
   return A64_NOT_LOADED;
 }
 
+static uint16_t read_le16(const uint8_t *bytes) {
+  return (uint16_t)((uint16_t)bytes[0] |
+                    ((uint16_t)bytes[1] << 8U));
+}
+
+static uint16_t read_ram_word(const a64_machine *machine, uint16_t address) {
+  return (uint16_t)((uint16_t)machine->bus.ram[address] |
+                    ((uint16_t)machine->bus.ram[(uint16_t)(address + 1U)]
+                     << 8U));
+}
+
+static void write_ram_word(a64_machine *machine, uint16_t address,
+                           uint16_t value) {
+  machine->bus.ram[address] = (uint8_t)value;
+  machine->bus.ram[(uint16_t)(address + 1U)] = (uint8_t)(value >> 8U);
+}
+
+static int machine_is_fresh_basic_session(a64_machine *machine) {
+  uint16_t ready_row = 0U;
+  uint16_t ready_column = 0U;
+  unsigned row;
+  if (machine == NULL || machine->bus.basic_rom == NULL ||
+      machine->bus.kernal_rom == NULL || machine->bus.character_rom == NULL ||
+      machine->cpu.halted != 0U || machine->input_event_count != 0U ||
+      machine->next_input_event != 0U ||
+      machine->current_input.joystick_port1 != 0U ||
+      machine->current_input.joystick_port2 != 0U ||
+      read_ram_word(machine, UINT16_C(0x002B)) !=
+          A64_BASIC_PRG_LOAD_ADDRESS ||
+      read_ram_word(machine, UINT16_C(0x002D)) != UINT16_C(0x0803) ||
+      read_ram_word(machine, UINT16_C(0x002F)) != UINT16_C(0x0803) ||
+      read_ram_word(machine, UINT16_C(0x0031)) != UINT16_C(0x0803) ||
+      /* Open ROMs keep MEMSIZ at $D000; PRG writes remain capped at $A000. */
+      read_ram_word(machine, UINT16_C(0x0037)) != UINT16_C(0xD000) ||
+      machine->bus.ram[A64_BASIC_PRG_LOAD_ADDRESS] != 0U ||
+      machine->bus.ram[A64_BASIC_PRG_LOAD_ADDRESS + 1U] != 0U) {
+    return 0;
+  }
+  for (row = 0U; row < 8U; ++row) {
+    if (machine->current_input.keyboard_rows[row] != 0U) {
+      return 0;
+    }
+  }
+  return find_ready_text(machine, &ready_row, &ready_column) &&
+         ready_glyphs_are_visible(machine, ready_row, ready_column);
+}
+
+static a64_status media_refusal(a64_media_diagnostic *out_diagnostic,
+                                a64_media_issue issue, a64_status status) {
+  if (out_diagnostic != NULL) {
+    out_diagnostic->issue = issue;
+  }
+  return status;
+}
+
+static int petscii_space(uint8_t value) {
+  return value == UINT8_C(0x20) || value == UINT8_C(0xA0);
+}
+
+a64_status a64_machine_load_prg(a64_machine *machine, const uint8_t *prg_data,
+                                 size_t prg_size_bytes,
+                                 a64_media_diagnostic *out_diagnostic) {
+  const size_t maximum_payload =
+      (size_t)(A64_BASIC_PRG_RAM_END - A64_BASIC_PRG_LOAD_ADDRESS);
+  size_t payload_size;
+  size_t index;
+  size_t digit_count = 0U;
+  size_t end_marker_index;
+  size_t executable_file_index;
+  uint32_t sys_target = 0U;
+  uint16_t load_address;
+  uint16_t next_line;
+  uint16_t expected_next_line;
+  uint16_t executable_start;
+  uint16_t payload_end;
+  if (out_diagnostic != NULL) {
+    out_diagnostic->issue = A64_MEDIA_ISSUE_NONE;
+  }
+  if (machine == NULL || prg_data == NULL) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_MISSING_INPUT,
+                         A64_INVALID_ARGUMENT);
+  }
+  if (prg_size_bytes < 2U) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_TRUNCATED,
+                         A64_INVALID_ARGUMENT);
+  }
+  payload_size = prg_size_bytes - 2U;
+  if (payload_size > maximum_payload) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_PAYLOAD_TOO_LARGE,
+                         A64_LIMIT_EXCEEDED);
+  }
+  if (!machine_is_fresh_basic_session(machine)) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_SESSION_NOT_READY,
+                         A64_NOT_LOADED);
+  }
+  load_address = read_le16(prg_data);
+  if (load_address != A64_BASIC_PRG_LOAD_ADDRESS) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_UNSUPPORTED_LOAD_ADDRESS,
+                         A64_INVALID_ARGUMENT);
+  }
+  if (prg_size_bytes < 7U) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_TRUNCATED,
+                         A64_INVALID_ARGUMENT);
+  }
+  if (prg_data[6U] != UINT8_C(0x9E)) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_UNSUPPORTED_TOKEN,
+                         A64_INVALID_ARGUMENT);
+  }
+  next_line = read_le16(prg_data + 2U);
+  index = 7U;
+  while (index < prg_size_bytes && petscii_space(prg_data[index])) {
+    ++index;
+  }
+  while (index < prg_size_bytes && prg_data[index] >= UINT8_C(0x30) &&
+         prg_data[index] <= UINT8_C(0x39)) {
+    const uint32_t digit = (uint32_t)(prg_data[index] - UINT8_C(0x30));
+    if (sys_target > (UINT16_MAX - digit) / 10U) {
+      return media_refusal(out_diagnostic,
+                           A64_MEDIA_ISSUE_DECIMAL_OVERFLOW,
+                           A64_INVALID_ARGUMENT);
+    }
+    sys_target = sys_target * 10U + digit;
+    ++digit_count;
+    ++index;
+  }
+  if (digit_count == 0U) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_UNSUPPORTED_FORMAT,
+                         A64_INVALID_ARGUMENT);
+  }
+  while (index < prg_size_bytes && petscii_space(prg_data[index])) {
+    ++index;
+  }
+  if (index >= prg_size_bytes) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_TRUNCATED,
+                         A64_INVALID_ARGUMENT);
+  }
+  if (prg_data[index] != 0U) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_MALFORMED_TERMINATOR,
+                         A64_INVALID_ARGUMENT);
+  }
+  end_marker_index = index + 1U;
+  if (prg_size_bytes - end_marker_index < 2U) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_TRUNCATED,
+                         A64_INVALID_ARGUMENT);
+  }
+  if (prg_data[end_marker_index] != 0U ||
+      prg_data[end_marker_index + 1U] != 0U) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_MALFORMED_END_MARKER,
+                         A64_INVALID_ARGUMENT);
+  }
+  expected_next_line = (uint16_t)(UINT16_C(0x0800) + (uint16_t)index);
+  if (next_line != expected_next_line) {
+    return media_refusal(out_diagnostic, A64_MEDIA_ISSUE_MALFORMED_LINK,
+                         A64_INVALID_ARGUMENT);
+  }
+  executable_file_index = end_marker_index + 2U;
+  executable_start = (uint16_t)(A64_BASIC_PRG_LOAD_ADDRESS +
+                                (uint16_t)(executable_file_index - 2U));
+  payload_end = (uint16_t)(A64_BASIC_PRG_LOAD_ADDRESS + payload_size);
+  if (sys_target < executable_start || sys_target >= payload_end) {
+    return media_refusal(out_diagnostic,
+                         A64_MEDIA_ISSUE_ENTRY_OUTSIDE_PAYLOAD,
+                         A64_INVALID_ARGUMENT);
+  }
+  memmove(machine->bus.ram + A64_BASIC_PRG_LOAD_ADDRESS, prg_data + 2U,
+          payload_size);
+  write_ram_word(machine, UINT16_C(0x002B), A64_BASIC_PRG_LOAD_ADDRESS);
+  write_ram_word(machine, UINT16_C(0x002D), payload_end);
+  write_ram_word(machine, UINT16_C(0x002F), payload_end);
+  write_ram_word(machine, UINT16_C(0x0031), payload_end);
+  return A64_OK;
+}
+
 a64_status a64_machine_reset(a64_machine *machine) {
   if (machine == NULL) {
     return A64_INVALID_ARGUMENT;
