@@ -245,3 +245,42 @@ diff --git a/src/synthetic.c b/src/synthetic.c
 +  }
 +#endif
    if (!instance->synthetic_content_loaded ||
+@@ -798,7 +878,12 @@ lf_status lf_get_snapshot_size(lf_instance *instance,
+   if (instance->owner_kind == LF_OWNER_GABBABOY) {
+     return lf_gabbaboy_get_snapshot_size(instance->gabbaboy,
+                                          required_bytes);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return LF_UNSUPPORTED;
++  }
++#endif
+   return LF_UNSUPPORTED;
+ }
+@@ -824,7 +909,12 @@ lf_status lf_capture_snapshot(lf_instance *instance, uint8_t *destination,
+   if (instance->owner_kind == LF_OWNER_GABBABOY) {
+     return lf_gabbaboy_capture_snapshot(instance->gabbaboy, destination,
+                                          capacity_bytes);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return LF_UNSUPPORTED;
++  }
++#endif
+   return LF_UNSUPPORTED;
+ }
+@@ -850,7 +936,12 @@ lf_status lf_restore_snapshot(lf_instance *instance, const uint8_t *source,
+   if (instance->owner_kind == LF_OWNER_GABBABOY) {
+     return lf_gabbaboy_restore_snapshot(instance->gabbaboy, source,
+                                          extent_bytes);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return LF_UNSUPPORTED;
++  }
++#endif
+   return LF_UNSUPPORTED;
+ }
