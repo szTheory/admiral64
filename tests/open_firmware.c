@@ -3423,8 +3423,18 @@ static int test_cpy_zero_page(void) {
     goto done;
   }
   machine->bus.ram[0x00F8U] = UINT8_C(0x30);
+  if (!require_condition(machine->bus.ram[0x00F8U] == UINT8_C(0x30) &&
+                             a64_bus_read_cpu(machine, UINT16_C(0x00F8)) ==
+                                 UINT8_C(0x30),
+                         "CPY zero-page data is visible through CPU RAM mapping")) {
+    goto done;
+  }
   if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
                          "CPY zero-page completes reset vector")) {
+    goto done;
+  }
+  if (!require_condition(machine->bus.ram[0x00F8U] == UINT8_C(0x30),
+                         "CPY zero-page data survives the reset-vector reads")) {
     goto done;
   }
   machine->cpu.y = UINT8_C(0x20);
@@ -3504,6 +3514,64 @@ done:
 
 static int test_compare_zero_page(void) {
   return test_cpy_zero_page() && test_cmp_zero_page();
+}
+
+static int test_cpy_absolute(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xCC); /* CPY $2000 */
+  kernal[0x1CE3U] = UINT8_C(0x00);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic CPY absolute image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x2000U] = UINT8_C(0x30);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "CPY absolute completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.y = UINT8_C(0x20);
+  machine->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.y == UINT8_C(0x20) &&
+                             machine->cpu.p == UINT8_C(0xEC) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 6U,
+                         "CPY absolute compares Y and updates only N/Z/C flags")) {
+    report_cpu_stop(machine, "CPY absolute did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event event;
+    if (!require_condition(a64_machine_test_trace_get(machine, 5U, &event) &&
+                               event.address == UINT16_C(0x2000) &&
+                               event.value == UINT8_C(0x30) &&
+                               event.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "CPY absolute reads its target after both address bytes")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
 }
 
 static int test_stx_zero_page(void) {
@@ -4433,6 +4501,28 @@ static int screen_has_typed_result(const uint8_t screen[1000]) {
   return 0;
 }
 
+static void dump_nonempty_screen_rows(const uint8_t screen[1000]) {
+  unsigned row;
+  for (row = 0U; row < 25U; ++row) {
+    size_t column;
+    int nonempty = 0;
+    for (column = 0U; column < 40U; ++column) {
+      if (screen[(size_t)row * 40U + column] != UINT8_C(0x20)) {
+        nonempty = 1;
+        break;
+      }
+    }
+    if (nonempty != 0) {
+      (void)fprintf(stderr, "SCREEN %02u:", row);
+      for (column = 0U; column < 40U; ++column) {
+        (void)fprintf(stderr, " %02X",
+                      screen[(size_t)row * 40U + column]);
+      }
+      (void)fputc('\n', stderr);
+    }
+  }
+}
+
 static int schedule_key_tap(a64_machine *machine, uint64_t *next_cycle,
                             const a64_input_state *pressed) {
   const a64_input_state released = {0};
@@ -4475,6 +4565,7 @@ static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
   a64_input_state enter = {0};
   const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
   uint64_t next_cycle = a64_machine_guest_cycles(machine) + 1U;
+  const uint64_t first_press_cycle = next_cycle;
   uint64_t release_cycle;
   uint64_t deadline;
   uint16_t ready_row = 0U;
@@ -4488,6 +4579,14 @@ static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
       !schedule_key_tap(machine, &next_cycle, &enter)) {
     return require_condition(0, "matrix press and release events are queued");
   }
+  if (!advance_to_cycle(machine, first_press_cycle + 1U, partition_cycles) ||
+      !require_condition(machine->current_input.keyboard_rows[1] ==
+                                 UINT8_C(0x80) &&
+                             machine->current_input.keyboard_rows[6] ==
+                                 UINT8_C(0x80),
+                         "scheduled SHIFT and slash press reaches the live matrix")) {
+    return 0;
+  }
   release_cycle = next_cycle - scan_interval;
   deadline = release_cycle + scan_interval * 20U;
   if (!advance_to_cycle(machine, deadline, partition_cycles)) {
@@ -4498,9 +4597,13 @@ static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
                          "typed BASIC screen includes guest READY")) {
     return 0;
   }
-  return require_condition(
-      screen_has_typed_result(out_screen),
-      "BASIC displays ?1, prints 1 on a separate line, and returns READY");
+  if (!screen_has_typed_result(out_screen)) {
+    dump_nonempty_screen_rows(out_screen);
+    return require_condition(
+        0,
+        "BASIC displays ?1, prints 1 on a separate line, and returns READY");
+  }
+  return 1;
 }
 
 static int run_typed_case(const char *directory, uint64_t partition_cycles,
@@ -4864,6 +4967,13 @@ int main(int argc, char **argv) {
     const int passed = test_compare_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_compare_zp: zero-page compare witnesses passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--cpy-abs") == 0) {
+    const int passed = test_cpy_absolute();
+    if (passed != 0) {
+      (void)puts("open_firmware_cpy_abs: absolute CPY witness passed");
     }
     return passed != 0 ? 0 : 1;
   }

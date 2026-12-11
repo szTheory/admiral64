@@ -79,6 +79,8 @@ if(BUILD_TESTING)
   add_test(NAME open_firmware_compare_zp
     COMMAND open_firmware_test --compare-zp)
   set_tests_properties(open_firmware_compare_zp PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_cpy_abs COMMAND open_firmware_test --cpy-abs)
+  set_tests_properties(open_firmware_cpy_abs PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_vic_scroll
     COMMAND open_firmware_test --vic-y-scroll)
   set_tests_properties(open_firmware_vic_scroll PROPERTIES TIMEOUT 5)
