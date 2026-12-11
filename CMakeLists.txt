@@ -7,6 +7,9 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 include(CTest)
 
+set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
+  "External pinned firmware directory for opt-in Open ROM tests")
+
 add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
@@ -24,4 +27,16 @@ if(BUILD_TESTING)
   set_tests_properties(pal_cia_sid PROPERTIES TIMEOUT 10)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
   set_tests_properties(pal_partition PROPERTIES TIMEOUT 15)
+
+  add_executable(open_firmware_test tests/open_firmware.c)
+  target_include_directories(open_firmware_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(open_firmware_test PRIVATE admiral64::machine)
+  add_test(NAME open_firmware_cld COMMAND open_firmware_test --cld)
+  set_tests_properties(open_firmware_cld PROPERTIES TIMEOUT 5)
+  if(A64_TEST_ROM_DIR)
+    add_test(NAME open_firmware_ready
+      COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
+    set_tests_properties(open_firmware_ready PROPERTIES TIMEOUT 20)
+  endif()
 endif()
