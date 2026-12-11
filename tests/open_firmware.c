@@ -559,12 +559,13 @@ done:
 static int make_indy_machine(a64_machine **out_machine,
                              uint8_t basic[A64_BASIC_ROM_BYTES],
                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
-                             uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+                             uint8_t character[A64_CHARACTER_ROM_BYTES],
+                             uint8_t opcode) {
   a64_firmware_set firmware;
   memset(basic, 0, A64_BASIC_ROM_BYTES);
   memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
   memset(character, 0, A64_CHARACTER_ROM_BYTES);
-  kernal[0x1CE2U] = UINT8_C(0xB1); /* LDA ($10),Y at $FCE2 */
+  kernal[0x1CE2U] = opcode;
   kernal[0x1CE3U] = UINT8_C(0x10);
   kernal[0x1FFCU] = UINT8_C(0xE2);
   kernal[0x1FFDU] = UINT8_C(0xFC);
@@ -584,7 +585,7 @@ static int test_lda_indirect_y(void) {
   a64_machine *same_page = NULL;
   int ok = 0;
   if (!require_condition(make_indy_machine(&crossing, basic, kernal,
-                                           character),
+                                           character, UINT8_C(0xB1)),
                          "page-crossing indirect,Y image loads")) {
     goto done;
   }
@@ -635,7 +636,7 @@ static int test_lda_indirect_y(void) {
     }
   }
   if (!require_condition(make_indy_machine(&same_page, basic, kernal,
-                                           character),
+                                           character, UINT8_C(0xB1)),
                          "same-page indirect,Y image loads")) {
     goto done;
   }
@@ -655,6 +656,97 @@ static int test_lda_indirect_y(void) {
                              a64_machine_test_trace_count(same_page) == 7U,
                          "same-page indirect,Y skips the extra read cycle")) {
     report_cpu_stop(same_page, "same-page LDA indirect,Y did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
+static int test_sta_indirect_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_indy_machine(&crossing, basic, kernal,
+                                           character, UINT8_C(0x91)),
+                         "page-crossing STA indirect,Y image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x0010U] = UINT8_C(0xF8);
+  crossing->bus.ram[0x0011U] = UINT8_C(0x20);
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x22);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing STA indirect,Y completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.a = UINT8_C(0x5A);
+  crossing->cpu.y = UINT8_C(0x10);
+  crossing->cpu.p = UINT8_C(0xA4);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 6U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.a == UINT8_C(0x5A) &&
+                             crossing->cpu.y == UINT8_C(0x10) &&
+                             crossing->cpu.p == UINT8_C(0xA4) &&
+                             crossing->cpu.pc == UINT16_C(0xFCE4) &&
+                             crossing->bus.ram[0x2008U] == UINT8_C(0x11) &&
+                             crossing->bus.ram[0x2108U] == UINT8_C(0x5A) &&
+                             a64_machine_guest_cycles(crossing) == 8U,
+                         "STA indirect,Y writes only after its pointer and dummy read")) {
+    report_cpu_stop(crossing, "STA indirect,Y did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0011),
+        UINT16_C(0x2008), UINT16_C(0x2108)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x91), UINT8_C(0x10),
+        UINT8_C(0xF8), UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x5A)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_WRITE};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(crossing, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "STA indirect,Y writes after pointer reads and provisional address")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_indy_machine(&same_page, basic, kernal,
+                                           character, UINT8_C(0x91)),
+                         "same-page STA indirect,Y image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x0010U] = UINT8_C(0x00);
+  same_page->bus.ram[0x0011U] = UINT8_C(0x21);
+  same_page->bus.ram[0x2108U] = UINT8_C(0x22);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page STA indirect,Y completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.a = UINT8_C(0x5A);
+  same_page->cpu.y = UINT8_C(0x08);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 6U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->bus.ram[0x2108U] == UINT8_C(0x5A) &&
+                             a64_machine_guest_cycles(same_page) == 8U &&
+                             a64_machine_test_trace_count(same_page) == 8U,
+                         "same-page STA indirect,Y keeps its provisional read cycle")) {
+    report_cpu_stop(same_page, "same-page STA indirect,Y did not complete");
     goto done;
   }
   ok = 1;
@@ -1510,6 +1602,90 @@ static int test_pha(void) {
                              machine->current_trace.owner ==
                                  A64_BUS_OWNER_CPU,
                          "PHA writes A and decrements SP only on the stack cycle")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_pla(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x48); /* PHA */
+  kernal[0x1CE3U] = UINT8_C(0x68); /* PLA */
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic PHA/PLA image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "PLA test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x5A);
+  machine->cpu.p = UINT8_C(0x2D);
+  machine->cpu.sp = UINT8_C(0xFD);
+  if (!require_condition(a64_machine_advance_cycles(machine, 3U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.sp == UINT8_C(0xFC) &&
+                             machine->bus.ram[0x01FDU] == UINT8_C(0x5A) &&
+                             machine->cpu.pc == UINT16_C(0xFCE3),
+                         "PHA prepares the value for PLA")) {
+    report_cpu_stop(machine, "PHA did not prepare stack data");
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x00);
+  if (!require_condition(a64_machine_advance_cycles(machine, 3U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->cpu.sp == UINT8_C(0xFC) &&
+                             machine->current_trace.address ==
+                                 UINT16_C(0x01FC) &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DUMMY_READ,
+                         "PLA performs opcode, PC dummy, and stack dummy reads")) {
+    report_cpu_stop(machine, "PLA did not reach stack pull");
+    goto done;
+  }
+  {
+    const uint8_t state_before = machine->cpu.state;
+    a64_cpu6510_cycle(machine, 1U, 0U);
+    if (!require_condition(machine->cpu.state == state_before &&
+                               machine->cpu.a == UINT8_C(0x00) &&
+                               machine->cpu.sp == UINT8_C(0xFC),
+                           "stalled PLA pull does not commit A or SP")) {
+      goto done;
+    }
+  }
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->cpu.a == UINT8_C(0x5A) &&
+                             machine->cpu.p == UINT8_C(0x2D) &&
+                             machine->cpu.sp == UINT8_C(0xFD) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->cpu.state == (uint8_t)A64_CPU_FETCH &&
+                             machine->current_trace.address ==
+                                 UINT16_C(0x01FD) &&
+                             machine->current_trace.value == UINT8_C(0x5A) &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_STACK &&
+                             machine->current_trace.owner == A64_BUS_OWNER_CPU,
+                         "PLA pulls A, updates N/Z, and increments SP on completion")) {
     goto done;
   }
   ok = 1;
@@ -2379,6 +2555,13 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--pla") == 0) {
+    const int passed = test_pla();
+    if (passed != 0) {
+      (void)puts("open_firmware_pla: stack-pull timing witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--stx-zp") == 0) {
     const int passed = test_stx_zero_page();
     if (passed != 0) {
@@ -2460,6 +2643,13 @@ int main(int argc, char **argv) {
     const int passed = test_lda_indirect_y();
     if (passed != 0) {
       (void)puts("open_firmware_indy: pointer and indexed-read witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sta-indy") == 0) {
+    const int passed = test_sta_indirect_y();
+    if (passed != 0) {
+      (void)puts("open_firmware_indys: pointer and indexed-store witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
