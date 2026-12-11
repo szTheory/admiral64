@@ -3194,6 +3194,71 @@ done:
   return ok;
 }
 
+static int test_and_absolute(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x2D); /* AND $2000 */
+  kernal[0x1CE3U] = UINT8_C(0x00);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic AND absolute image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x2000U] = UINT8_C(0x81);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "AND absolute completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0xC3);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x81) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 6U,
+                         "AND absolute updates A and N/Z while preserving other status")) {
+    report_cpu_stop(machine, "AND absolute did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[6] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2000)};
+    static const uint8_t values[6] = {UINT8_C(0xE2), UINT8_C(0xFC),
+                                      UINT8_C(0x2D), UINT8_C(0x00),
+                                      UINT8_C(0x20), UINT8_C(0x81)};
+    size_t index;
+    for (index = 0U; index < 6U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index],
+                             "AND absolute reads opcode, address, and data in order")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_stx_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -4064,6 +4129,198 @@ static int boot_to_ready(a64_machine *machine,
   return require_condition(0, "firmware reaches guest-generated BASIC READY");
 }
 
+static int screen_line_contains(const uint8_t screen[1000], unsigned row,
+                                const uint8_t *codes, size_t code_count) {
+  size_t column;
+  if (row >= 25U || code_count > 40U) {
+    return 0;
+  }
+  for (column = 0U; column + code_count <= 40U; ++column) {
+    if (memcmp(screen + (size_t)row * 40U + column, codes, code_count) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int screen_line_is_one(const uint8_t screen[1000], unsigned row) {
+  size_t column;
+  unsigned non_space = 0U;
+  if (row >= 25U) {
+    return 0;
+  }
+  for (column = 0U; column < 40U; ++column) {
+    const uint8_t code = screen[(size_t)row * 40U + column];
+    if (code != UINT8_C(0x20)) {
+      if (code != UINT8_C(0x31)) {
+        return 0;
+      }
+      ++non_space;
+    }
+  }
+  return non_space == 1U;
+}
+
+static int screen_has_typed_result(const uint8_t screen[1000]) {
+  static const uint8_t command[] = {UINT8_C(0x3F), UINT8_C(0x31)};
+  unsigned command_row;
+  for (command_row = 0U; command_row < 25U; ++command_row) {
+    unsigned result_row;
+    if (!screen_line_contains(screen, command_row, command,
+                              sizeof(command))) {
+      continue;
+    }
+    for (result_row = command_row + 1U; result_row < 25U; ++result_row) {
+      unsigned ready_row;
+      if (!screen_line_is_one(screen, result_row)) {
+        continue;
+      }
+      for (ready_row = result_row + 1U; ready_row < 25U; ++ready_row) {
+        if (screen_line_contains(screen, ready_row, ready_codes,
+                                 READY_CELLS)) {
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+static int schedule_key_tap(a64_machine *machine, uint64_t *next_cycle,
+                            const a64_input_state *pressed) {
+  const a64_input_state released = {0};
+  const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  const uint64_t release_cycle = *next_cycle + scan_interval * 2U;
+  if (a64_machine_schedule_input(machine, *next_cycle, pressed) != A64_OK ||
+      a64_machine_schedule_input(machine, release_cycle, &released) !=
+          A64_OK) {
+    return 0;
+  }
+  *next_cycle += scan_interval * 3U;
+  return 1;
+}
+
+static int advance_to_cycle(a64_machine *machine, uint64_t target_cycle,
+                            uint64_t partition_cycles) {
+  while (a64_machine_guest_cycles(machine) < target_cycle) {
+    const uint64_t remaining =
+        target_cycle - a64_machine_guest_cycles(machine);
+    uint64_t chunk = partition_cycles;
+    if (chunk > (uint64_t)A64_PAL_CYCLES_PER_FRAME) {
+      chunk = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+    }
+    if (chunk > remaining) {
+      chunk = remaining;
+    }
+    if (a64_machine_advance_cycles(machine, chunk) != A64_OK ||
+        machine->cpu.halted != 0U) {
+      report_cpu_stop(machine, "scheduled keyboard input halted the guest");
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
+                              uint8_t out_screen[1000]) {
+  a64_input_state question = {0};
+  a64_input_state one = {0};
+  a64_input_state enter = {0};
+  const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t next_cycle = a64_machine_guest_cycles(machine) + 1U;
+  uint64_t release_cycle;
+  uint64_t deadline;
+  uint16_t ready_row = 0U;
+  uint16_t ready_column = 0U;
+  question.keyboard_rows[1] = UINT8_C(0x80); /* left SHIFT */
+  question.keyboard_rows[6] = UINT8_C(0x80);  /* /? key */
+  one.keyboard_rows[7] = UINT8_C(0x01);       /* 1 */
+  enter.keyboard_rows[0] = UINT8_C(0x02);     /* RETURN */
+  if (!schedule_key_tap(machine, &next_cycle, &question) ||
+      !schedule_key_tap(machine, &next_cycle, &one) ||
+      !schedule_key_tap(machine, &next_cycle, &enter)) {
+    return require_condition(0, "matrix press and release events are queued");
+  }
+  release_cycle = next_cycle - scan_interval;
+  deadline = release_cycle + scan_interval * 20U;
+  if (!advance_to_cycle(machine, deadline, partition_cycles)) {
+    return 0;
+  }
+  if (!require_condition(find_ready_screen(machine, &ready_row,
+                                           &ready_column, out_screen),
+                         "typed BASIC screen includes guest READY")) {
+    return 0;
+  }
+  return require_condition(
+      screen_has_typed_result(out_screen),
+      "BASIC displays ?1, prints 1 on a separate line, and returns READY");
+}
+
+static int run_typed_case(const char *directory, uint64_t partition_cycles,
+                          uint8_t out_screen[1000], uint64_t *out_cycle) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  ready_checkpoint ready;
+  unsigned command;
+  int ok = 0;
+  if (!read_exact_file(directory, "basic_generic.rom", basic, sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character))) {
+    return 0;
+  }
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK,
+                         "typing machine allocation succeeds") ||
+      !require_condition(a64_machine_load_firmware(machine, &firmware) ==
+                             A64_OK,
+                         "typing machine loads pinned role images") ||
+      !boot_to_ready(machine, kernal, character, &ready)) {
+    goto done;
+  }
+  for (command = 0U; command < 2U; ++command) {
+    if (!type_basic_command(machine, partition_cycles, out_screen)) {
+      goto done;
+    }
+  }
+  *out_cycle = a64_machine_guest_cycles(machine);
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_typing(const char *directory) {
+  uint8_t frame_partition_screen[1000];
+  uint8_t subframe_partition_screen[1000];
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t frame_partition_cycle = 0U;
+  uint64_t subframe_partition_cycle = 0U;
+  if (!run_typed_case(directory, frame_cycles, frame_partition_screen,
+                      &frame_partition_cycle) ||
+      !run_typed_case(directory, frame_cycles / 3U + 1U,
+                      subframe_partition_screen, &subframe_partition_cycle)) {
+    return 0;
+  }
+  if (!require_condition(frame_partition_cycle == subframe_partition_cycle &&
+                             memcmp(frame_partition_screen,
+                                    subframe_partition_screen,
+                                    sizeof(frame_partition_screen)) == 0,
+                         "aligned input partitions yield identical screen and cycle")) {
+    return 0;
+  }
+  (void)printf("open_firmware_typing: guest_cycle=%" PRIu64
+               " commands=2 partitions=frame,subframe\n",
+               frame_partition_cycle);
+  return 1;
+}
+
 static int frame_pixel_is(const uint8_t *frame, uint32_t x, uint32_t y,
                           uint8_t red, uint8_t green, uint8_t blue) {
   const size_t offset = ((size_t)y * (size_t)A64_FRAME_WIDTH + x) * 3U;
@@ -4335,6 +4592,13 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--and-abs") == 0) {
+    const int passed = test_and_absolute();
+    if (passed != 0) {
+      (void)puts("open_firmware_and_abs: absolute AND witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--vic-y-scroll") == 0) {
     const int passed = test_vic_y_scroll();
     if (passed != 0) {
@@ -4513,7 +4777,12 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--ready") == 0) {
     return test_ready(argv[2]) != 0 ? 0 : 1;
   }
-  (void)fprintf(stderr, "usage: %s --cld | --ready ROM_DIRECTORY\n", argv[0]);
+  if (argc == 3 && strcmp(argv[1], "--typing") == 0) {
+    return test_typing(argv[2]) != 0 ? 0 : 1;
+  }
+  (void)fprintf(stderr,
+                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY\n",
+                argv[0]);
   return 2;
 }
 

@@ -70,6 +70,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_plp PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_bit COMMAND open_firmware_test --bit-absolute)
   set_tests_properties(open_firmware_bit PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_and_abs COMMAND open_firmware_test --and-abs)
+  set_tests_properties(open_firmware_and_abs PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_vic_scroll
     COMMAND open_firmware_test --vic-y-scroll)
   set_tests_properties(open_firmware_vic_scroll PROPERTIES TIMEOUT 5)
@@ -121,5 +123,8 @@ if(BUILD_TESTING)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_ready PROPERTIES TIMEOUT 20)
+    add_test(NAME open_firmware_typing
+      COMMAND open_firmware_test --typing "${A64_TEST_ROM_DIR}")
+    set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)
   endif()
 endif()
