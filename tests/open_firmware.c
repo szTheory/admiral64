@@ -1053,6 +1053,104 @@ done:
   return ok;
 }
 
+static int make_inczp_machine(a64_machine **out_machine,
+                              uint8_t basic[A64_BASIC_ROM_BYTES],
+                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                              uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xE6); /* INC $10 */
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_inc_zero_page(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *wrap = NULL;
+  a64_machine *negative = NULL;
+  int ok = 0;
+  if (!require_condition(make_inczp_machine(&wrap, basic, kernal, character),
+                         "wrapping INC zero-page image loads")) {
+    goto done;
+  }
+  wrap->bus.ram[0x0010U] = UINT8_C(0xFF);
+  if (!require_condition(a64_machine_advance_cycles(wrap, 2U) == A64_OK,
+                         "INC zero-page completes reset vector")) {
+    goto done;
+  }
+  wrap->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(wrap, 5U) == A64_OK &&
+                             wrap->cpu.halted == 0U &&
+                             wrap->bus.ram[0x0010U] == UINT8_C(0x00) &&
+                             wrap->cpu.p == UINT8_C(0x6F) &&
+                             wrap->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(wrap) == 7U,
+                         "INC zero-page wraps FF to zero and changes only N/Z")) {
+    report_cpu_stop(wrap, "INC zero-page did not complete read-modify-write");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0010),
+        UINT16_C(0x0010)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xE6), UINT8_C(0x10),
+        UINT8_C(0xFF), UINT8_C(0xFF), UINT8_C(0x00)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_WRITE,
+        A64_CPU_PHASE_DATA_WRITE};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(wrap, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "INC zero-page emits read, old write, and new write")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_inczp_machine(&negative, basic, kernal,
+                                            character),
+                         "negative-result INC zero-page image loads")) {
+    goto done;
+  }
+  negative->bus.ram[0x0010U] = UINT8_C(0x7F);
+  if (!require_condition(a64_machine_advance_cycles(negative, 2U) == A64_OK,
+                         "negative-result INC completes reset vector")) {
+    goto done;
+  }
+  negative->cpu.p = UINT8_C(0x6E);
+  if (!require_condition(a64_machine_advance_cycles(negative, 5U) == A64_OK &&
+                             negative->cpu.halted == 0U &&
+                             negative->bus.ram[0x0010U] == UINT8_C(0x80) &&
+                             negative->cpu.p == UINT8_C(0xEC),
+                         "INC sets N and clears Z while preserving other flags")) {
+    report_cpu_stop(negative, "INC negative result did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&wrap);
+  a64_machine_destroy(&negative);
+  return ok;
+}
+
 static int make_rts_machine(a64_machine **out_machine,
                             uint8_t basic[A64_BASIC_ROM_BYTES],
                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -2155,6 +2253,13 @@ int main(int argc, char **argv) {
     const int passed = test_adc_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_adczp: zero-page arithmetic witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--inc-zp") == 0) {
+    const int passed = test_inc_zero_page();
+    if (passed != 0) {
+      (void)puts("open_firmware_inczp: read-modify-write witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
