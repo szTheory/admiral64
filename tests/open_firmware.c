@@ -158,6 +158,78 @@ done:
   return ok;
 }
 
+static int test_txs(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x9A); /* TXS at $FCE2 */
+  kernal[0x1CE3U] = UINT8_C(0xEA); /* NOP at $FCE3 */
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic TXS reset image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "reset vector reaches the TXS opcode")) {
+    goto done;
+  }
+  machine->cpu.x = UINT8_C(0x42);
+  machine->cpu.p = UINT8_C(0xED);
+  if (!require_condition(a64_machine_advance_cycles(machine, 1U) == A64_OK &&
+                             machine->cpu.state ==
+                                 (uint8_t)A64_CPU_IMPLIED,
+                         "TXS fetches as an implied instruction")) {
+    report_cpu_stop(machine, "TXS unsupported at reset checkpoint");
+    goto done;
+  }
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (!require_condition(machine->cpu.sp == UINT8_C(0xFD) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.state ==
+                                 (uint8_t)A64_CPU_IMPLIED,
+                         "stalled TXS dummy read leaves SP and flags alone")) {
+    goto done;
+  }
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->cpu.sp == UINT8_C(0x42) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.state == (uint8_t)A64_CPU_FETCH &&
+                             machine->current_trace.address ==
+                                 UINT16_C(0xFCE3) &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DUMMY_READ &&
+                             machine->current_trace.owner == A64_BUS_OWNER_CPU,
+                         "TXS copies X to SP on its dummy read without flags")) {
+    goto done;
+  }
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->cpu.opcode == UINT8_C(0xEA) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->current_trace.address ==
+                                 UINT16_C(0xFCE3) &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_OPCODE_FETCH,
+                         "TXS is followed by the next opcode fetch")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int read_exact_file(const char *directory, const char *name,
                            uint8_t *destination, size_t expected_size) {
   char path[4096];
@@ -391,6 +463,13 @@ int main(int argc, char **argv) {
     const int passed = test_cld();
     if (passed != 0) {
       (void)puts("open_firmware_cld: NMOS status and bus witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--txs") == 0) {
+    const int passed = test_txs();
+    if (passed != 0) {
+      (void)puts("open_firmware_txs: register and bus witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
