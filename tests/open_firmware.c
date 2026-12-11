@@ -1798,6 +1798,108 @@ static int make_inczp_machine(a64_machine **out_machine,
          a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
 }
 
+static int make_sbc_absy_machine(
+    a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
+    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+    uint8_t character[A64_CHARACTER_ROM_BYTES], uint8_t operand_low,
+    uint8_t operand_high) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xF9); /* SBC absolute,Y */
+  kernal[0x1CE3U] = operand_low;
+  kernal[0x1CE4U] = operand_high;
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_sbc_absolute_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_sbc_absy_machine(&crossing, basic, kernal,
+                                                character, UINT8_C(0xF8),
+                                                UINT8_C(0x20)),
+                         "page-crossing SBC absolute,Y image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x10);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing SBC absolute,Y completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.a = UINT8_C(0x20);
+  crossing->cpu.y = UINT8_C(0x10);
+  crossing->cpu.p = UINT8_C(0x25);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 5U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.a == UINT8_C(0x10) &&
+                             crossing->cpu.p == UINT8_C(0x25) &&
+                             crossing->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(crossing) == 7U,
+                         "crossing SBC absolute,Y subtracts final-page data")) {
+    report_cpu_stop(crossing, "SBC absolute,Y crossing did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event dummy;
+    a64_trace_event data;
+    if (!require_condition(a64_machine_test_trace_get(crossing, 5U, &dummy) &&
+                               a64_machine_test_trace_get(crossing, 6U, &data) &&
+                               dummy.address == UINT16_C(0x2008) &&
+                               dummy.value == UINT8_C(0x11) &&
+                               dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               data.address == UINT16_C(0x2108) &&
+                               data.value == UINT8_C(0x10) &&
+                               data.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "crossing SBC absolute,Y reads provisional then final address")) {
+      goto done;
+    }
+  }
+  if (!require_condition(make_sbc_absy_machine(&same_page, basic, kernal,
+                                                character, UINT8_C(0x00),
+                                                UINT8_C(0x21)),
+                         "same-page SBC absolute,Y image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x2108U] = UINT8_C(0x20);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page SBC absolute,Y completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.a = UINT8_C(0x20);
+  same_page->cpu.y = UINT8_C(0x08);
+  same_page->cpu.p = UINT8_C(0x25);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 4U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->cpu.a == UINT8_C(0x00) &&
+                             same_page->cpu.p == UINT8_C(0x27) &&
+                             same_page->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(same_page) == 6U,
+                         "same-page SBC absolute,Y sets carry/zero in four cycles")) {
+    report_cpu_stop(same_page, "same-page SBC absolute,Y did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
 static int make_sbc_immediate_machine(
     a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
     uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -4023,6 +4125,13 @@ int main(int argc, char **argv) {
     const int passed = test_sbc_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_sbczp: zero-page subtract witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sbc-abs-y") == 0) {
+    const int passed = test_sbc_absolute_y();
+    if (passed != 0) {
+      (void)puts("open_firmware_sbcy: indexed subtract witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
