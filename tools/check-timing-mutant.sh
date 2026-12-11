@@ -30,17 +30,14 @@ fail() {
 stage_source_tree() {
   source_root=$1
   machine_file=$2
-  mkdir -p "$source_root/src" "$source_root/tests/fixtures"
+  mkdir -p "$source_root/src"
   ln -s "$PROJECT_ROOT/CMakeLists.txt" "$source_root/CMakeLists.txt"
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
+  ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
   ln -s "$machine_file" "$source_root/src/machine.c"
   ln -s "$PROJECT_ROOT/src/cpu6510.c" "$source_root/src/cpu6510.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
     "$source_root/src/machine_internal.h"
-  ln -s "$PROJECT_ROOT/tests/pal_diagnostic.c" \
-    "$source_root/tests/pal_diagnostic.c"
-  ln -s "$PROJECT_ROOT/tests/fixtures/pal_diagnostic.h" \
-    "$source_root/tests/fixtures/pal_diagnostic.h"
 }
 
 TRUSTED_SOURCE="$TASK_ROOT/trusted-source"
