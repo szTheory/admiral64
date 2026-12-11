@@ -388,6 +388,174 @@ done:
   return ok;
 }
 
+static int make_absx_machine(a64_machine **out_machine,
+                             uint8_t basic[A64_BASIC_ROM_BYTES],
+                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                             uint8_t character[A64_CHARACTER_ROM_BYTES],
+                             uint8_t operand_low, uint8_t operand_high) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xBD); /* LDA absolute,X at $FCE2 */
+  kernal[0x1CE3U] = operand_low;
+  kernal[0x1CE4U] = operand_high;
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_absx(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *stalled = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_absx_machine(&crossing, basic, kernal,
+                                           character, UINT8_C(0xF8),
+                                           UINT8_C(0x20)),
+                         "page-crossing LDA image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing test completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.x = UINT8_C(0x10);
+  crossing->cpu.a = UINT8_C(0x33);
+  crossing->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 5U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.pc == UINT16_C(0xFCE5) &&
+                             crossing->cpu.a == UINT8_C(0x80) &&
+                             crossing->cpu.p == UINT8_C(0xA4),
+                         "crossing LDA discards wrong-page data and sets N")) {
+    report_cpu_stop(crossing, "LDA absolute,X did not complete page crossing");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2008),
+        UINT16_C(0x2108)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xBD), UINT8_C(0xF8),
+        UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x80)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DUMMY_READ,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(crossing, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "absolute,X crossing trace matches literal addresses")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_absx_machine(&stalled, basic, kernal, character,
+                                           UINT8_C(0xF8), UINT8_C(0x20)),
+                         "stalled page-crossing LDA image loads")) {
+    goto done;
+  }
+  stalled->bus.ram[0x2008U] = UINT8_C(0x11);
+  stalled->bus.ram[0x2108U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(stalled, 2U) == A64_OK,
+                         "stalled crossing test completes reset vector")) {
+    goto done;
+  }
+  stalled->cpu.x = UINT8_C(0x10);
+  stalled->cpu.a = UINT8_C(0x33);
+  stalled->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(stalled, 3U) == A64_OK &&
+                             stalled->cpu.halted == 0U,
+                         "crossing LDA reaches wrong-page read")) {
+    report_cpu_stop(stalled, "LDA absolute,X did not reach indexed read");
+    goto done;
+  }
+  {
+    const uint8_t state_before = stalled->cpu.state;
+    a64_cpu6510_cycle(stalled, 1U, 0U);
+    if (!require_condition(stalled->cpu.state == state_before &&
+                               stalled->cpu.a == UINT8_C(0x33) &&
+                               stalled->cpu.p == UINT8_C(0x24),
+                           "stalled wrong-page read does not commit LDA")) {
+      goto done;
+    }
+  }
+  a64_cpu6510_cycle(stalled, 0U, 0U);
+  if (!require_condition(stalled->current_trace.address ==
+                             UINT16_C(0x2008) &&
+                             stalled->current_trace.value == UINT8_C(0x11) &&
+                             stalled->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DUMMY_READ &&
+                             stalled->cpu.a == UINT8_C(0x33) &&
+                             stalled->cpu.p == UINT8_C(0x24),
+                         "completed wrong-page read stays a dummy cycle")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(stalled, 1U) == A64_OK &&
+                             stalled->cpu.a == UINT8_C(0x80) &&
+                             stalled->cpu.p == UINT8_C(0xA4),
+                         "correct page read commits after the dummy cycle")) {
+    goto done;
+  }
+  if (!require_condition(make_absx_machine(&same_page, basic, kernal,
+                                           character, UINT8_C(0x00),
+                                           UINT8_C(0x21)),
+                         "same-page LDA image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x2108U] = UINT8_C(0x5A);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page test completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.x = UINT8_C(0x08);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 4U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->cpu.pc == UINT16_C(0xFCE5) &&
+                             same_page->cpu.a == UINT8_C(0x5A) &&
+                             a64_machine_guest_cycles(same_page) == 6U &&
+                             a64_machine_test_trace_count(same_page) == 6U,
+                         "same-page LDA uses four instruction cycles")) {
+    report_cpu_stop(same_page, "same-page LDA did not complete in four cycles");
+    goto done;
+  }
+  {
+    a64_trace_event event;
+    if (!require_condition(a64_machine_test_trace_get(same_page, 5U, &event) &&
+                               event.address == UINT16_C(0x2108) &&
+                               event.value == UINT8_C(0x5A) &&
+                               event.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "same-page LDA reads the effective address directly")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&stalled);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
 static int read_exact_file(const char *directory, const char *name,
                            uint8_t *destination, size_t expected_size) {
   char path[4096];
@@ -635,6 +803,13 @@ int main(int argc, char **argv) {
     const int passed = test_jsr();
     if (passed != 0) {
       (void)puts("open_firmware_jsr: stack and cycle witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--absx") == 0) {
+    const int passed = test_absx();
+    if (passed != 0) {
+      (void)puts("open_firmware_absx: addressing witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
