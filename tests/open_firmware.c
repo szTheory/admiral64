@@ -859,6 +859,102 @@ done:
   return ok;
 }
 
+static int make_cmp_absolute_machine(
+    a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
+    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+    uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xCD); /* CMP $2000 */
+  kernal[0x1CE3U] = UINT8_C(0x00);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_cmp_absolute(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *less = NULL;
+  a64_machine *equal = NULL;
+  int ok = 0;
+  if (!require_condition(make_cmp_absolute_machine(&less, basic, kernal,
+                                                    character),
+                         "less-than CMP absolute image loads")) {
+    goto done;
+  }
+  less->bus.ram[0x2000U] = UINT8_C(0x30);
+  if (!require_condition(a64_machine_advance_cycles(less, 2U) == A64_OK,
+                         "CMP absolute test completes reset vector")) {
+    goto done;
+  }
+  less->cpu.a = UINT8_C(0x20);
+  less->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(less, 4U) == A64_OK &&
+                             less->cpu.halted == 0U &&
+                             less->cpu.a == UINT8_C(0x20) &&
+                             less->cpu.p == UINT8_C(0xEC) &&
+                             less->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(less) == 6U,
+                         "CMP absolute sets N and clears C while preserving V")) {
+    report_cpu_stop(less, "CMP absolute did not complete comparison");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[6] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2000)};
+    static const uint8_t values[6] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xCD),
+        UINT8_C(0x00), UINT8_C(0x20), UINT8_C(0x30)};
+    size_t index;
+    for (index = 0U; index < 6U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(less, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index],
+                             "CMP absolute reads opcode, address, and data in order")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_cmp_absolute_machine(&equal, basic, kernal,
+                                                    character),
+                         "equal CMP absolute image loads")) {
+    goto done;
+  }
+  equal->bus.ram[0x2000U] = UINT8_C(0x50);
+  if (!require_condition(a64_machine_advance_cycles(equal, 2U) == A64_OK,
+                         "equal CMP absolute completes reset vector")) {
+    goto done;
+  }
+  equal->cpu.a = UINT8_C(0x50);
+  equal->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(equal, 4U) == A64_OK &&
+                             equal->cpu.halted == 0U &&
+                             equal->cpu.a == UINT8_C(0x50) &&
+                             equal->cpu.p == UINT8_C(0x6F) &&
+                             a64_machine_guest_cycles(equal) == 6U,
+                         "CMP absolute sets C and Z for equal operands")) {
+    report_cpu_stop(equal, "equal CMP absolute did not complete comparison");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&less);
+  a64_machine_destroy(&equal);
+  return ok;
+}
+
 static int make_cpx_machine(a64_machine **out_machine,
                             uint8_t basic[A64_BASIC_ROM_BYTES],
                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -3222,6 +3318,13 @@ int main(int argc, char **argv) {
     const int passed = test_cpx_absolute();
     if (passed != 0) {
       (void)puts("open_firmware_cpx: absolute compare witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--cmp-absolute") == 0) {
+    const int passed = test_cmp_absolute();
+    if (passed != 0) {
+      (void)puts("open_firmware_cmp: absolute compare witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
