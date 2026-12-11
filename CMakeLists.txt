@@ -74,6 +74,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_and_abs PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_ora_abs_y COMMAND open_firmware_test --ora-abs-y)
   set_tests_properties(open_firmware_ora_abs_y PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_ora_abs COMMAND open_firmware_test --ora-abs)
+  set_tests_properties(open_firmware_ora_abs PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_vic_scroll
     COMMAND open_firmware_test --vic-y-scroll)
   set_tests_properties(open_firmware_vic_scroll PROPERTIES TIMEOUT 5)
