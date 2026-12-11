@@ -141,6 +141,9 @@ if(BUILD_TESTING)
   add_test(NAME open_firmware_absolute_shifts
     COMMAND open_firmware_test --absolute-shifts)
   set_tests_properties(open_firmware_absolute_shifts PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_zero_page_shifts
+    COMMAND open_firmware_test --zero-page-shifts)
+  set_tests_properties(open_firmware_zero_page_shifts PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_sty COMMAND open_firmware_test --sty-zp)
   set_tests_properties(open_firmware_sty PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_indy COMMAND open_firmware_test --lda-indy)

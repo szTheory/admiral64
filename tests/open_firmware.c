@@ -4414,6 +4414,105 @@ static int test_absolute_shifts(void) {
   return 1;
 }
 
+typedef struct zero_page_shift_case {
+  uint8_t opcode;
+  uint8_t memory_before;
+  uint8_t status_before;
+  uint8_t memory_after;
+  uint8_t status_after;
+  const char *name;
+} zero_page_shift_case;
+
+static int run_zero_page_shift_case(const zero_page_shift_case *test_case) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  static const uint16_t addresses[7] = {
+      UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+      UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0010),
+      UINT16_C(0x0010)};
+  static const uint8_t phases[7] = {
+      A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+      A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+      A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_WRITE,
+      A64_CPU_PHASE_DATA_WRITE};
+  const uint8_t values[7] = {
+      UINT8_C(0xE2), UINT8_C(0xFC), test_case->opcode, UINT8_C(0x10),
+      test_case->memory_before, test_case->memory_before,
+      test_case->memory_after};
+  size_t index;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = test_case->opcode;
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "zero-page shift fixture loads")) {
+    goto done;
+  }
+  machine->bus.ram[UINT16_C(0x0010)] = test_case->memory_before;
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "zero-page shift fixture completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.p = test_case->status_before;
+  if (!require_condition(a64_machine_advance_cycles(machine, 5U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->bus.ram[UINT16_C(0x0010)] ==
+                                 test_case->memory_after &&
+                             machine->cpu.p == test_case->status_after &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 7U,
+                         test_case->name)) {
+    report_cpu_stop(machine, test_case->name);
+    goto done;
+  }
+  for (index = 0U; index < 7U; ++index) {
+    a64_trace_event event;
+    if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                               event.address == addresses[index] &&
+                               event.value == values[index] &&
+                               event.requested_phase == phases[index],
+                           "zero-page shift uses ordered read and two writes")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_zero_page_shifts(void) {
+  static const zero_page_shift_case cases[] = {
+      {UINT8_C(0x06), UINT8_C(0x81), UINT8_C(0x6C), UINT8_C(0x02),
+       UINT8_C(0x6D), "ASL zero page sets carry from bit 7"},
+      {UINT8_C(0x26), UINT8_C(0x40), UINT8_C(0x6D), UINT8_C(0x81),
+       UINT8_C(0xEC), "ROL zero page carries input into bit 0"},
+      {UINT8_C(0x46), UINT8_C(0x81), UINT8_C(0x6C), UINT8_C(0x40),
+       UINT8_C(0x6D), "LSR zero page sets carry from bit 0"},
+      {UINT8_C(0x66), UINT8_C(0x02), UINT8_C(0x6D), UINT8_C(0x81),
+       UINT8_C(0xEC), "ROR zero page carries input into bit 7"},
+  };
+  size_t index;
+  for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+    if (!run_zero_page_shift_case(&cases[index])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int test_sty_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -6296,6 +6395,13 @@ int main(int argc, char **argv) {
     const int passed = test_absolute_shifts();
     if (passed != 0) {
       (void)puts("open_firmware_absolute_shifts: ROL and LSR RMW passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--zero-page-shifts") == 0) {
+    const int passed = test_zero_page_shifts();
+    if (passed != 0) {
+      (void)puts("open_firmware_zero_page_shifts: shift and rotate RMW passed");
     }
     return passed != 0 ? 0 : 1;
   }
