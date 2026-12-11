@@ -257,6 +257,86 @@ done:
   return ok;
 }
 
+static int test_tsx(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xBA); /* TSX */
+  kernal[0x1CE3U] = UINT8_C(0xBA);
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic TSX image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "TSX test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.sp = UINT8_C(0x00);
+  machine->cpu.a = UINT8_C(0x55);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.sp == UINT8_C(0x00) &&
+                             machine->cpu.x == UINT8_C(0x00) &&
+                             machine->cpu.a == UINT8_C(0x55) &&
+                             machine->cpu.p == UINT8_C(0x6F) &&
+                             machine->cpu.pc == UINT16_C(0xFCE3),
+                         "TSX transfers zero SP and updates Z only")) {
+    report_cpu_stop(machine, "TSX zero transfer did not complete");
+    goto done;
+  }
+  machine->cpu.sp = UINT8_C(0xFF);
+  machine->cpu.a = UINT8_C(0x22);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.sp == UINT8_C(0xFF) &&
+                             machine->cpu.x == UINT8_C(0xFF) &&
+                             machine->cpu.a == UINT8_C(0x22) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 6U,
+                         "TSX transfers negative SP and preserves other flags")) {
+    report_cpu_stop(machine, "TSX negative transfer did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event zero_dummy;
+    a64_trace_event negative_dummy;
+    if (!require_condition(a64_machine_test_trace_get(machine, 3U,
+                                                       &zero_dummy) &&
+                               a64_machine_test_trace_get(machine, 5U,
+                                                          &negative_dummy) &&
+                               zero_dummy.address == UINT16_C(0xFCE3) &&
+                               negative_dummy.address == UINT16_C(0xFCE4) &&
+                               zero_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               negative_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ,
+                           "TSX uses the implied dummy-read bus cycle")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int make_jsr_machine(a64_machine **out_machine,
                             uint8_t basic[A64_BASIC_ROM_BYTES],
                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -3192,6 +3272,13 @@ int main(int argc, char **argv) {
     const int passed = test_txs();
     if (passed != 0) {
       (void)puts("open_firmware_txs: register and bus witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--tsx") == 0) {
+    const int passed = test_tsx();
+    if (passed != 0) {
+      (void)puts("open_firmware_tsx: stack-pointer transfer witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
