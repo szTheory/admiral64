@@ -3259,6 +3259,81 @@ done:
   return ok;
 }
 
+static int test_ora_absolute_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x19); /* ORA $20F8,Y */
+  kernal[0x1CE3U] = UINT8_C(0xF8);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic ORA absolute,Y image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x2008U] = UINT8_C(0x11);
+  machine->bus.ram[0x2108U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "ORA absolute,Y completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x80);
+  machine->cpu.y = UINT8_C(0x10);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 5U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x81) &&
+                             machine->cpu.y == UINT8_C(0x10) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 7U,
+                         "ORA absolute,Y handles page crossing and updates N/Z")) {
+    report_cpu_stop(machine, "ORA absolute,Y did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2008),
+        UINT16_C(0x2108)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x19), UINT8_C(0xF8),
+        UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x01)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DUMMY_READ,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "ORA absolute,Y reads provisional then crossed address")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_stx_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -4596,6 +4671,13 @@ int main(int argc, char **argv) {
     const int passed = test_and_absolute();
     if (passed != 0) {
       (void)puts("open_firmware_and_abs: absolute AND witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--ora-abs-y") == 0) {
+    const int passed = test_ora_absolute_y();
+    if (passed != 0) {
+      (void)puts("open_firmware_ora_abs_y: indexed ORA witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
