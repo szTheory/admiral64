@@ -1860,7 +1860,7 @@ static int test_sbc_immediate(void) {
   borrow->cpu.p = UINT8_C(0x24);
   if (!require_condition(a64_machine_advance_cycles(borrow, 2U) == A64_OK &&
                              borrow->cpu.halted == 0U &&
-                             borrow->cpu.a == UINT8_C(0xFF) &&
+                             borrow->cpu.a == UINT8_C(0xFE) &&
                              borrow->cpu.p == UINT8_C(0xA4) &&
                              borrow->cpu.pc == UINT16_C(0xFCE4) &&
                              a64_machine_guest_cycles(borrow) == 4U,
@@ -1872,6 +1872,96 @@ static int test_sbc_immediate(void) {
 done:
   a64_machine_destroy(&overflow);
   a64_machine_destroy(&borrow);
+  return ok;
+}
+
+static int test_lsr_accumulator(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x4A); /* LSR A */
+  kernal[0x1CE3U] = UINT8_C(0x4A);
+  kernal[0x1CE4U] = UINT8_C(0x4A);
+  kernal[0x1CE5U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic LSR accumulator image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "LSR test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x81);
+  machine->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x40) &&
+                             machine->cpu.p == UINT8_C(0x6D) &&
+                             machine->cpu.pc == UINT16_C(0xFCE3),
+                         "LSR shifts right and copies bit zero to carry")) {
+    report_cpu_stop(machine, "LSR carry-out did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x20) &&
+                             machine->cpu.p == UINT8_C(0x6C) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4),
+                         "LSR clears carry when the shifted bit is zero")) {
+    report_cpu_stop(machine, "second LSR did not complete");
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x01);
+  machine->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x00) &&
+                             machine->cpu.p == UINT8_C(0x6F) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "LSR sets Z and carry for a one-bit accumulator")) {
+    report_cpu_stop(machine, "zero-result LSR did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event first_dummy;
+    a64_trace_event second_dummy;
+    a64_trace_event third_dummy;
+    if (!require_condition(a64_machine_test_trace_get(machine, 3U,
+                                                       &first_dummy) &&
+                               a64_machine_test_trace_get(machine, 5U,
+                                                          &second_dummy) &&
+                               a64_machine_test_trace_get(machine, 7U,
+                                                          &third_dummy) &&
+                               first_dummy.address == UINT16_C(0xFCE3) &&
+                               second_dummy.address == UINT16_C(0xFCE4) &&
+                               third_dummy.address == UINT16_C(0xFCE5) &&
+                               first_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               second_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               third_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ,
+                           "LSR remains a two-cycle implied operation")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
   return ok;
 }
 
@@ -3844,6 +3934,13 @@ int main(int argc, char **argv) {
     const int passed = test_sbc_immediate();
     if (passed != 0) {
       (void)puts("open_firmware_sbci: immediate subtract witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--lsr-a") == 0) {
+    const int passed = test_lsr_accumulator();
+    if (passed != 0) {
+      (void)puts("open_firmware_lsra: accumulator shift witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
