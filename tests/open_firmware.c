@@ -4997,56 +4997,315 @@ done:
   return ok;
 }
 
-static int test_boot_refusal_red(void) {
+typedef struct allocation_control {
+  size_t calls;
+  size_t fail_at;
+} allocation_control;
+
+static void *controlled_allocate(void *context, size_t bytes) {
+  allocation_control *control = (allocation_control *)context;
+  const size_t call = control->calls++;
+  if (call == control->fail_at) {
+    return NULL;
+  }
+  return malloc(bytes);
+}
+
+static void controlled_deallocate(void *context, void *allocation) {
+  (void)context;
+  free(allocation);
+}
+
+static void fill_synthetic_firmware(uint8_t basic[A64_BASIC_ROM_BYTES],
+                                    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                                    uint8_t character[A64_CHARACTER_ROM_BYTES],
+                                    a64_firmware_set *firmware) {
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x78);
+  kernal[0x1CE3U] = UINT8_C(0xD8);
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware->basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware->kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware->character =
+      (a64_firmware_view){character, A64_CHARACTER_ROM_BYTES};
+}
+
+static void fill_nonbooting_firmware(
+    uint8_t basic[A64_BASIC_ROM_BYTES],
+    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+    uint8_t character[A64_CHARACTER_ROM_BYTES], a64_firmware_set *firmware,
+    uint8_t opcode) {
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, UINT8_C(0xFF), A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = opcode;
+  if (opcode == UINT8_C(0x4C)) {
+    kernal[0x1CE3U] = UINT8_C(0xE2);
+    kernal[0x1CE4U] = UINT8_C(0xFC);
+  }
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware->basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware->kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware->character =
+      (a64_firmware_view){character, A64_CHARACTER_ROM_BYTES};
+}
+
+static a64_firmware_view *firmware_role_view(a64_firmware_set *firmware,
+                                             a64_firmware_role role) {
+  switch (role) {
+  case A64_FIRMWARE_ROLE_BASIC:
+    return &firmware->basic;
+  case A64_FIRMWARE_ROLE_KERNAL:
+    return &firmware->kernal;
+  case A64_FIRMWARE_ROLE_CHARACTER:
+    return &firmware->character;
+  case A64_FIRMWARE_ROLE_NONE:
+  default:
+    return NULL;
+  }
+}
+
+static size_t firmware_role_size(a64_firmware_role role) {
+  switch (role) {
+  case A64_FIRMWARE_ROLE_BASIC:
+    return A64_BASIC_ROM_BYTES;
+  case A64_FIRMWARE_ROLE_KERNAL:
+    return A64_KERNAL_ROM_BYTES;
+  case A64_FIRMWARE_ROLE_CHARACTER:
+    return A64_CHARACTER_ROM_BYTES;
+  case A64_FIRMWARE_ROLE_NONE:
+  default:
+    return 0U;
+  }
+}
+
+static int require_preserved_machine(a64_machine *machine,
+                                     a64_machine *original,
+                                     const a64_machine *control,
+                                     uint64_t expected_cycle) {
+  uint8_t frame[FRAME_BYTES];
+  uint8_t control_frame[FRAME_BYTES];
+  if (!require_condition(machine == original,
+                         "refusal preserves the active machine handle") ||
+      !require_condition(a64_machine_guest_cycles(machine) == expected_cycle &&
+                             a64_machine_guest_cycles(machine) ==
+                                 a64_machine_guest_cycles(control),
+                         "refusal preserves the active guest-cycle checkpoint") ||
+      !require_condition(a64_machine_frame_count(machine) ==
+                             a64_machine_frame_count(control),
+                         "refusal preserves the active frame checkpoint") ||
+      !require_condition(memcmp(&machine->current_input,
+                                &control->current_input,
+                                sizeof(machine->current_input)) == 0 &&
+                             machine->input_event_count ==
+                                 control->input_event_count &&
+                             machine->next_input_event ==
+                                 control->next_input_event &&
+                             memcmp(machine->input_events,
+                                    control->input_events,
+                                    sizeof(machine->input_events)) == 0,
+                         "refusal preserves current and queued input")) {
+    return 0;
+  }
+  if (!require_condition(
+          a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                       FRAME_STRIDE) == A64_OK &&
+              a64_machine_copy_frame_rgb24(control, control_frame,
+                                           sizeof(control_frame),
+                                           FRAME_STRIDE) == A64_OK,
+          "active and control frames remain readable")) {
+    return 0;
+  }
+  return require_condition(memcmp(frame, control_frame, sizeof(frame)) == 0,
+                           "refusal preserves the active frame pixels");
+}
+
+static int test_boot_refusal(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
-  a64_firmware_set incompatible;
+  uint8_t rejected_basic[A64_BASIC_ROM_BYTES];
+  uint8_t rejected_kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t rejected_character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set active_firmware;
+  a64_firmware_set rejected_firmware;
+  allocation_control active_allocations = {0U, SIZE_MAX};
+  allocation_control control_allocations = {0U, SIZE_MAX};
+  a64_allocator active_allocator = {controlled_allocate,
+                                    controlled_deallocate,
+                                    &active_allocations};
+  a64_allocator control_allocator = {controlled_allocate,
+                                     controlled_deallocate,
+                                     &control_allocations};
   a64_machine *machine = NULL;
-  a64_machine *original;
-  a64_status status;
-  if (!require_condition(make_synthetic_machine(&machine, basic, kernal,
-                                                 character),
+  a64_machine *control = NULL;
+  a64_machine *original = NULL;
+  a64_input_state pressed = {0};
+  a64_input_state released = {0};
+  a64_firmware_diagnostic diagnostic;
+  size_t allocation_failure;
+  unsigned role_index;
+  int ok = 0;
+  fill_synthetic_firmware(basic, kernal, character, &active_firmware);
+  if (!require_condition(a64_machine_create(&active_allocator, &machine) ==
+                             A64_OK &&
+                             a64_machine_load_firmware(machine,
+                                                       &active_firmware) ==
+                                 A64_OK,
                          "active synthetic session loads")) {
     goto done;
   }
-  if (!require_condition(a64_machine_advance_cycles(machine, 8U) == A64_OK,
-                         "active synthetic session advances")) {
+  if (!require_condition(a64_machine_create(&control_allocator, &control) ==
+                             A64_OK &&
+                             a64_machine_load_firmware(control,
+                                                       &active_firmware) ==
+                                 A64_OK,
+                         "paired control session loads")) {
     goto done;
   }
-  memset(basic, 0, sizeof(basic));
-  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
-  memset(character, 0, sizeof(character));
-  kernal[0x1CE2U] = UINT8_C(0x4C); /* JMP $FCE2 never paints READY. */
-  kernal[0x1CE3U] = UINT8_C(0xE2);
-  kernal[0x1CE4U] = UINT8_C(0xFC);
-  kernal[0x1FFCU] = UINT8_C(0xE2);
-  kernal[0x1FFDU] = UINT8_C(0xFC);
-  incompatible.basic = (a64_firmware_view){basic, sizeof(basic)};
-  incompatible.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
-  incompatible.character = (a64_firmware_view){character,
-                                                sizeof(character)};
+  if (!require_condition(a64_machine_advance_cycles(machine, 5U) == A64_OK &&
+                             a64_machine_advance_cycles(control, 5U) ==
+                                 A64_OK,
+                         "paired sessions reach a common cycle checkpoint")) {
+    goto done;
+  }
+  pressed.keyboard_rows[1] = UINT8_C(0x02);
+  if (!require_condition(a64_machine_schedule_input(machine, 8U, &pressed) ==
+                             A64_OK &&
+                             a64_machine_schedule_input(machine, 10U,
+                                                        &released) == A64_OK &&
+                             a64_machine_schedule_input(control, 8U,
+                                                        &pressed) == A64_OK &&
+                             a64_machine_schedule_input(control, 10U,
+                                                        &released) == A64_OK,
+                         "paired sessions retain matching queued input")) {
+    goto done;
+  }
   original = machine;
-#ifdef A64_BOOT_API_AVAILABLE
-  {
-    a64_firmware_diagnostic diagnostic;
-    status = a64_machine_boot_firmware(&machine, &incompatible,
-                                       &diagnostic);
+  fill_nonbooting_firmware(rejected_basic, rejected_kernal,
+                           rejected_character, &rejected_firmware,
+                           UINT8_C(0x4C));
+  for (role_index = (unsigned)A64_FIRMWARE_ROLE_BASIC;
+       role_index <= (unsigned)A64_FIRMWARE_ROLE_CHARACTER; ++role_index) {
+    const a64_firmware_role role = (a64_firmware_role)role_index;
+    a64_firmware_set invalid = rejected_firmware;
+    a64_firmware_view *view = firmware_role_view(&invalid, role);
+    view->data = NULL;
+    if (!require_condition(a64_machine_boot_firmware(
+                               &machine, &invalid, &diagnostic) ==
+                               A64_INVALID_ARGUMENT &&
+                               diagnostic.role == role &&
+                               diagnostic.issue == A64_FIRMWARE_ISSUE_MISSING,
+                           "each missing firmware role is identified")) {
+      goto done;
+    }
+    if (!require_preserved_machine(machine, original, control, 5U)) {
+      goto done;
+    }
+    invalid = rejected_firmware;
+    view = firmware_role_view(&invalid, role);
+    view->size_bytes = firmware_role_size(role) - 1U;
+    if (!require_condition(a64_machine_boot_firmware(
+                               &machine, &invalid, &diagnostic) ==
+                               A64_INVALID_ARGUMENT &&
+                               diagnostic.role == role &&
+                               diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_SIZE,
+                           "each wrong firmware size is identified")) {
+      goto done;
+    }
+    if (!require_preserved_machine(machine, original, control, 5U)) {
+      goto done;
+    }
   }
-#else
-  /* The pre-change comparison uses the existing, permissive firmware path. */
-  status = a64_machine_load_firmware(machine, &incompatible);
-#endif
-  if (!require_condition(status != A64_OK && machine == original &&
-                             a64_machine_guest_cycles(machine) == 8U,
-                         "incompatible boot refusal preserves active handle and cycles")) {
+  {
+    static const a64_firmware_role allocation_roles[4] = {
+        A64_FIRMWARE_ROLE_NONE, A64_FIRMWARE_ROLE_BASIC,
+        A64_FIRMWARE_ROLE_KERNAL, A64_FIRMWARE_ROLE_CHARACTER};
+    for (allocation_failure = 0U; allocation_failure < 4U;
+         ++allocation_failure) {
+      active_allocations.calls = 0U;
+      active_allocations.fail_at = allocation_failure;
+      if (!require_condition(a64_machine_boot_firmware(
+                                 &machine, &rejected_firmware, &diagnostic) ==
+                                 A64_RESOURCE_EXHAUSTED &&
+                                 diagnostic.role ==
+                                     allocation_roles[allocation_failure] &&
+                                 diagnostic.issue ==
+                                     A64_FIRMWARE_ISSUE_ALLOCATION,
+                             "candidate and each ROM allocation failure are identified")) {
+        active_allocations.fail_at = SIZE_MAX;
+        goto done;
+      }
+      active_allocations.fail_at = SIZE_MAX;
+      if (!require_preserved_machine(machine, original, control, 5U)) {
+        goto done;
+      }
+    }
+  }
+  fill_nonbooting_firmware(rejected_basic, rejected_kernal,
+                           rejected_character, &rejected_firmware,
+                           UINT8_C(0x02));
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &rejected_firmware, &diagnostic) ==
+                             A64_NOT_LOADED &&
+                             diagnostic.role == A64_FIRMWARE_ROLE_NONE &&
+                             diagnostic.issue == A64_FIRMWARE_ISSUE_HALTED,
+                         "halted candidate reports an incompatible boot")) {
     goto done;
   }
-  a64_machine_destroy(&machine);
-  return 1;
+  if (!require_preserved_machine(machine, original, control, 5U)) {
+    goto done;
+  }
+  fill_nonbooting_firmware(rejected_basic, rejected_kernal,
+                           rejected_character, &rejected_firmware,
+                           UINT8_C(0x4C));
+  if (!require_condition(rejected_kernal[0x1FFCU] == UINT8_C(0xE2) &&
+                             rejected_kernal[0x1FFDU] == UINT8_C(0xFC),
+                         "timeout candidate has a valid reset vector")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &rejected_firmware, &diagnostic) ==
+                             A64_NOT_LOADED &&
+                             diagnostic.role == A64_FIRMWARE_ROLE_NONE &&
+                             diagnostic.issue ==
+                                 A64_FIRMWARE_ISSUE_READY_TIMEOUT,
+                         "vector-valid candidate times out at the READY frame limit")) {
+    goto done;
+  }
+  if (!require_preserved_machine(machine, original, control, 5U)) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 20U) == A64_OK &&
+                             a64_machine_advance_cycles(control, 20U) ==
+                                 A64_OK &&
+                             require_preserved_machine(machine, original,
+                                                       control, 25U),
+                         "failed replacement preserves deterministic input continuation")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_cycles(
+              machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+              a64_machine_advance_cycles(
+                  control, (uint64_t)A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+              require_preserved_machine(
+                  machine, original, control,
+                  25U + (uint64_t)A64_PAL_CYCLES_PER_FRAME),
+          "failed replacement preserves future frame continuation")) {
+    goto done;
+  }
+  ok = 1;
 done:
+  active_allocations.fail_at = SIZE_MAX;
   a64_machine_destroy(&machine);
-  return 0;
+  a64_machine_destroy(&control);
+  return ok;
 }
 
 static int test_ready(const char *directory) {
@@ -5057,6 +5316,14 @@ static int test_ready(const char *directory) {
   a64_machine *machine = NULL;
   ready_checkpoint first;
   ready_checkpoint second;
+  uint8_t blank_character[A64_CHARACTER_ROM_BYTES] = {0};
+  a64_machine *before_refusal;
+  uint64_t before_refusal_cycle;
+  uint8_t after_refusal_frame[FRAME_BYTES];
+  uint8_t copied_screen[1000];
+  uint16_t copied_ready_row = 0U;
+  uint16_t copied_ready_column = 0U;
+  a64_firmware_diagnostic diagnostic;
   int ok = 0;
   if (!read_exact_file(directory, "basic_generic.rom", basic,
                        sizeof(basic)) ||
@@ -5069,25 +5336,69 @@ static int test_ready(const char *directory) {
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
   firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
   firmware.character = (a64_firmware_view){character, sizeof(character)};
-  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK,
-                         "machine allocation succeeds") ||
-      !require_condition(a64_machine_load_firmware(machine, &firmware) ==
-                             A64_OK,
-                         "pinned role images load through public API")) {
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &firmware, &diagnostic) == A64_OK &&
+                             diagnostic.issue == A64_FIRMWARE_ISSUE_NONE,
+                         "pinned role images qualify and boot through public API")) {
     goto done;
   }
-  if (!require_condition(boot_to_ready(machine, kernal, character, &first),
-                         "first cold reset reaches visible BASIC READY")) {
+  if (!require_condition(
+          find_ready_screen(machine, &first.row, &first.column,
+                            first.screen) &&
+              verify_ready_glyphs(machine, character, &first) &&
+              a64_machine_copy_frame_rgb24(machine, first.frame,
+                                           sizeof(first.frame),
+                                           FRAME_STRIDE) == A64_OK,
+          "first qualified cold boot renders BASIC READY")) {
     goto done;
   }
-  if (!require_condition(a64_machine_reset(machine) == A64_OK,
-                         "second cold reset succeeds")) {
+  first.guest_cycle = a64_machine_guest_cycles(machine);
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, 0, sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  if (!require_condition(a64_machine_advance_cycles(machine, 100U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             memcmp(machine->bus.basic_rom, basic,
+                                    sizeof(basic)) != 0 &&
+                             memcmp(machine->bus.kernal_rom, kernal,
+                                    sizeof(kernal)) != 0 &&
+                             memcmp(machine->bus.character_rom, character,
+                                    sizeof(character)) != 0 &&
+                             find_ready_screen(machine, &copied_ready_row,
+                                               &copied_ready_column,
+                                               copied_screen) &&
+                             copied_ready_row == first.row &&
+                             copied_ready_column == first.column &&
+                             memcmp(copied_screen, first.screen,
+                                    sizeof(copied_screen)) == 0,
+                         "qualified boot owns copies of borrowed firmware spans")) {
     goto done;
   }
-  if (!require_condition(boot_to_ready(machine, kernal, character, &second),
-                         "second cold reset reaches visible BASIC READY")) {
+  if (!read_exact_file(directory, "basic_generic.rom", basic,
+                       sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character))) {
     goto done;
   }
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &firmware, &diagnostic) == A64_OK &&
+                             diagnostic.issue == A64_FIRMWARE_ISSUE_NONE,
+                         "second candidate replaces the working machine after READY")) {
+    goto done;
+  }
+  if (!require_condition(
+          find_ready_screen(machine, &second.row, &second.column,
+                            second.screen) &&
+              verify_ready_glyphs(machine, character, &second) &&
+              a64_machine_copy_frame_rgb24(machine, second.frame,
+                                           sizeof(second.frame),
+                                           FRAME_STRIDE) == A64_OK,
+          "second qualified cold boot renders BASIC READY")) {
+    goto done;
+  }
+  second.guest_cycle = a64_machine_guest_cycles(machine);
   if (!require_condition(first.guest_cycle == second.guest_cycle &&
                              first.row == second.row &&
                              first.column == second.column &&
@@ -5098,10 +5409,32 @@ static int test_ready(const char *directory) {
                          "cold boots reach identical READY screen and cycle")) {
     goto done;
   }
+  before_refusal = machine;
+  before_refusal_cycle = a64_machine_guest_cycles(machine);
+  firmware.character = (a64_firmware_view){blank_character,
+                                             sizeof(blank_character)};
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &firmware, &diagnostic) ==
+                             A64_NOT_LOADED &&
+                             diagnostic.role == A64_FIRMWARE_ROLE_CHARACTER &&
+                             diagnostic.issue ==
+                                 A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE &&
+                             machine == before_refusal &&
+                             a64_machine_guest_cycles(machine) ==
+                                 before_refusal_cycle &&
+                             a64_machine_copy_frame_rgb24(
+                                 machine, after_refusal_frame,
+                                 sizeof(after_refusal_frame), FRAME_STRIDE) ==
+                                 A64_OK &&
+                             memcmp(after_refusal_frame, second.frame,
+                                    sizeof(after_refusal_frame)) == 0,
+                         "blank character image cannot replace visible READY session")) {
+    goto done;
+  }
   (void)printf("open_firmware_ready: guest_cycle=%" PRIu64
                " frame=%" PRIu64 " READY=(%u,%u) cold_boots=2\n",
-               first.guest_cycle,
-               first.guest_cycle / (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+               second.guest_cycle,
+               second.guest_cycle / (uint64_t)A64_PAL_CYCLES_PER_FRAME,
                first.row, first.column);
   ok = 1;
 done:
@@ -5457,7 +5790,7 @@ int main(int argc, char **argv) {
     return test_ready(argv[2]) != 0 ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--refusal") == 0) {
-    const int passed = test_boot_refusal_red();
+    const int passed = test_boot_refusal();
     if (passed != 0) {
       (void)puts("open_firmware_refusal: rollback witness passed");
     }

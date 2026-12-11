@@ -459,6 +459,151 @@ static int valid_span(const a64_firmware_view *view, size_t expected_size) {
   return view->data != NULL && view->size_bytes == expected_size;
 }
 
+static void set_firmware_diagnostic(a64_firmware_diagnostic *out_diagnostic,
+                                    a64_firmware_role role,
+                                    a64_firmware_issue issue) {
+  if (out_diagnostic != NULL) {
+    *out_diagnostic = (a64_firmware_diagnostic){.role = role,
+                                                 .issue = issue};
+  }
+}
+
+static a64_status load_firmware_internal(a64_machine *machine,
+                                         const a64_firmware_set *firmware,
+                                         a64_firmware_role *out_failed_role) {
+  uint8_t *basic;
+  uint8_t *kernal;
+  uint8_t *character;
+  if (out_failed_role != NULL) {
+    *out_failed_role = A64_FIRMWARE_ROLE_NONE;
+  }
+  if (machine == NULL || firmware == NULL ||
+      !valid_span(&firmware->basic, A64_BASIC_ROM_BYTES) ||
+      !valid_span(&firmware->kernal, A64_KERNAL_ROM_BYTES) ||
+      !valid_span(&firmware->character, A64_CHARACTER_ROM_BYTES)) {
+    return A64_INVALID_ARGUMENT;
+  }
+  basic = machine->allocate(machine->allocator_context, A64_BASIC_ROM_BYTES);
+  if (basic == NULL) {
+    if (out_failed_role != NULL) {
+      *out_failed_role = A64_FIRMWARE_ROLE_BASIC;
+    }
+    return A64_RESOURCE_EXHAUSTED;
+  }
+  kernal = machine->allocate(machine->allocator_context, A64_KERNAL_ROM_BYTES);
+  if (kernal == NULL) {
+    machine->deallocate(machine->allocator_context, basic);
+    if (out_failed_role != NULL) {
+      *out_failed_role = A64_FIRMWARE_ROLE_KERNAL;
+    }
+    return A64_RESOURCE_EXHAUSTED;
+  }
+  character =
+      machine->allocate(machine->allocator_context, A64_CHARACTER_ROM_BYTES);
+  if (character == NULL) {
+    machine->deallocate(machine->allocator_context, kernal);
+    machine->deallocate(machine->allocator_context, basic);
+    if (out_failed_role != NULL) {
+      *out_failed_role = A64_FIRMWARE_ROLE_CHARACTER;
+    }
+    return A64_RESOURCE_EXHAUSTED;
+  }
+  memcpy(basic, firmware->basic.data, A64_BASIC_ROM_BYTES);
+  memcpy(kernal, firmware->kernal.data, A64_KERNAL_ROM_BYTES);
+  memcpy(character, firmware->character.data, A64_CHARACTER_ROM_BYTES);
+  if (machine->bus.basic_rom != NULL) {
+    machine->deallocate(machine->allocator_context, machine->bus.basic_rom);
+  }
+  if (machine->bus.kernal_rom != NULL) {
+    machine->deallocate(machine->allocator_context, machine->bus.kernal_rom);
+  }
+  if (machine->bus.character_rom != NULL) {
+    machine->deallocate(machine->allocator_context, machine->bus.character_rom);
+  }
+  machine->bus.basic_rom = basic;
+  machine->bus.kernal_rom = kernal;
+  machine->bus.character_rom = character;
+  return a64_machine_reset(machine);
+}
+
+static int find_ready_text(a64_machine *machine, uint16_t *out_row,
+                           uint16_t *out_column) {
+  static const uint8_t ready_codes[6] = {18U, 5U, 1U, 4U, 25U, 46U};
+  const uint16_t bank_base = (uint16_t)((uint16_t)machine->vic.bank << 14U);
+  const uint16_t screen_base =
+      (uint16_t)((uint16_t)(machine->vic.registers[0x18U] & 0xF0U) << 6U);
+  unsigned cell;
+  for (cell = 0U; cell + 6U <= 1000U; ++cell) {
+    const unsigned column = cell % 40U;
+    unsigned index;
+    if (column + 6U > 40U) {
+      continue;
+    }
+    for (index = 0U; index < 6U; ++index) {
+      const uint16_t address =
+          (uint16_t)(bank_base + screen_base + (uint16_t)(cell + index));
+      if (a64_bus_read_vic(machine, address) != ready_codes[index]) {
+        break;
+      }
+    }
+    if (index == 6U) {
+      *out_row = (uint16_t)(cell / 40U);
+      *out_column = (uint16_t)column;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int ready_glyphs_are_visible(a64_machine *machine, uint16_t row,
+                                    uint16_t column) {
+  unsigned index;
+  for (index = 0U; index < 6U; ++index) {
+    const size_t cell = (size_t)row * 40U + (size_t)column + index;
+    const uint16_t bank_base = (uint16_t)((uint16_t)machine->vic.bank << 14U);
+    const uint16_t screen_base =
+        (uint16_t)((uint16_t)(machine->vic.registers[0x18U] & 0xF0U) << 6U);
+    const uint8_t code = a64_bus_read_vic(
+        machine, (uint16_t)(bank_base + screen_base + (uint16_t)cell));
+    const uint8_t color =
+        (uint8_t)(machine->bus.color_ram[cell & 1023U] & UINT8_C(0x0F));
+    const uint8_t background = machine->vic.background_color;
+    const uint8_t y_scroll =
+        (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
+    unsigned glyph_y;
+    int found_foreground = 0;
+    if (color == background) {
+      return 0;
+    }
+    for (glyph_y = 0U; glyph_y < 8U; ++glyph_y) {
+      const uint8_t bits = machine->bus.character_rom[(size_t)code * 8U + glyph_y];
+      unsigned glyph_x;
+      for (glyph_x = 0U; glyph_x < 8U; ++glyph_x) {
+        const uint32_t x = A64_DISPLAY_X +
+                           ((uint32_t)column + index) * 8U + glyph_x;
+        const uint32_t y = A64_DISPLAY_Y + (uint32_t)row * 8U + y_scroll +
+                           glyph_y;
+        const size_t pixel =
+            ((size_t)y * (size_t)A64_FRAME_WIDTH + (size_t)x) * 3U;
+        const uint8_t *expected = c64_palette[color];
+        if ((bits & (uint8_t)(UINT8_C(0x80) >> glyph_x)) != 0U &&
+            x < A64_FRAME_WIDTH && y < A64_FRAME_HEIGHT &&
+            memcmp(machine->vic.frame + pixel, expected, 3U) == 0) {
+          found_foreground = 1;
+          break;
+        }
+      }
+      if (found_foreground != 0) {
+        break;
+      }
+    }
+    if (found_foreground == 0) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 a64_status a64_machine_create(const a64_allocator *allocator,
                               a64_machine **out_machine) {
   a64_allocate_fn allocate = default_allocate;
@@ -513,47 +658,152 @@ void a64_machine_destroy(a64_machine **owned_machine) {
 
 a64_status a64_machine_load_firmware(a64_machine *machine,
                                      const a64_firmware_set *firmware) {
-  uint8_t *basic;
-  uint8_t *kernal;
-  uint8_t *character;
-  if (machine == NULL || firmware == NULL ||
-      !valid_span(&firmware->basic, A64_BASIC_ROM_BYTES) ||
-      !valid_span(&firmware->kernal, A64_KERNAL_ROM_BYTES) ||
-      !valid_span(&firmware->character, A64_CHARACTER_ROM_BYTES)) {
+  return load_firmware_internal(machine, firmware, NULL);
+}
+
+a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
+                                     const a64_firmware_set *firmware,
+                                     a64_firmware_diagnostic *out_diagnostic) {
+  a64_firmware_role failed_role = A64_FIRMWARE_ROLE_NONE;
+  a64_machine *candidate = NULL;
+  a64_machine *previous;
+  a64_allocator allocator;
+  const a64_allocator *allocator_pointer = NULL;
+  a64_status status;
+  unsigned frame;
+  set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                          A64_FIRMWARE_ISSUE_NONE);
+  if (owned_machine == NULL) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                            A64_FIRMWARE_ISSUE_MISSING);
     return A64_INVALID_ARGUMENT;
   }
-  basic = machine->allocate(machine->allocator_context, A64_BASIC_ROM_BYTES);
-  if (basic == NULL) {
-    return A64_RESOURCE_EXHAUSTED;
+  if (firmware == NULL) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                            A64_FIRMWARE_ISSUE_MISSING);
+    return A64_INVALID_ARGUMENT;
   }
-  kernal = machine->allocate(machine->allocator_context, A64_KERNAL_ROM_BYTES);
-  if (kernal == NULL) {
-    machine->deallocate(machine->allocator_context, basic);
-    return A64_RESOURCE_EXHAUSTED;
+  if (firmware->basic.data == NULL) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_BASIC,
+                            A64_FIRMWARE_ISSUE_MISSING);
+    return A64_INVALID_ARGUMENT;
   }
-  character =
-      machine->allocate(machine->allocator_context, A64_CHARACTER_ROM_BYTES);
-  if (character == NULL) {
-    machine->deallocate(machine->allocator_context, kernal);
-    machine->deallocate(machine->allocator_context, basic);
-    return A64_RESOURCE_EXHAUSTED;
+  if (firmware->basic.size_bytes != A64_BASIC_ROM_BYTES) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_BASIC,
+                            A64_FIRMWARE_ISSUE_BAD_SIZE);
+    return A64_INVALID_ARGUMENT;
   }
-  memcpy(basic, firmware->basic.data, A64_BASIC_ROM_BYTES);
-  memcpy(kernal, firmware->kernal.data, A64_KERNAL_ROM_BYTES);
-  memcpy(character, firmware->character.data, A64_CHARACTER_ROM_BYTES);
-  if (machine->bus.basic_rom != NULL) {
-    machine->deallocate(machine->allocator_context, machine->bus.basic_rom);
+  if (firmware->kernal.data == NULL) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL,
+                            A64_FIRMWARE_ISSUE_MISSING);
+    return A64_INVALID_ARGUMENT;
   }
-  if (machine->bus.kernal_rom != NULL) {
-    machine->deallocate(machine->allocator_context, machine->bus.kernal_rom);
+  if (firmware->kernal.size_bytes != A64_KERNAL_ROM_BYTES) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL,
+                            A64_FIRMWARE_ISSUE_BAD_SIZE);
+    return A64_INVALID_ARGUMENT;
   }
-  if (machine->bus.character_rom != NULL) {
-    machine->deallocate(machine->allocator_context, machine->bus.character_rom);
+  if (firmware->character.data == NULL) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_CHARACTER,
+                            A64_FIRMWARE_ISSUE_MISSING);
+    return A64_INVALID_ARGUMENT;
   }
-  machine->bus.basic_rom = basic;
-  machine->bus.kernal_rom = kernal;
-  machine->bus.character_rom = character;
-  return a64_machine_reset(machine);
+  if (firmware->character.size_bytes != A64_CHARACTER_ROM_BYTES) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_CHARACTER,
+                            A64_FIRMWARE_ISSUE_BAD_SIZE);
+    return A64_INVALID_ARGUMENT;
+  }
+  previous = *owned_machine;
+  if (previous != NULL) {
+    allocator = (a64_allocator){.allocate = previous->allocate,
+                                .deallocate = previous->deallocate,
+                                .context = previous->allocator_context};
+    allocator_pointer = &allocator;
+  }
+  status = a64_machine_create(allocator_pointer, &candidate);
+  if (status != A64_OK) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                            A64_FIRMWARE_ISSUE_ALLOCATION);
+    return status;
+  }
+  status = load_firmware_internal(candidate, firmware, &failed_role);
+  if (status != A64_OK) {
+    set_firmware_diagnostic(out_diagnostic, failed_role,
+                            A64_FIRMWARE_ISSUE_ALLOCATION);
+    a64_machine_destroy(&candidate);
+    return status;
+  }
+  for (frame = 0U; frame < A64_FIRMWARE_BOOT_MAX_PAL_FRAMES; ++frame) {
+    uint16_t ready_row = 0U;
+    uint16_t ready_column = 0U;
+    status = a64_machine_advance_cycles(candidate,
+                                        (uint64_t)A64_PAL_CYCLES_PER_FRAME);
+    if (status != A64_OK) {
+      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                              A64_FIRMWARE_ISSUE_READY_TIMEOUT);
+      a64_machine_destroy(&candidate);
+      return status;
+    }
+    if (candidate->cpu.halted != 0U) {
+      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                              A64_FIRMWARE_ISSUE_HALTED);
+      a64_machine_destroy(&candidate);
+      return A64_NOT_LOADED;
+    }
+    if (find_ready_text(candidate, &ready_row, &ready_column)) {
+      int all_glyphs_nonblank = 1;
+      unsigned index;
+      for (index = 0U; index < 6U; ++index) {
+        const size_t cell =
+            (size_t)ready_row * 40U + (size_t)ready_column + index;
+        const uint16_t bank_base =
+            (uint16_t)((uint16_t)candidate->vic.bank << 14U);
+        const uint16_t screen_base =
+            (uint16_t)((uint16_t)(candidate->vic.registers[0x18U] & 0xF0U)
+                       << 6U);
+        const uint8_t code = a64_bus_read_vic(
+            candidate, (uint16_t)(bank_base + screen_base + (uint16_t)cell));
+        const uint8_t color = (uint8_t)(candidate->bus.color_ram[cell & 1023U] &
+                                        UINT8_C(0x0F));
+        unsigned row;
+        int glyph_nonblank = 0;
+        if (color == candidate->vic.background_color) {
+          all_glyphs_nonblank = 0;
+          break;
+        }
+        for (row = 0U; row < 8U; ++row) {
+          if (candidate->bus.character_rom[(size_t)code * 8U + row] != 0U) {
+            glyph_nonblank = 1;
+            break;
+          }
+        }
+        if (glyph_nonblank == 0) {
+          all_glyphs_nonblank = 0;
+          break;
+        }
+      }
+      if (all_glyphs_nonblank == 0) {
+        set_firmware_diagnostic(out_diagnostic,
+                                A64_FIRMWARE_ROLE_CHARACTER,
+                                A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE);
+        a64_machine_destroy(&candidate);
+        return A64_NOT_LOADED;
+      }
+      if (ready_glyphs_are_visible(candidate, ready_row, ready_column)) {
+        *owned_machine = candidate;
+        if (previous != NULL) {
+          a64_machine_destroy(&previous);
+        }
+        set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                                A64_FIRMWARE_ISSUE_NONE);
+        return A64_OK;
+      }
+    }
+  }
+  set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                          A64_FIRMWARE_ISSUE_READY_TIMEOUT);
+  a64_machine_destroy(&candidate);
+  return A64_NOT_LOADED;
 }
 
 a64_status a64_machine_reset(a64_machine *machine) {

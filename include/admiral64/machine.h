@@ -22,6 +22,8 @@ extern "C" {
 #define A64_BASIC_ROM_BYTES ((size_t)8192U)
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
+/* Maximum guest work for qualified boot, measured in complete PAL frames. */
+#define A64_FIRMWARE_BOOT_MAX_PAL_FRAMES UINT32_C(300)
 
 typedef struct a64_machine a64_machine;
 
@@ -29,7 +31,8 @@ typedef void *(*a64_allocate_fn)(void *context, size_t bytes);
 typedef void (*a64_deallocate_fn)(void *context, void *allocation);
 
 /* Provide both allocator callbacks or neither. Firmware spans are borrowed
- * only for a64_machine_load_firmware; accepted bytes are owned by the machine.
+ * only for a64_machine_load_firmware/a64_machine_boot_firmware; accepted bytes
+ * are copied and owned by the machine.
  */
 typedef struct a64_allocator {
   a64_allocate_fn allocate;
@@ -48,6 +51,28 @@ typedef struct a64_firmware_set {
   a64_firmware_view kernal;
   a64_firmware_view character;
 } a64_firmware_set;
+
+typedef enum a64_firmware_role {
+  A64_FIRMWARE_ROLE_NONE = 0,
+  A64_FIRMWARE_ROLE_BASIC,
+  A64_FIRMWARE_ROLE_KERNAL,
+  A64_FIRMWARE_ROLE_CHARACTER
+} a64_firmware_role;
+
+typedef enum a64_firmware_issue {
+  A64_FIRMWARE_ISSUE_NONE = 0,
+  A64_FIRMWARE_ISSUE_MISSING,
+  A64_FIRMWARE_ISSUE_BAD_SIZE,
+  A64_FIRMWARE_ISSUE_ALLOCATION,
+  A64_FIRMWARE_ISSUE_HALTED,
+  A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE,
+  A64_FIRMWARE_ISSUE_READY_TIMEOUT
+} a64_firmware_issue;
+
+typedef struct a64_firmware_diagnostic {
+  a64_firmware_role role;
+  a64_firmware_issue issue;
+} a64_firmware_diagnostic;
 
 /* Input edges are scheduled at an absolute guest-cycle boundary. Joystick
  * bits and keyboard row bits use 1 for pressed; the CIA exposes them active
@@ -79,6 +104,13 @@ a64_status a64_machine_create(const a64_allocator *allocator,
 void a64_machine_destroy(a64_machine **owned_machine);
 a64_status a64_machine_load_firmware(a64_machine *machine,
                                      const a64_firmware_set *firmware);
+/* Replace the owned machine only after the borrowed candidate ROMs have
+ * booted to visibly rendered BASIC READY within 300 PAL frames. Failure keeps
+ * the existing handle and all of its guest state intact. A successful call
+ * replaces the whole machine; callers must stage any media again. */
+a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
+                                     const a64_firmware_set *firmware,
+                                     a64_firmware_diagnostic *out_diagnostic);
 a64_status a64_machine_reset(a64_machine *machine);
 /* A call is bounded to at most one PAL frame of guest work. */
 a64_status a64_machine_advance_cycles(a64_machine *machine,
