@@ -1409,6 +1409,121 @@ static int make_ldazp_machine(a64_machine **out_machine,
          a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
 }
 
+static int test_eor_immediate(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x49); /* EOR #$FF */
+  kernal[0x1CE3U] = UINT8_C(0xFF);
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic EOR immediate image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "EOR immediate test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x00);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0xFF) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 4U,
+                         "EOR immediate updates N/Z and preserves other flags")) {
+    report_cpu_stop(machine, "EOR immediate did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event operand;
+    if (!require_condition(a64_machine_test_trace_get(machine, 3U, &operand) &&
+                               operand.address == UINT16_C(0xFCE3) &&
+                               operand.value == UINT8_C(0xFF) &&
+                               operand.requested_phase ==
+                                   A64_CPU_PHASE_OPERAND,
+                           "EOR immediate reads its literal in cycle two")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_ora_zero_page(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x05); /* ORA $10 */
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1CE4U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic ORA zero-page image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "ORA zero-page test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x01);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 3U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x81) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 5U,
+                         "ORA zero-page updates N/Z after its data read")) {
+    report_cpu_stop(machine, "ORA zero-page did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event data;
+    if (!require_condition(a64_machine_test_trace_get(machine, 4U, &data) &&
+                               data.address == UINT16_C(0x0010) &&
+                               data.value == UINT8_C(0x80) &&
+                               data.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "ORA zero-page reads the selected byte on cycle three")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_lda_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -3501,6 +3616,20 @@ int main(int argc, char **argv) {
     const int passed = test_adc_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_adczp: zero-page arithmetic witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--eor-immediate") == 0) {
+    const int passed = test_eor_immediate();
+    if (passed != 0) {
+      (void)puts("open_firmware_eori: immediate XOR witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--ora-zp") == 0) {
+    const int passed = test_ora_zero_page();
+    if (passed != 0) {
+      (void)puts("open_firmware_orazp: zero-page OR witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
