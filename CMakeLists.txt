@@ -50,6 +50,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_stay PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_yindex COMMAND open_firmware_test --y-index)
   set_tests_properties(open_firmware_yindex PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_cpx COMMAND open_firmware_test --cpx)
+  set_tests_properties(open_firmware_cpx PROPERTIES TIMEOUT 5)
   if(A64_TEST_ROM_DIR)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
