@@ -134,6 +134,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_indys PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_stax COMMAND open_firmware_test --sta-x)
   set_tests_properties(open_firmware_stax PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_refusal COMMAND open_firmware_test --refusal)
+  set_tests_properties(open_firmware_refusal PROPERTIES TIMEOUT 10)
   if(A64_TEST_ROM_DIR)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")

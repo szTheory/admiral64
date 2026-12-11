@@ -4997,6 +4997,58 @@ done:
   return ok;
 }
 
+static int test_boot_refusal_red(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set incompatible;
+  a64_machine *machine = NULL;
+  a64_machine *original;
+  a64_status status;
+  if (!require_condition(make_synthetic_machine(&machine, basic, kernal,
+                                                 character),
+                         "active synthetic session loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 8U) == A64_OK,
+                         "active synthetic session advances")) {
+    goto done;
+  }
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x4C); /* JMP $FCE2 never paints READY. */
+  kernal[0x1CE3U] = UINT8_C(0xE2);
+  kernal[0x1CE4U] = UINT8_C(0xFC);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  incompatible.basic = (a64_firmware_view){basic, sizeof(basic)};
+  incompatible.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  incompatible.character = (a64_firmware_view){character,
+                                                sizeof(character)};
+  original = machine;
+#ifdef A64_BOOT_API_AVAILABLE
+  {
+    a64_firmware_diagnostic diagnostic;
+    status = a64_machine_boot_firmware(&machine, &incompatible,
+                                       &diagnostic);
+  }
+#else
+  /* The pre-change comparison uses the existing, permissive firmware path. */
+  status = a64_machine_load_firmware(machine, &incompatible);
+#endif
+  if (!require_condition(status != A64_OK && machine == original &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "incompatible boot refusal preserves active handle and cycles")) {
+    goto done;
+  }
+  a64_machine_destroy(&machine);
+  return 1;
+done:
+  a64_machine_destroy(&machine);
+  return 0;
+}
+
 static int test_ready(const char *directory) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -5403,6 +5455,13 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--ready") == 0) {
     return test_ready(argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--refusal") == 0) {
+    const int passed = test_boot_refusal_red();
+    if (passed != 0) {
+      (void)puts("open_firmware_refusal: rollback witness passed");
+    }
+    return passed != 0 ? 0 : 1;
   }
   if (argc == 3 && strcmp(argv[1], "--typing") == 0) {
     return test_typing(argv[2]) != 0 ? 0 : 1;
