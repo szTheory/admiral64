@@ -1,0 +1,80 @@
+#ifndef ADMIRAL64_MACHINE_H
+#define ADMIRAL64_MACHINE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define A64_PAL_CYCLES_PER_LINE UINT32_C(63)
+#define A64_PAL_LINES_PER_FRAME UINT32_C(312)
+#define A64_PAL_CYCLES_PER_FRAME \
+  (A64_PAL_CYCLES_PER_LINE * A64_PAL_LINES_PER_FRAME)
+#define A64_FRAME_WIDTH UINT32_C(384)
+#define A64_FRAME_HEIGHT UINT32_C(272)
+#define A64_DISPLAY_WIDTH UINT32_C(320)
+#define A64_DISPLAY_HEIGHT UINT32_C(200)
+#define A64_GUEST_CLOCK_HZ UINT32_C(985248)
+#define A64_BASIC_ROM_BYTES ((size_t)8192U)
+#define A64_KERNAL_ROM_BYTES ((size_t)8192U)
+#define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
+
+typedef struct a64_machine a64_machine;
+
+typedef void *(*a64_allocate_fn)(void *context, size_t bytes);
+typedef void (*a64_deallocate_fn)(void *context, void *allocation);
+
+/* Provide both allocator callbacks or neither. Firmware spans are borrowed
+ * only for a64_machine_load_firmware; accepted bytes are owned by the machine.
+ */
+typedef struct a64_allocator {
+  a64_allocate_fn allocate;
+  a64_deallocate_fn deallocate;
+  void *context;
+} a64_allocator;
+
+/* Firmware views are caller-owned and remain borrowed for the call only. */
+typedef struct a64_firmware_view {
+  const uint8_t *data;
+  size_t size_bytes;
+} a64_firmware_view;
+
+typedef struct a64_firmware_set {
+  a64_firmware_view basic;
+  a64_firmware_view kernal;
+  a64_firmware_view character;
+} a64_firmware_set;
+
+typedef enum a64_status {
+  A64_OK = 0,
+  A64_INVALID_ARGUMENT = 1,
+  A64_LIMIT_EXCEEDED = 2,
+  A64_RESOURCE_EXHAUSTED = 3,
+  A64_NOT_LOADED = 4
+} a64_status;
+
+/* Output is RGB24, row-major. The destination remains caller-owned. A short
+ * buffer or invalid stride is rejected before any bytes are written. */
+a64_status a64_machine_create(const a64_allocator *allocator,
+                              a64_machine **out_machine);
+void a64_machine_destroy(a64_machine **owned_machine);
+a64_status a64_machine_load_firmware(a64_machine *machine,
+                                     const a64_firmware_set *firmware);
+a64_status a64_machine_reset(a64_machine *machine);
+/* A call is bounded to at most one PAL frame of guest work. */
+a64_status a64_machine_advance_cycles(a64_machine *machine,
+                                      uint64_t guest_cycles);
+a64_status a64_machine_copy_frame_rgb24(const a64_machine *machine,
+                                        uint8_t *destination,
+                                        size_t capacity_bytes,
+                                        size_t stride_bytes);
+uint64_t a64_machine_guest_cycles(const a64_machine *machine);
+uint64_t a64_machine_frame_count(const a64_machine *machine);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

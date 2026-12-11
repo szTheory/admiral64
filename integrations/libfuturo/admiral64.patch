@@ -1,0 +1,245 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -17,5 +17,7 @@ option(LIBFUTURO_BUILD_WEB
+ # Keep native-only options out of the browser configure graph: the product
+ # boundary check requires the browser cache to carry no Nesturbator reference.
+ if(NOT LIBFUTURO_BUILD_WEB)
++  option(LIBFUTURO_ENABLE_ADMIRAL64
++    "Build the opt-in admiral64 PAL diagnostic profile" OFF)
+   option(LIBFUTURO_NESTURBATOR_EXPERIMENTAL_PACKAGE
+     "Use the exact Nesturbator v0.1.20 macOS arm64 release package experimentally" OFF)
+@@ -1024,5 +1026,11 @@ target_compile_definitions(libfuturo PRIVATE
+ target_compile_definitions(libfuturo PRIVATE
+   "LF_NESTURBATOR_SOURCE_REVISION=\"${_nesturbator_verified_revision}\"")
++if(LIBFUTURO_ENABLE_ADMIRAL64)
++  target_sources(libfuturo PRIVATE
++    src/admiral64/adapter.c
++    src/admiral64/machine.c)
++  target_compile_definitions(libfuturo PRIVATE LF_HAS_ADMIRAL64=1)
++endif()
+ 
+ # Keep the installed library free of test-only sanitizer runtime requirements.
+ # Local conformance and behavior tests link this private instrumented build.
+@@ -1051,2 +1059,7 @@ lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
+ lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
++if(LIBFUTURO_ENABLE_ADMIRAL64)
++  set(LIBFUTURO_BUILD_ID "${_libfuturo_build_id}")
++  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/admiral64-producer-build-id.txt"
++    "${LIBFUTURO_BUILD_ID}\n")
++endif()
+ lf_compute_build_fingerprint(libfuturo_test _libfuturo_test_build_id)
+
+diff --git a/src/libfuturo_internal.h b/src/libfuturo_internal.h
+--- a/src/libfuturo_internal.h
++++ b/src/libfuturo_internal.h
+@@ -4,6 +4,10 @@
+ 
+ typedef struct lf_muhtari_state lf_muhtari_state;
+ 
++#if defined(LF_HAS_ADMIRAL64)
++typedef struct lf_admiral64_state lf_admiral64_state;
++#endif
++
+ #if defined(LF_HAS_GABBABOY)
+ typedef struct lf_gabbaboy_state lf_gabbaboy_state;
+ #endif
+@@ -27,1 +31,23 @@
++#if defined(LF_HAS_ADMIRAL64)
++lf_status lf_admiral64_query_profile(const char *profile_id,
++                                     const char *configuration_id,
++                                     lf_profile *out);
++lf_status lf_admiral64_get_capability(const char *configuration_id,
++                                      lf_capability capability,
++                                      uint32_t *supported);
++lf_status lf_admiral64_create(lf_allocate_fn allocate,
++                              lf_deallocate_fn deallocate,
++                              void *allocator_context,
++                              lf_admiral64_state **out);
++void lf_admiral64_destroy(lf_admiral64_state **owned);
++lf_status lf_admiral64_set_input(lf_admiral64_state *state,
++                                 const lf_input *input);
++lf_status lf_admiral64_load(lf_admiral64_state *state,
++                            const lf_load_request *request,
++                            lf_load_result *out);
++lf_status lf_admiral64_advance(lf_admiral64_state *state,
++                               const lf_run_request *request,
++                               lf_run_result *out);
++#endif
++
+ #if !defined(LF_WEB_BUILD)
+
+diff --git a/src/synthetic.c b/src/synthetic.c
+--- a/src/synthetic.c
++++ b/src/synthetic.c
+@@ -21,7 +21,10 @@ static const uint8_t k_synthetic_import_test_content[] = {'L', 'F', 'T', '1'};
+ static const char k_synthetic_profile_id[] = "synthetic-v1";
+ static const char k_synthetic_core_id[] = "synthetic";
+ static const char k_synthetic_media_identity[] = "synthetic-media-v1";
+ static const char k_synthetic_configuration_id[] = "synthetic-default";
++#if defined(LF_HAS_ADMIRAL64)
++static const char k_admiral64_profile_id[] = "admiral64-pal-diagnostic";
++#endif
+ #if !defined(LF_WEB_BUILD)
+ static const char k_nesturbator_profile_id[] = "nesturbator-ntsc-v1";
+ #endif
+@@ -41,7 +44,10 @@ typedef enum lf_owner_kind {
+   LF_OWNER_SYNTHETIC = 1,
+ #if !defined(LF_WEB_BUILD)
+   LF_OWNER_NESTURBATOR = 2,
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  LF_OWNER_ADMIRAL64 = 5,
++#endif
+   LF_OWNER_MUHTARI = 3,
+   LF_OWNER_GABBABOY = 4
+ } lf_owner_kind;
+@@ -64,6 +70,9 @@ struct lf_instance {
+ #if !defined(LF_WEB_BUILD)
+   lf_nesturbator_state *nesturbator;
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  lf_admiral64_state *admiral64;
++#endif
+   lf_muhtari_state *muhtari;
+ #if defined(LF_HAS_GABBABOY)
+   lf_gabbaboy_state *gabbaboy;
+@@ -84,4 +93,14 @@ static int is_synthetic_profile(const char *profile_id) {
+          strcmp(profile_id, k_synthetic_profile_id) == 0;
+ }
+ 
++static int is_admiral64_profile(const char *profile_id) {
++#if defined(LF_HAS_ADMIRAL64)
++  return profile_id != NULL &&
++         strcmp(profile_id, k_admiral64_profile_id) == 0;
++#else
++  (void)profile_id;
++  return 0;
++#endif
++}
++
+ static int is_nesturbator_profile(const char *profile_id) {
+@@ -212,7 +231,13 @@ static void release_instance_payload(lf_instance *instance) {
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     lf_nesturbator_destroy(&instance->nesturbator);
+     return;
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    lf_admiral64_destroy(&instance->admiral64);
++    return;
++  }
++#endif
+ #if defined(LF_HAS_MUHTARI)
+@@ -322,5 +342,10 @@ lf_status lf_get_profile(const char *profile_id, const char *configuration_id,
+     fill_synthetic_profile(out);
+     return LF_OK;
+   }
++#if defined(LF_HAS_ADMIRAL64)
++  if (is_admiral64_profile(profile_id)) {
++    return lf_admiral64_query_profile(profile_id, configuration_id, out);
++  }
++#endif
+ #if !defined(LF_WEB_BUILD)
+   if (is_nesturbator_profile(profile_id)) {
+@@ -353,7 +378,14 @@ lf_status lf_get_capability(const char *profile_id,
+   }
+   *supported = 0U;
+   if (!is_synthetic_profile(profile_id) && !is_nesturbator_profile(profile_id) &&
+-      !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id)) {
++      !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id) &&
++      !is_admiral64_profile(profile_id)) {
+     return LF_INVALID_ARGUMENT;
+   }
++#if defined(LF_HAS_ADMIRAL64)
++  if (is_admiral64_profile(profile_id)) {
++    return lf_admiral64_get_capability(configuration_id, capability,
++                                       supported);
++  }
++#endif
+ #if defined(LF_HAS_GABBABOY)
+@@ -466,6 +492,7 @@ lf_status lf_create(const char *profile_id, const lf_create_options *options,
+   }
+   *out = NULL;
+   if (!is_synthetic_profile(profile_id) && !is_nesturbator_profile(profile_id) &&
+-      !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id)) {
++      !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id) &&
++      !is_admiral64_profile(profile_id)) {
+     return LF_INVALID_ARGUMENT;
+   }
+@@ -498,5 +525,21 @@ lf_status lf_create(const char *profile_id, const lf_create_options *options,
+     return LF_OK;
+   }
+ 
++#if defined(LF_HAS_ADMIRAL64)
++  if (is_admiral64_profile(profile_id)) {
++    instance->owner_kind = LF_OWNER_ADMIRAL64;
++    {
++      const lf_status status = lf_admiral64_create(
++          allocate, deallocate, allocator_context, &instance->admiral64);
++      if (status != LF_OK) {
++        deallocate(allocator_context, instance);
++        return status;
++      }
++    }
++    *out = instance;
++    return LF_OK;
++  }
++#endif
++
+ #if defined(LF_HAS_MUHTARI)
+   if (is_muhtari_profile(profile_id)) {
+@@ -589,4 +629,9 @@ lf_status lf_set_input(lf_instance *instance, const lf_input *input) {
+     return lf_gabbaboy_set_input(instance->gabbaboy, input);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return lf_admiral64_set_input(instance->admiral64, input);
++  }
++#endif
+   if (input->struct_size != sizeof(*input) ||
+@@ -618,4 +663,9 @@ lf_status lf_load(lf_instance *instance, const lf_load_request *request,
+     return lf_gabbaboy_load(instance->gabbaboy, request, out);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return lf_admiral64_load(instance->admiral64, request, out);
++  }
++#endif
+   *out = (lf_load_result){.struct_size = sizeof(*out)};
+@@ -679,4 +729,9 @@ lf_status lf_advance(lf_instance *instance, const lf_run_request *request,
+     return lf_gabbaboy_advance(instance->gabbaboy, request, out);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance != NULL && instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return lf_admiral64_advance(instance->admiral64, request, out);
++  }
++#endif
+   *out = (lf_run_result){
+@@ -724,5 +779,10 @@ lf_status lf_copy_media(lf_instance *instance, uint8_t *destination,
+     return lf_gabbaboy_copy_media(instance->gabbaboy, destination,
+                                    capacity_bytes, out);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return LF_UNSUPPORTED;
++  }
++#endif
+   if (capacity_bytes < LF_SYNTHETIC_MEDIA_EXTENT) {
+@@ -769,5 +829,10 @@ lf_status lf_import_media(lf_instance *instance, const char *identity,
+     return lf_gabbaboy_import_media(instance->gabbaboy, identity, source,
+                                     extent_bytes);
+   }
+ #endif
++#if defined(LF_HAS_ADMIRAL64)
++  if (instance->owner_kind == LF_OWNER_ADMIRAL64) {
++    return LF_UNSUPPORTED;
++  }
++#endif
+   if (!instance->synthetic_content_loaded ||
