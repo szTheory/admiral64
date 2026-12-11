@@ -52,16 +52,10 @@ static void put_pixel(a64_machine *machine, uint32_t x, uint32_t y,
   }
 }
 
-static void paint_border(a64_machine *machine) {
-  uint32_t x;
-  uint32_t y;
-  for (x = 0U; x < A64_FRAME_WIDTH; ++x) {
-    put_pixel(machine, x, 0U, machine->vic.border_color);
-    put_pixel(machine, x, A64_FRAME_HEIGHT - 1U, machine->vic.border_color);
-  }
-  for (y = 1U; y + 1U < A64_FRAME_HEIGHT; ++y) {
-    put_pixel(machine, 0U, y, machine->vic.border_color);
-    put_pixel(machine, A64_FRAME_WIDTH - 1U, y, machine->vic.border_color);
+static void render_border_column(a64_machine *machine, uint32_t x,
+                                 uint32_t y) {
+  for (uint32_t bit = 0U; bit < 8U; ++bit) {
+    put_pixel(machine, x + bit, y, machine->vic.border_color);
   }
 }
 
@@ -84,8 +78,8 @@ static uint8_t cia_port_read(const a64_machine *machine, const a64_cia *cia,
   unsigned row;
   unsigned column;
   if (cia == &machine->cia1) {
-    const uint8_t joystick = port == 0U ? machine->current_input.joystick_port1
-                                        : machine->current_input.joystick_port2;
+    const uint8_t joystick = port == 0U ? machine->current_input.joystick_port2
+                                        : machine->current_input.joystick_port1;
     pins = (uint8_t)(pins & (uint8_t)~(joystick & UINT8_C(0x1F)));
     if (port == 0U) {
       const uint8_t driven = cia->registers[other_data];
@@ -187,9 +181,9 @@ static void cia_write(a64_machine *machine, a64_cia *cia, uint8_t reg,
       cia->registers[15U] = (uint8_t)(value & (uint8_t)~UINT8_C(0x10));
     }
   }
-  if (is_cia2 != 0 && reg == 0U) {
-    /* A CIA2 bank change alters only the VIC view, never the CPU map. */
-    machine->vic.registers[0x3FU] = (uint8_t)(~value & UINT8_C(0x03));
+  if (is_cia2 != 0 && (reg == 0U || reg == 2U)) {
+    machine->vic.bank =
+        (uint8_t)(~cia_port_read(machine, cia, 0U) & UINT8_C(0x03));
   }
   recompute_irq(machine);
   if (is_cia2 != 0 && previous_irq == 0U && cia->irq != 0U) {
@@ -248,7 +242,6 @@ static void vic_register_write(a64_machine *machine, uint8_t reg,
     machine->vic.registers[reg] = value;
     if (reg == 0x20U) {
       machine->vic.border_color = (uint8_t)(value & UINT8_C(0x0F));
-      paint_border(machine);
     } else if (reg == 0x21U) {
       machine->vic.background_color = (uint8_t)(value & UINT8_C(0x0F));
     }
@@ -256,24 +249,20 @@ static void vic_register_write(a64_machine *machine, uint8_t reg,
   recompute_irq(machine);
 }
 
-static int io_visible(const a64_machine *machine, uint16_t address) {
-  const uint8_t loram = (uint8_t)(machine->bus.cpu_port_data & 1U);
-  const uint8_t hiram = (uint8_t)((machine->bus.cpu_port_data >> 1U) & 1U);
-  const uint8_t charen = (uint8_t)((machine->bus.cpu_port_data >> 2U) & 1U);
-  (void)address;
-  return (loram != 0U || hiram != 0U) && charen != 0U;
+static uint8_t cpu_port_pins(const a64_bus *bus) {
+  return (uint8_t)(bus->cpu_port_data | (uint8_t)~bus->cpu_port_ddr);
 }
 
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
-  const uint8_t loram = (uint8_t)(machine->bus.cpu_port_data & 1U);
-  const uint8_t hiram = (uint8_t)((machine->bus.cpu_port_data >> 1U) & 1U);
-  const uint8_t charen = (uint8_t)((machine->bus.cpu_port_data >> 2U) & 1U);
+  const uint8_t port = cpu_port_pins(&machine->bus);
+  const uint8_t loram = (uint8_t)(port & 1U);
+  const uint8_t hiram = (uint8_t)(port & 2U);
+  const uint8_t charen = (uint8_t)(port & 4U);
   if (address == UINT16_C(0x0000)) {
     return machine->bus.cpu_port_ddr;
   }
   if (address == UINT16_C(0x0001)) {
-    return (uint8_t)((machine->bus.cpu_port_data & machine->bus.cpu_port_ddr) |
-                     (uint8_t)~machine->bus.cpu_port_ddr);
+    return port;
   }
   if (address >= UINT16_C(0xE000) && hiram != 0U &&
       machine->bus.kernal_rom != NULL) {
@@ -286,7 +275,6 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
       (loram != 0U || hiram != 0U)) {
     if (charen != 0U) {
-      const uint16_t io = (uint16_t)(address & UINT16_C(0xFF00));
       if (address < UINT16_C(0xD400)) {
         return vic_register_read(machine, (uint8_t)(address & 0x3FU));
       }
@@ -307,8 +295,7 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
         return cia_read(machine, &machine->cia2,
                         (uint8_t)(address & UINT16_C(0x000F)));
       }
-      (void)io;
-      return machine->bus.ram[address];
+      return UINT8_C(0xFF);
     }
     if (machine->bus.character_rom != NULL) {
       return machine->bus.character_rom[(size_t)(address - UINT16_C(0xD000)) %
@@ -319,6 +306,7 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
 }
 
 void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
+  const uint8_t port = cpu_port_pins(&machine->bus);
   if (address == UINT16_C(0x0000)) {
     machine->bus.cpu_port_ddr = value;
     return;
@@ -327,9 +315,8 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
     machine->bus.cpu_port_data = value;
     return;
   }
-  machine->bus.ram[address] = value;
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
-      io_visible(machine, address)) {
+      (port & 3U) != 0U && (port & 4U) != 0U) {
     if (address < UINT16_C(0xD400)) {
       vic_register_write(machine, (uint8_t)(address & 0x3FU), value);
     } else if (address < UINT16_C(0xD800)) {
@@ -345,11 +332,13 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
       cia_write(machine, &machine->cia2,
                 (uint8_t)(address & UINT16_C(0x000F)), value, 1);
     }
+    return;
   }
+  machine->bus.ram[address] = value;
 }
 
 static uint8_t vic_read_address(a64_machine *machine, uint16_t address) {
-  const uint8_t bank = machine->vic.registers[0x3FU];
+  const uint8_t bank = machine->vic.bank;
   const uint16_t bank_base = (uint16_t)((uint16_t)bank << 14U);
   const uint16_t bank_offset = (uint16_t)(address - bank_base);
   if ((bank == 0U && bank_offset >= UINT16_C(0x1000) &&
@@ -378,7 +367,7 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
   const uint8_t glyph_row = (uint8_t)(y_pixel & 7U);
   const uint8_t code = machine->vic.matrix[x_column];
   const uint8_t color = machine->vic.matrix_color[x_column];
-  const uint8_t bank = machine->vic.registers[0x3FU];
+  const uint8_t bank = machine->vic.bank;
   const uint16_t bank_base = (uint16_t)((uint16_t)bank << 14U);
   const uint16_t charset_offset =
       (uint16_t)((uint16_t)(machine->vic.registers[0x18U] & 0x0EU) << 10U);
@@ -398,6 +387,10 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
 
 static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
                          uint32_t raster_cycle) {
+  const uint32_t first_crop_line =
+      A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
+  const uint32_t first_crop_cycle =
+      A64_VIC_BAD_LINE_AEC_FIRST - A64_DISPLAY_X / 8U;
   const int bad_line = is_bad_line(raster_line,
                                    machine->vic.registers[0x11U]);
   const uint8_t ba_low =
@@ -412,7 +405,7 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     const uint32_t column = raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST;
     const uint32_t screen_base =
         (uint32_t)((machine->vic.registers[0x18U] & 0xF0U) << 6U);
-    const uint8_t bank = machine->vic.registers[0x3FU];
+    const uint8_t bank = machine->vic.bank;
     const uint32_t row = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER) / 8U;
     const uint16_t screen_address = (uint16_t)(((uint16_t)bank << 14U) +
                                                (uint16_t)screen_base +
@@ -434,6 +427,12 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     const uint32_t y = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER);
     render_character_column(machine,
                             raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST, y);
+  } else if (raster_line >= first_crop_line &&
+             raster_line < first_crop_line + A64_FRAME_HEIGHT &&
+             raster_cycle >= first_crop_cycle &&
+             raster_cycle < first_crop_cycle + A64_FRAME_WIDTH / 8U) {
+    render_border_column(machine, (raster_cycle - first_crop_cycle) * 8U,
+                         raster_line - first_crop_line);
   }
   return (uint8_t)((ba_low << 1U) | aec_low);
 }
@@ -575,7 +574,6 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->cia1.registers[1U] = UINT8_C(0xFF);
   machine->cia2.registers[0U] = UINT8_C(0x03);
   machine->cia2.registers[2U] = UINT8_C(0x03);
-  machine->vic.registers[0x3FU] = 0U;
   a64_cpu6510_reset(machine);
   machine->irq_asserted = 0U;
   machine->nmi_pending = 0U;
@@ -636,7 +634,6 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
   uint8_t ownership;
   if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
     clear_frame(machine);
-    paint_border(machine);
     memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
   }
   machine->vic.raster_line = raster_line;
@@ -920,6 +917,7 @@ void a64_sid_tick(a64_machine *machine) {
 int16_t a64_sid_sample(const a64_machine *machine) {
   const a64_sid *sid = &machine->sid;
   const uint16_t phase = (uint16_t)(sid->phase >> 8U);
+  const int32_t volume = (int32_t)(sid->registers[0x18U] & UINT8_C(0x0F));
   int32_t waveform = 0;
   if ((sid->waveform & UINT8_C(0x10)) != 0U) {
     const uint16_t triangle_phase = (uint16_t)(sid->phase >> 12U);
@@ -939,12 +937,7 @@ int16_t a64_sid_sample(const a64_machine *machine) {
                                                         : -INT32_C(32768);
   }
   waveform = (waveform * (int32_t)sid->envelope) / INT32_C(65535);
-  if (waveform > INT16_MAX) {
-    waveform = INT16_MAX;
-  } else if (waveform < INT16_MIN) {
-    waveform = INT16_MIN;
-  }
-  return (int16_t)waveform;
+  return (int16_t)(waveform * volume / INT32_C(15));
 }
 
 void a64_machine_trace_commit(a64_machine *machine) {

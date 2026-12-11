@@ -138,6 +138,7 @@ typedef struct a64_bus {
 
 typedef struct a64_vic {
   uint8_t registers[64];
+  uint8_t bank;
   uint8_t border_color;
   uint8_t background_color;
   uint8_t matrix[40];

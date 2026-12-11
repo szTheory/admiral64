@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-libfuturo.XXXXXX")
 SDK_ORIGIN=https://github.com/szTheory/libfuturo.git
 SDK_REVISION=ee59aae281ff2d21a157c5aa2377197994fec559

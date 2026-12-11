@@ -100,6 +100,8 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
                                 UINT16_C(0xD405));
   a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xF0),
                                 UINT16_C(0xD406));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x0F),
+                                UINT16_C(0xD418));
   a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x11),
                                 UINT16_C(0xD404));
   a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
@@ -113,7 +115,7 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
   a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x58)); /* CLI */
 
   loop_address = cursor;
-  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC00));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC01));
   a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x29)); /* AND #1 */
   a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x01));
   a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xF0)); /* BEQ pressed */
@@ -135,7 +137,7 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
   kernal[input_jump_operand + 1U] = (uint8_t)((UINT16_C(0xE000) +
                                                (uint16_t)input_join) >> 8U);
 
-  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC01));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC00));
   a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
                                 UINT16_C(0xDC02));
   a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xFE),
@@ -152,21 +154,20 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
                       (uint8_t)((UINT16_C(0xE000) + (uint16_t)loop_address) >>
                                 8U));
 
-  /* IRQ reads CIA1 ICR and acknowledges a pending raster source. */
-  kernal[0x100U] = UINT8_C(0xAD);
-  kernal[0x101U] = UINT8_C(0x0D);
-  kernal[0x102U] = UINT8_C(0xDC);
-  kernal[0x103U] = UINT8_C(0xA9);
-  kernal[0x104U] = UINT8_C(0x01);
-  kernal[0x105U] = UINT8_C(0x8D);
-  kernal[0x106U] = UINT8_C(0x19);
-  kernal[0x107U] = UINT8_C(0xD0);
-  kernal[0x108U] = UINT8_C(0x40);
-  /* NMI reads CIA2 ICR; the corresponding timer is one-shot. */
-  kernal[0x120U] = UINT8_C(0xAD);
-  kernal[0x121U] = UINT8_C(0x0D);
-  kernal[0x122U] = UINT8_C(0xDD);
-  kernal[0x123U] = UINT8_C(0x40);
+  /* Preserve the interrupted color/input computation. NMI has a separate
+   * save slot so it can interrupt the IRQ handler. RTI restores flags. */
+  cursor = 0x100U;
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0x0002));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC0D));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
+                               UINT16_C(0xD019));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0x0002));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x40)); /* RTI */
+  cursor = 0x120U;
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0x0003));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDD0D));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0x0003));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x40)); /* RTI */
   kernal[0x1FFAU] = UINT8_C(0x20);
   kernal[0x1FFBU] = UINT8_C(0xE1);
   kernal[0x1FFCU] = UINT8_C(0x00);

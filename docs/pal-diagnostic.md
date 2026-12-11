@@ -78,7 +78,8 @@ or sampling pending input. Callers must provide disjoint video/audio spans as
 required by the libfuturo API; runtime overlap detection is not promised.
 
 Input bits 0–4 map to port 1 and bits 8–12 map to port 2. Within each port the
-order is up, down, left, right, fire. Other button bits return
+order is up, down, left, right, fire. The guest reads port 1 at `$DC01`
+and port 2 at `$DC00`. Other button bits return
 `LF_UNSUPPORTED` and do not replace the pending input. The native machine API
 has a keyboard matrix; this SDK input mask does not expose a full C64 keyboard.
 

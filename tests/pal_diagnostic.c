@@ -435,6 +435,45 @@ done:
   return ok;
 }
 
+static int check_bank_pins(const uint8_t *payload) {
+  a64_machine *machine = load_machine(payload);
+  int ok = 0;
+  if (!require_condition(machine != NULL, "banking probe loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0x0001U, 0U);
+  a64_bus_write_cpu(machine, 0xD020U, 0x75U);
+  a64_bus_write_cpu(machine, 0xA000U, 0xA5U);
+  a64_bus_write_cpu(machine, 0x0000U, 0U);
+  a64_bus_write_cpu(machine, 0xD020U, 2U);
+  if (!require_condition((a64_bus_read_cpu(machine, 0x0001U) & 7U) == 7U &&
+                             a64_bus_read_cpu(machine, 0xA000U) == 0U &&
+                             a64_bus_read_cpu(machine, 0xD020U) == 2U,
+                         "6510 input pull-ups enable ROM and I/O")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDD02U, 0U);
+  a64_bus_write_cpu(machine, 0xDD00U, 0U);
+  if (!require_condition(a64_bus_read_vic(machine, 0x1008U) == 0x81U,
+                         "CIA2 input pull-ups keep VIC in bank zero")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDD02U, 3U);
+  if (!require_condition(machine->vic.bank == 3U &&
+                             a64_bus_read_vic(machine, 0xD008U) == 0U,
+                         "CIA2 direction changes apply the latched VIC bank")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 7U);
+  ok = require_condition(a64_bus_read_cpu(machine, 0xD020U) == 0x75U &&
+                             a64_bus_read_cpu(machine, 0xA000U) == 0xA5U,
+                         "visible I/O preserves hidden RAM and ROM writes reach it");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int run_cpu_vic_test(void) {
   uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
   size_t written = 0U;
@@ -442,8 +481,25 @@ static int run_cpu_vic_test(void) {
       written != sizeof(payload)) {
     return require_condition(0, "fixture generation succeeds");
   }
-  return run_timed_bus_probe(payload) && run_irq_probe(payload) &&
+  return check_bank_pins(payload) && run_timed_bus_probe(payload) &&
+         run_irq_probe(payload) &&
          run_line_zero_irq_probe(payload);
+}
+
+static int check_pressed_and_released_border(const uint8_t *frame) {
+  const size_t while_pressed = 16U * FRAME_STRIDE + 16U * 3U;
+  const size_t after_release = 30U * FRAME_STRIDE + 16U * 3U;
+  const int match =
+      frame[while_pressed] == 0x00U && frame[while_pressed + 1U] == 0xCCU &&
+      frame[while_pressed + 2U] == 0x55U && frame[after_release] == 0x88U &&
+      frame[after_release + 1U] == 0x00U && frame[after_release + 2U] == 0x00U;
+  if (!match) {
+    (void)fprintf(stderr, "border while pressed: %02x,%02x,%02x after release: %02x,%02x,%02x\n",
+                  frame[while_pressed], frame[while_pressed + 1U],
+                  frame[while_pressed + 2U], frame[after_release],
+                  frame[after_release + 1U], frame[after_release + 2U]);
+  }
+  return match;
 }
 
 static int run_cia_sid_test(void) {
@@ -565,7 +621,7 @@ static int run_cia_sid_test(void) {
         cia2_start == UINT64_MAX) {
       cia2_start = event.guest_cycle;
     }
-    if (event.address == UINT16_C(0xDC00) &&
+    if (event.address == UINT16_C(0xDC01) &&
         event.requested_phase == A64_CPU_PHASE_DATA_READ) {
       if (event.guest_cycle < 500U && (event.value & 1U) != 0U) {
         saw_release_before = 1;
@@ -575,16 +631,16 @@ static int run_cia_sid_test(void) {
       } else if (event.guest_cycle >= 2500U && (event.value & 1U) != 0U) {
         saw_release_after = 1;
       }
+      if (event.guest_cycle >= 500U && event.guest_cycle < 2500U &&
+          (event.value & UINT8_C(0x02)) == 0U) {
+        saw_matrix_key = 1;
+      }
     }
-    if (event.address == UINT16_C(0xDC01) &&
+    if (event.address == UINT16_C(0xDC00) &&
         event.requested_phase == A64_CPU_PHASE_DATA_READ &&
         event.guest_cycle >= 500U && event.guest_cycle < 2500U) {
-      if ((event.value & UINT8_C(0x04)) == 0U &&
-          (event.value & UINT8_C(0x02)) != 0U) {
+      if ((event.value & UINT8_C(0x04)) == 0U) {
         saw_joy2 = 1;
-      }
-      if ((event.value & UINT8_C(0x02)) == 0U) {
-        saw_matrix_key = 1;
       }
     }
     if (event.address == UINT16_C(0xD020) &&
@@ -724,8 +780,9 @@ static int run_cia_sid_test(void) {
     const size_t pixel =
         ((size_t)(A64_DISPLAY_Y) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
     if (!require_condition(frame[pixel] == 0x00U && frame[pixel + 1U] == 0xCCU &&
-                               frame[pixel + 2U] == 0x55U && frame[0] == 0x88U,
-                           "authored glyph pixel and final released border match")) {
+                               frame[pixel + 2U] == 0x55U &&
+                               check_pressed_and_released_border(frame),
+                           "glyph color and both raster border bands match")) {
       goto done;
     }
   }
@@ -736,21 +793,21 @@ static int run_cia_sid_test(void) {
                       A64_BASIC_ROM_BYTES;
     int found = 0;
     for (i = 0U; i + 4U < 0x100U; ++i) {
-      if (kernal[i] == UINT8_C(0xA9) && kernal[i + 1U] == UINT8_C(0x11) &&
-          kernal[i + 2U] == UINT8_C(0x8D) && kernal[i + 3U] == UINT8_C(0x04) &&
+      if (kernal[i] == UINT8_C(0xA9) && kernal[i + 1U] == UINT8_C(0x0F) &&
+          kernal[i + 2U] == UINT8_C(0x8D) && kernal[i + 3U] == UINT8_C(0x18) &&
           kernal[i + 4U] == UINT8_C(0xD4)) {
-        kernal[i + 1U] = UINT8_C(0x10);
+        kernal[i + 1U] = 0U;
         found = 1;
         break;
       }
     }
-    if (!require_condition(found, "fixture has one inspectable SID gate write")) {
+    if (!require_condition(found, "fixture writes the SID master volume")) {
       goto done;
     }
   }
   muted_machine = load_machine(muted_payload);
   if (!require_condition(muted_machine != NULL,
-                         "gate-disabled SID control machine loads")) {
+                         "zero-volume SID control machine loads")) {
     goto done;
   }
   memset(muted_audio, 0x5A, sizeof(muted_audio));
@@ -760,12 +817,12 @@ static int run_cia_sid_test(void) {
                                  muted_audio,
                                  sizeof(muted_audio) / sizeof(muted_audio[0]),
                                  &result) == A64_OK,
-          "gate-disabled SID advances with exact sample count")) {
+          "zero-volume SID advances with exact sample count")) {
     goto done;
   }
   for (i = 0U; i < result.audio_samples_produced; ++i) {
     if (!require_condition(muted_audio[i] == 0,
-                           "SID gate controls the digital output amplitude")) {
+                           "SID master volume zero mutes the gated tone")) {
       goto done;
     }
   }
@@ -827,8 +884,8 @@ static int advance_partition(a64_machine *machine, uint64_t cycles,
 static int check_known_frame(const uint8_t *frame, const char *message) {
   const size_t display_pixel =
       ((size_t)A64_DISPLAY_Y * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
-  return require_condition(frame[0] == 0x88U && frame[1] == 0U &&
-                               frame[2] == 0U && frame[display_pixel] == 0U &&
+  return require_condition(check_pressed_and_released_border(frame) &&
+                               frame[display_pixel] == 0U &&
                                frame[display_pixel + 1U] == 0xCCU &&
                                frame[display_pixel + 2U] == 0x55U,
                            message);
