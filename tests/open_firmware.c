@@ -1299,6 +1299,127 @@ done:
   return ok;
 }
 
+static int make_stax_machine(a64_machine **out_machine,
+                             uint8_t basic[A64_BASIC_ROM_BYTES],
+                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                             uint8_t character[A64_CHARACTER_ROM_BYTES],
+                             uint8_t operand_low, uint8_t operand_high) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x9D); /* STA absolute,X at $FCE2 */
+  kernal[0x1CE3U] = operand_low;
+  kernal[0x1CE4U] = operand_high;
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_sta_absolute_x(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_stax_machine(&crossing, basic, kernal,
+                                           character, UINT8_C(0xF8),
+                                           UINT8_C(0x20)),
+                         "page-crossing STA absolute,X image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x22);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing STA absolute,X completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.a = UINT8_C(0x5A);
+  crossing->cpu.x = UINT8_C(0x10);
+  crossing->cpu.p = UINT8_C(0xA4);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 5U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.pc == UINT16_C(0xFCE5) &&
+                             crossing->cpu.a == UINT8_C(0x5A) &&
+                             crossing->cpu.x == UINT8_C(0x10) &&
+                             crossing->cpu.p == UINT8_C(0xA4) &&
+                             crossing->bus.ram[0x2008U] == UINT8_C(0x11) &&
+                             crossing->bus.ram[0x2108U] == UINT8_C(0x5A),
+                         "STA absolute,X writes only to the effective address")) {
+    report_cpu_stop(crossing, "STA absolute,X did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event dummy;
+    a64_trace_event write;
+    if (!require_condition(a64_machine_test_trace_get(crossing, 5U, &dummy) &&
+                               a64_machine_test_trace_get(crossing, 6U,
+                                                          &write) &&
+                               dummy.address == UINT16_C(0x2008) &&
+                               dummy.value == UINT8_C(0x11) &&
+                               dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               write.address == UINT16_C(0x2108) &&
+                               write.value == UINT8_C(0x5A) &&
+                               write.requested_phase ==
+                                   A64_CPU_PHASE_DATA_WRITE,
+                           "STA absolute,X reads the provisional page before writing")) {
+      goto done;
+    }
+  }
+  if (!require_condition(make_stax_machine(&same_page, basic, kernal,
+                                           character, UINT8_C(0x00),
+                                           UINT8_C(0x21)),
+                         "same-page STA absolute,X image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x2108U] = UINT8_C(0x22);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page STA absolute,X completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.a = UINT8_C(0x5A);
+  same_page->cpu.x = UINT8_C(0x08);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 5U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->bus.ram[0x2108U] == UINT8_C(0x5A) &&
+                             a64_machine_guest_cycles(same_page) == 7U &&
+                             a64_machine_test_trace_count(same_page) == 7U,
+                         "same-page STA absolute,X keeps its dummy-read cycle")) {
+    report_cpu_stop(same_page, "same-page STA absolute,X did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event dummy;
+    a64_trace_event write;
+    if (!require_condition(a64_machine_test_trace_get(same_page, 5U, &dummy) &&
+                               a64_machine_test_trace_get(same_page, 6U,
+                                                          &write) &&
+                               dummy.address == UINT16_C(0x2108) &&
+                               dummy.value == UINT8_C(0x22) &&
+                               dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               write.address == UINT16_C(0x2108) &&
+                               write.value == UINT8_C(0x5A) &&
+                               write.requested_phase ==
+                                   A64_CPU_PHASE_DATA_WRITE,
+                           "same-page STA absolute,X dummy-reads before writing")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
 static int test_y_index(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -1680,6 +1801,13 @@ int main(int argc, char **argv) {
     const int passed = test_lda_indirect_y();
     if (passed != 0) {
       (void)puts("open_firmware_indy: pointer and indexed-read witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sta-x") == 0) {
+    const int passed = test_sta_absolute_x();
+    if (passed != 0) {
+      (void)puts("open_firmware_stax: indexed store witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
