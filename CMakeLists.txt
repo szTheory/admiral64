@@ -44,6 +44,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_cmpx PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_rts COMMAND open_firmware_test --rts)
   set_tests_properties(open_firmware_rts PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_stx COMMAND open_firmware_test --stx-zp)
+  set_tests_properties(open_firmware_stx PROPERTIES TIMEOUT 5)
   if(A64_TEST_ROM_DIR)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
