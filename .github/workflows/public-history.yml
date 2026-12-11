@@ -18,3 +18,30 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check-public-tree.sh --history HEAD
+
+  pal-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check public history
+        run: tools/check-public-tree.sh --history HEAD
+      - name: Run native PAL gate with stage timings
+        run: tools/check-pal.sh
+      - name: Run one-cycle timing mutation with elapsed time
+        shell: bash
+        run: |
+          started=$(date +%s)
+          tools/check-timing-mutant.sh
+          elapsed=$(( $(date +%s) - started ))
+          revision=$(git rev-parse HEAD)
+          printf 'timing-mutant: source_revision=%s elapsed_seconds=%s result=pass\n' \
+            "$revision" "$elapsed"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'Timing mutation revision: %s\n' "$revision" \
+              >> "$GITHUB_STEP_SUMMARY"
+            printf 'Timing mutation elapsed: %ss\n' "$elapsed" \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
