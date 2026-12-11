@@ -129,6 +129,9 @@ if(BUILD_TESTING)
   add_test(NAME open_firmware_dec_absolute
     COMMAND open_firmware_test --dec-absolute)
   set_tests_properties(open_firmware_dec_absolute PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_ror_absolute
+    COMMAND open_firmware_test --ror-absolute)
+  set_tests_properties(open_firmware_ror_absolute PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_sty COMMAND open_firmware_test --sty-zp)
   set_tests_properties(open_firmware_sty PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_indy COMMAND open_firmware_test --lda-indy)
