@@ -9,19 +9,21 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 +    "Build the opt-in admiral64 PAL diagnostic profile" OFF)
    option(LIBFUTURO_NESTURBATOR_EXPERIMENTAL_PACKAGE
      "Use the exact Nesturbator v0.1.20 macOS arm64 release package experimentally" OFF)
-@@ -1024,5 +1026,11 @@ target_compile_definitions(libfuturo PRIVATE
+@@ -1024,5 +1026,13 @@ target_compile_definitions(libfuturo PRIVATE
  target_compile_definitions(libfuturo PRIVATE
    "LF_NESTURBATOR_SOURCE_REVISION=\"${_nesturbator_verified_revision}\"")
 +if(LIBFUTURO_ENABLE_ADMIRAL64)
 +  target_sources(libfuturo PRIVATE
 +    src/admiral64/adapter.c
-+    src/admiral64/machine.c)
++    src/admiral64/machine.c
++    src/admiral64/cpu6510.c
++    src/admiral64/machine_internal.h)
 +  target_compile_definitions(libfuturo PRIVATE LF_HAS_ADMIRAL64=1)
 +endif()
  
  # Keep the installed library free of test-only sanitizer runtime requirements.
  # Local conformance and behavior tests link this private instrumented build.
-@@ -1051,2 +1059,7 @@ lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
+@@ -1051,2 +1061,7 @@ lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
  lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
 +if(LIBFUTURO_ENABLE_ADMIRAL64)
 +  set(LIBFUTURO_BUILD_ID "${_libfuturo_build_id}")

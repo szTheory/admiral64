@@ -72,8 +72,58 @@ static void recompute_irq(a64_machine *machine) {
       (uint8_t)(vic_pending != 0U || machine->cia1.irq != 0U);
 }
 
+static uint8_t cia_port_read(const a64_machine *machine, const a64_cia *cia,
+                             uint8_t port) {
+  const uint8_t data_reg = port == 0U ? 0U : 1U;
+  const uint8_t ddr_reg = port == 0U ? 2U : 3U;
+  const uint8_t other_data = port == 0U ? 1U : 0U;
+  const uint8_t other_ddr = port == 0U ? 3U : 2U;
+  const uint8_t latch = cia->registers[data_reg];
+  const uint8_t ddr = cia->registers[ddr_reg];
+  uint8_t pins = UINT8_C(0xFF);
+  unsigned row;
+  unsigned column;
+  if (cia == &machine->cia1) {
+    const uint8_t joystick = port == 0U ? machine->current_input.joystick_port1
+                                        : machine->current_input.joystick_port2;
+    pins = (uint8_t)(pins & (uint8_t)~(joystick & UINT8_C(0x1F)));
+    if (port == 0U) {
+      const uint8_t driven = cia->registers[other_data];
+      const uint8_t driven_ddr = cia->registers[other_ddr];
+      for (column = 0U; column < 8U; ++column) {
+        if ((driven_ddr & (uint8_t)(1U << column)) != 0U &&
+            (driven & (uint8_t)(1U << column)) == 0U) {
+          for (row = 0U; row < 8U; ++row) {
+            if ((machine->current_input.keyboard_rows[row] &
+                 (uint8_t)(1U << column)) != 0U) {
+              pins = (uint8_t)(pins & (uint8_t)~(uint8_t)(1U << row));
+            }
+          }
+        }
+      }
+    } else {
+      const uint8_t driven = cia->registers[other_data];
+      const uint8_t driven_ddr = cia->registers[other_ddr];
+      for (row = 0U; row < 8U; ++row) {
+        if ((driven_ddr & (uint8_t)(1U << row)) != 0U &&
+            (driven & (uint8_t)(1U << row)) == 0U) {
+          pins = (uint8_t)(pins &
+                           (uint8_t)~machine->current_input.keyboard_rows[row]);
+        }
+      }
+    }
+  }
+  return (uint8_t)((latch & ddr) | (pins & (uint8_t)~ddr));
+}
+
 static uint8_t cia_read(a64_machine *machine, a64_cia *cia, uint8_t reg) {
   reg &= UINT8_C(0x0F);
+  if (reg == 0U) {
+    return cia_port_read(machine, cia, 0U);
+  }
+  if (reg == 1U) {
+    return cia_port_read(machine, cia, 1U);
+  }
   if (reg == 4U) {
     return (uint8_t)cia->timer_a;
   }
@@ -99,6 +149,7 @@ static uint8_t cia_read(a64_machine *machine, a64_cia *cia, uint8_t reg) {
 
 static void cia_write(a64_machine *machine, a64_cia *cia, uint8_t reg,
                       uint8_t value, int is_cia2) {
+  const uint8_t previous_irq = cia->irq;
   reg &= UINT8_C(0x0F);
   if (reg == 4U) {
     cia->timer_a_latch =
@@ -106,12 +157,18 @@ static void cia_write(a64_machine *machine, a64_cia *cia, uint8_t reg,
   } else if (reg == 5U) {
     cia->timer_a_latch = (uint16_t)((cia->timer_a_latch & UINT16_C(0x00FF)) |
                                     ((uint16_t)value << 8U));
+    if ((cia->registers[14U] & 1U) == 0U) {
+      cia->timer_a = cia->timer_a_latch;
+    }
   } else if (reg == 6U) {
     cia->timer_b_latch =
         (uint16_t)((cia->timer_b_latch & UINT16_C(0xFF00)) | value);
   } else if (reg == 7U) {
     cia->timer_b_latch = (uint16_t)((cia->timer_b_latch & UINT16_C(0x00FF)) |
                                     ((uint16_t)value << 8U));
+    if ((cia->registers[15U] & 1U) == 0U) {
+      cia->timer_b = cia->timer_b_latch;
+    }
   } else if (reg == 13U) {
     if ((value & UINT8_C(0x80)) != 0U) {
       cia->icr_mask = (uint8_t)(cia->icr_mask | (value & UINT8_C(0x1F)));
@@ -123,9 +180,11 @@ static void cia_write(a64_machine *machine, a64_cia *cia, uint8_t reg,
     cia->registers[reg] = value;
     if (reg == 14U && (value & UINT8_C(0x10)) != 0U) {
       cia->timer_a = cia->timer_a_latch;
+      cia->registers[14U] = (uint8_t)(value & (uint8_t)~UINT8_C(0x10));
     }
     if (reg == 15U && (value & UINT8_C(0x10)) != 0U) {
       cia->timer_b = cia->timer_b_latch;
+      cia->registers[15U] = (uint8_t)(value & (uint8_t)~UINT8_C(0x10));
     }
   }
   if (is_cia2 != 0 && reg == 0U) {
@@ -133,6 +192,30 @@ static void cia_write(a64_machine *machine, a64_cia *cia, uint8_t reg,
     machine->vic.registers[0x3FU] = (uint8_t)(~value & UINT8_C(0x03));
   }
   recompute_irq(machine);
+  if (is_cia2 != 0 && previous_irq == 0U && cia->irq != 0U) {
+    machine->nmi_pending = 1U;
+  }
+}
+
+static void sid_write(a64_machine *machine, uint8_t reg, uint8_t value) {
+  a64_sid *sid = &machine->sid;
+  reg &= UINT8_C(0x1F);
+  sid->registers[reg] = value;
+  if (reg == 0U || reg == 1U) {
+    sid->frequency = (uint16_t)((uint16_t)sid->registers[0U] |
+                                ((uint16_t)sid->registers[1U] << 8U));
+  } else if (reg == 4U) {
+    const uint8_t gate = (uint8_t)(value & 1U);
+    sid->waveform = (uint8_t)(value & UINT8_C(0xF0));
+    if (gate != sid->gate) {
+      sid->gate = gate;
+      sid->envelope_stage = gate != 0U ? 1U : 4U;
+    }
+  } else if (reg == 5U) {
+    sid->attack = (uint8_t)(value >> 4U);
+  } else if (reg == 6U) {
+    sid->release = (uint8_t)(value & UINT8_C(0x0F));
+  }
 }
 
 static uint8_t vic_register_read(a64_machine *machine, uint8_t reg) {
@@ -251,7 +334,7 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
       vic_register_write(machine, (uint8_t)(address & 0x3FU), value);
     } else if (address < UINT16_C(0xD800)) {
       const uint8_t reg = (uint8_t)((address - UINT16_C(0xD400)) & 31U);
-      machine->sid.registers[reg] = value;
+      sid_write(machine, reg, value);
     } else if (address < UINT16_C(0xDC00)) {
       machine->bus.color_ram[(size_t)(address - UINT16_C(0xD800)) & 1023U] =
           (uint8_t)(value & UINT8_C(0x0F));
@@ -491,65 +574,220 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->cia1.registers[0U] = UINT8_C(0xFF);
   machine->cia1.registers[1U] = UINT8_C(0xFF);
   machine->cia2.registers[0U] = UINT8_C(0x03);
+  machine->cia2.registers[2U] = UINT8_C(0x03);
   machine->vic.registers[0x3FU] = 0U;
   a64_cpu6510_reset(machine);
   machine->irq_asserted = 0U;
   machine->nmi_pending = 0U;
   machine->guest_cycles = 0U;
   machine->frame_cycle = 0U;
+  machine->audio_phase = 0U;
+  machine->current_input = (a64_input_state){
+      .joystick_port1 = 0U,
+      .joystick_port2 = 0U,
+  };
+  machine->input_event_count = 0U;
+  machine->next_input_event = 0U;
   machine->trace_count = 0U;
   clear_frame(machine);
   return A64_OK;
 }
 
-a64_status a64_machine_advance_cycles(a64_machine *machine,
-                                      uint64_t guest_cycles) {
-  uint64_t cycle;
+static int machine_is_loaded(const a64_machine *machine) {
+  return machine->bus.basic_rom != NULL && machine->bus.kernal_rom != NULL &&
+         machine->bus.character_rom != NULL;
+}
+
+static a64_status validate_advance(const a64_machine *machine,
+                                   uint64_t guest_cycles) {
   if (machine == NULL) {
     return A64_INVALID_ARGUMENT;
   }
-  if (machine->bus.basic_rom == NULL || machine->bus.kernal_rom == NULL ||
-      machine->bus.character_rom == NULL) {
+  if (!machine_is_loaded(machine)) {
     return A64_NOT_LOADED;
   }
   if (guest_cycles > (uint64_t)A64_PAL_CYCLES_PER_FRAME ||
       guest_cycles > UINT64_MAX - machine->guest_cycles) {
     return A64_LIMIT_EXCEEDED;
   }
-  for (cycle = 0U; cycle < guest_cycles; ++cycle) {
-    const uint16_t raster_line =
-        (uint16_t)(machine->frame_cycle / A64_PAL_CYCLES_PER_LINE);
-    const uint32_t raster_cycle =
-        machine->frame_cycle % A64_PAL_CYCLES_PER_LINE;
-    uint8_t ownership;
-    if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
-      clear_frame(machine);
-      paint_border(machine);
-      memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
-    }
-    machine->vic.raster_line = raster_line;
-    machine->current_trace = (a64_trace_event){
-        .guest_cycle = machine->guest_cycles,
-        .address = UINT16_C(0xFFFF),
-        .owner = (uint8_t)A64_BUS_OWNER_NONE,
-    };
-    check_raster_irq(machine, raster_line, raster_cycle);
-    ownership = vic_cycle(machine, raster_line, raster_cycle);
-    machine->current_trace.ba_low = (uint8_t)((ownership >> 1U) & 1U);
-    machine->current_trace.aec_low = (uint8_t)(ownership & 1U);
-    machine->current_trace.irq_asserted = machine->irq_asserted;
-    machine->current_trace.nmi_pending = machine->nmi_pending;
-    a64_cpu6510_cycle(machine, machine->current_trace.ba_low,
-                      machine->current_trace.aec_low);
-    machine->current_trace.irq_asserted = machine->irq_asserted;
-    machine->current_trace.nmi_pending = machine->nmi_pending;
-    a64_machine_trace_commit(machine);
-    ++machine->guest_cycles;
-    ++machine->frame_cycle;
-    if (machine->frame_cycle == A64_PAL_CYCLES_PER_FRAME) {
-      machine->frame_cycle = 0U;
-    }
+  return A64_OK;
+}
+
+static void apply_input_event(a64_machine *machine) {
+  while (machine->next_input_event < machine->input_event_count &&
+         machine->input_events[machine->next_input_event].guest_cycle ==
+             machine->guest_cycles) {
+    machine->current_input =
+        machine->input_events[machine->next_input_event].input;
+    ++machine->next_input_event;
   }
+  if (machine->next_input_event == machine->input_event_count) {
+    machine->next_input_event = 0U;
+    machine->input_event_count = 0U;
+  }
+}
+
+static void machine_cycle(a64_machine *machine, int16_t *audio,
+                          size_t *audio_index) {
+  const uint16_t raster_line =
+      (uint16_t)(machine->frame_cycle / A64_PAL_CYCLES_PER_LINE);
+  const uint32_t raster_cycle =
+      machine->frame_cycle % A64_PAL_CYCLES_PER_LINE;
+  uint8_t ownership;
+  if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
+    clear_frame(machine);
+    paint_border(machine);
+    memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
+  }
+  machine->vic.raster_line = raster_line;
+  machine->current_trace = (a64_trace_event){
+      .guest_cycle = machine->guest_cycles,
+      .address = UINT16_C(0xFFFF),
+      .owner = (uint8_t)A64_BUS_OWNER_NONE,
+  };
+  apply_input_event(machine);
+  a64_cia_tick(machine);
+  a64_sid_tick(machine);
+  machine->audio_phase += A64_AUDIO_SAMPLE_RATE_HZ;
+  if (machine->audio_phase >= A64_GUEST_CLOCK_HZ) {
+    machine->audio_phase -= A64_GUEST_CLOCK_HZ;
+    if (audio != NULL) {
+      audio[*audio_index] = a64_sid_sample(machine);
+    }
+    ++(*audio_index);
+  }
+  check_raster_irq(machine, raster_line, raster_cycle);
+  ownership = vic_cycle(machine, raster_line, raster_cycle);
+  machine->current_trace.ba_low = (uint8_t)((ownership >> 1U) & 1U);
+  machine->current_trace.aec_low = (uint8_t)(ownership & 1U);
+  machine->current_trace.irq_asserted = machine->irq_asserted;
+  machine->current_trace.nmi_pending = machine->nmi_pending;
+  a64_cpu6510_cycle(machine, machine->current_trace.ba_low,
+                    machine->current_trace.aec_low);
+  machine->current_trace.irq_asserted = machine->irq_asserted;
+  machine->current_trace.nmi_pending = machine->nmi_pending;
+  machine->current_trace.cia1_timer_a = machine->cia1.timer_a;
+  machine->current_trace.cia2_timer_a = machine->cia2.timer_a;
+  machine->current_trace.cia1_icr_flags = machine->cia1.icr_flags;
+  machine->current_trace.cia2_icr_flags = machine->cia2.icr_flags;
+  machine->current_trace.cia1_control_a = machine->cia1.registers[14U];
+  machine->current_trace.cia2_control_a = machine->cia2.registers[14U];
+  machine->current_trace.cia1_irq = machine->cia1.irq;
+  machine->current_trace.cia2_irq = machine->cia2.irq;
+  machine->current_trace.vic_irq_flags =
+      (uint8_t)(machine->vic.registers[0x19U] & UINT8_C(0x0F));
+  machine->current_trace.sid_phase = machine->sid.phase;
+  machine->current_trace.sid_envelope = machine->sid.envelope;
+  a64_machine_trace_commit(machine);
+  ++machine->guest_cycles;
+  ++machine->frame_cycle;
+  if (machine->frame_cycle == A64_PAL_CYCLES_PER_FRAME) {
+    machine->frame_cycle = 0U;
+  }
+}
+
+a64_status a64_machine_schedule_input(a64_machine *machine,
+                                      uint64_t guest_cycle,
+                                      const a64_input_state *input) {
+  size_t pending;
+  if (machine == NULL || input == NULL ||
+      (input->joystick_port1 & UINT8_C(0xE0)) != 0U ||
+      (input->joystick_port2 & UINT8_C(0xE0)) != 0U) {
+    return A64_INVALID_ARGUMENT;
+  }
+  if (!machine_is_loaded(machine)) {
+    return A64_NOT_LOADED;
+  }
+  if (guest_cycle < machine->guest_cycles) {
+    return A64_INVALID_ARGUMENT;
+  }
+  if (machine->next_input_event == machine->input_event_count) {
+    machine->next_input_event = 0U;
+    machine->input_event_count = 0U;
+  }
+  pending = machine->input_event_count - machine->next_input_event;
+  if (pending > 0U &&
+      machine->input_events[machine->input_event_count - 1U].guest_cycle >
+          guest_cycle) {
+    return A64_INVALID_ARGUMENT;
+  }
+  if (pending > 0U &&
+      machine->input_events[machine->input_event_count - 1U].guest_cycle ==
+          guest_cycle) {
+    machine->input_events[machine->input_event_count - 1U].input = *input;
+    return A64_OK;
+  }
+  if (machine->input_event_count >= A64_MAX_SCHEDULED_INPUT_EVENTS &&
+      machine->next_input_event > 0U) {
+    const size_t remaining = machine->input_event_count -
+                             machine->next_input_event;
+    memmove(machine->input_events,
+            machine->input_events + machine->next_input_event,
+            remaining * sizeof(machine->input_events[0]));
+    machine->input_event_count = remaining;
+    machine->next_input_event = 0U;
+  }
+  if (machine->input_event_count >= A64_MAX_SCHEDULED_INPUT_EVENTS) {
+    return A64_LIMIT_EXCEEDED;
+  }
+  machine->input_events[machine->input_event_count++] =
+      (a64_scheduled_input){.guest_cycle = guest_cycle, .input = *input};
+  return A64_OK;
+}
+
+a64_status a64_machine_advance_cycles(a64_machine *machine,
+                                      uint64_t guest_cycles) {
+  uint64_t cycle;
+  size_t discarded_samples = 0U;
+  const a64_status status = validate_advance(machine, guest_cycles);
+  if (status != A64_OK) {
+    return status;
+  }
+  for (cycle = 0U; cycle < guest_cycles; ++cycle) {
+    machine_cycle(machine, NULL, &discarded_samples);
+  }
+  return A64_OK;
+}
+
+a64_status a64_machine_advance_av(a64_machine *machine,
+                                  uint64_t guest_cycles,
+                                  int16_t *audio_destination,
+                                  size_t audio_capacity_samples,
+                                  a64_advance_result *out_result) {
+  uint64_t cycle;
+  uint64_t frames_before;
+  uint64_t samples_numerator;
+  size_t expected_samples;
+  size_t audio_index = 0U;
+  a64_status status;
+  if (out_result == NULL || (audio_destination == NULL &&
+                             audio_capacity_samples != 0U)) {
+    return A64_INVALID_ARGUMENT;
+  }
+  status = validate_advance(machine, guest_cycles);
+  if (status != A64_OK) {
+    return status;
+  }
+  samples_numerator = machine->audio_phase +
+                      guest_cycles * (uint64_t)A64_AUDIO_SAMPLE_RATE_HZ;
+  expected_samples =
+      (size_t)(samples_numerator / (uint64_t)A64_GUEST_CLOCK_HZ);
+  if (expected_samples > audio_capacity_samples ||
+      (expected_samples != 0U && audio_destination == NULL)) {
+    return A64_LIMIT_EXCEEDED;
+  }
+  frames_before = a64_machine_frame_count(machine);
+  for (cycle = 0U; cycle < guest_cycles; ++cycle) {
+    machine_cycle(machine, audio_destination, &audio_index);
+  }
+  if (audio_index != expected_samples) {
+    return A64_LIMIT_EXCEEDED;
+  }
+  *out_result = (a64_advance_result){
+      .audio_samples_produced = audio_index,
+      .frame_valid = (uint8_t)(a64_machine_frame_count(machine) > frames_before),
+      .elapsed_guest_cycles = guest_cycles,
+  };
   return A64_OK;
 }
 
@@ -598,11 +836,115 @@ uint64_t a64_machine_frame_count(const a64_machine *machine) {
 }
 
 void a64_cia_tick(a64_machine *machine) {
-  (void)machine;
+  a64_cia *cias[2] = {&machine->cia1, &machine->cia2};
+  const uint8_t previous_cia2_irq = machine->cia2.irq;
+  unsigned index;
+  for (index = 0U; index < 2U; ++index) {
+    a64_cia *cia = cias[index];
+    const uint8_t control_a = cia->registers[14U];
+    const uint8_t control_b = cia->registers[15U];
+    if ((control_a & 1U) != 0U) {
+      if (cia->timer_a == 0U) {
+        cia->icr_flags = (uint8_t)(cia->icr_flags | CIA_ICR_TIMER_A);
+        if ((control_a & UINT8_C(0x08)) != 0U) {
+          cia->registers[14U] = (uint8_t)(control_a & (uint8_t)~1U);
+        } else {
+          cia->timer_a = cia->timer_a_latch;
+        }
+      } else {
+        cia->timer_a = (uint16_t)(cia->timer_a - UINT16_C(1));
+      }
+    }
+    if ((control_b & 1U) != 0U && (control_b & UINT8_C(0x60)) == 0U) {
+      if (cia->timer_b == 0U) {
+        cia->icr_flags = (uint8_t)(cia->icr_flags | CIA_ICR_TIMER_B);
+        if ((control_b & UINT8_C(0x08)) != 0U) {
+          cia->registers[15U] = (uint8_t)(control_b & (uint8_t)~1U);
+        } else {
+          cia->timer_b = cia->timer_b_latch;
+        }
+      } else {
+        cia->timer_b = (uint16_t)(cia->timer_b - UINT16_C(1));
+      }
+    }
+    cia->irq = (uint8_t)((cia->icr_flags & cia->icr_mask) != 0U);
+  }
+  if (previous_cia2_irq == 0U && machine->cia2.irq != 0U) {
+    machine->nmi_pending = 1U;
+  }
+  recompute_irq(machine);
 }
 
 void a64_sid_tick(a64_machine *machine) {
-  (void)machine;
+  static const uint16_t attack_step[16] = {
+      2048U, 1024U, 512U, 256U, 128U, 64U, 32U, 16U,
+      8U,    4U,    2U,   1U,   1U,   1U,  1U,  1U,
+  };
+  static const uint16_t decay_step[16] = {
+      1024U, 512U, 256U, 128U, 64U, 32U, 16U, 8U,
+      4U,    2U,   1U,   1U,   1U,  1U,   1U, 1U,
+  };
+  a64_sid *sid = &machine->sid;
+  const uint8_t decay = (uint8_t)(sid->registers[5U] & UINT8_C(0x0F));
+  const uint8_t sustain = (uint8_t)(sid->registers[6U] >> 4U);
+  const uint16_t sustain_level = (uint16_t)((uint16_t)sustain * UINT16_C(4369));
+  sid->phase = (sid->phase + sid->frequency) & UINT32_C(0x00FFFFFF);
+  if (sid->envelope_stage == 1U) {
+    const uint32_t next = (uint32_t)sid->envelope + attack_step[sid->attack];
+    if (next >= UINT16_MAX) {
+      sid->envelope = UINT16_MAX;
+      sid->envelope_stage = 2U;
+    } else {
+      sid->envelope = (uint16_t)next;
+    }
+  } else if (sid->envelope_stage == 2U) {
+    if (sid->envelope > sustain_level) {
+      const uint16_t step = decay_step[decay];
+      sid->envelope = sid->envelope - sustain_level < step
+                          ? sustain_level
+                          : (uint16_t)(sid->envelope - step);
+    } else {
+      sid->envelope_stage = 3U;
+    }
+  } else if (sid->envelope_stage == 4U) {
+    const uint16_t step = decay_step[sid->release];
+    sid->envelope = sid->envelope < step
+                        ? 0U
+                        : (uint16_t)(sid->envelope - step);
+    if (sid->envelope == 0U) {
+      sid->envelope_stage = 0U;
+    }
+  }
+}
+
+int16_t a64_sid_sample(const a64_machine *machine) {
+  const a64_sid *sid = &machine->sid;
+  const uint16_t phase = (uint16_t)(sid->phase >> 8U);
+  int32_t waveform = 0;
+  if ((sid->waveform & UINT8_C(0x10)) != 0U) {
+    const uint16_t triangle_phase = (uint16_t)(sid->phase >> 12U);
+    waveform = triangle_phase < UINT16_C(2048)
+                   ? (int32_t)triangle_phase * 32 - INT32_C(32768)
+                   : INT32_C(98303) - (int32_t)triangle_phase * 32;
+  } else if ((sid->waveform & UINT8_C(0x20)) != 0U) {
+    waveform = (int32_t)phase - INT32_C(32768);
+  } else if ((sid->waveform & UINT8_C(0x40)) != 0U) {
+    const uint16_t pulse = (uint16_t)(sid->registers[2U] |
+                                      ((uint16_t)(sid->registers[3U] & 0x0FU)
+                                       << 8U));
+    waveform = (uint16_t)(sid->phase >> 12U) < pulse ? INT32_C(32767)
+                                                     : -INT32_C(32768);
+  } else if ((sid->waveform & UINT8_C(0x80)) != 0U) {
+    waveform = (sid->phase & UINT32_C(0x00800000)) != 0U ? INT32_C(32767)
+                                                        : -INT32_C(32768);
+  }
+  waveform = (waveform * (int32_t)sid->envelope) / INT32_C(65535);
+  if (waveform > INT16_MAX) {
+    waveform = INT16_MAX;
+  } else if (waveform < INT16_MIN) {
+    waveform = INT16_MIN;
+  }
+  return (int16_t)waveform;
 }
 
 void a64_machine_trace_commit(a64_machine *machine) {

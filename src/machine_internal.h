@@ -40,7 +40,23 @@ typedef struct a64_trace_event {
   uint8_t aec_low;
   uint8_t irq_asserted;
   uint8_t nmi_pending;
+  uint16_t cia1_timer_a;
+  uint16_t cia2_timer_a;
+  uint8_t cia1_icr_flags;
+  uint8_t cia2_icr_flags;
+  uint8_t cia1_control_a;
+  uint8_t cia2_control_a;
+  uint8_t cia1_irq;
+  uint8_t cia2_irq;
+  uint8_t vic_irq_flags;
+  uint32_t sid_phase;
+  uint16_t sid_envelope;
 } a64_trace_event;
+
+typedef struct a64_scheduled_input {
+  uint64_t guest_cycle;
+  a64_input_state input;
+} a64_scheduled_input;
 
 typedef enum a64_cpu_state {
   A64_CPU_RESET_LOW = 0,
@@ -107,6 +123,7 @@ typedef struct a64_sid {
   uint8_t attack;
   uint8_t release;
   uint8_t waveform;
+  uint8_t envelope_stage;
 } a64_sid;
 
 typedef struct a64_bus {
@@ -148,6 +165,11 @@ struct a64_machine {
   size_t trace_count;
   a64_trace_event trace[A64_TRACE_CAPACITY];
   a64_trace_event current_trace;
+  uint64_t audio_phase;
+  a64_input_state current_input;
+  a64_scheduled_input input_events[A64_MAX_SCHEDULED_INPUT_EVENTS];
+  size_t input_event_count;
+  size_t next_input_event;
 };
 
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address);
@@ -158,6 +180,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
 void a64_cpu6510_reset(a64_machine *machine);
 void a64_cia_tick(a64_machine *machine);
 void a64_sid_tick(a64_machine *machine);
+int16_t a64_sid_sample(const a64_machine *machine);
 void a64_machine_trace_commit(a64_machine *machine);
 
 /* Test-only, read-only scheduler witness; intentionally not in the installed

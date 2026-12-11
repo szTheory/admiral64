@@ -17,6 +17,8 @@ extern "C" {
 #define A64_DISPLAY_WIDTH UINT32_C(320)
 #define A64_DISPLAY_HEIGHT UINT32_C(200)
 #define A64_GUEST_CLOCK_HZ UINT32_C(985248)
+#define A64_AUDIO_SAMPLE_RATE_HZ UINT32_C(48000)
+#define A64_MAX_SCHEDULED_INPUT_EVENTS ((size_t)32U)
 #define A64_BASIC_ROM_BYTES ((size_t)8192U)
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
@@ -47,6 +49,21 @@ typedef struct a64_firmware_set {
   a64_firmware_view character;
 } a64_firmware_set;
 
+/* Input edges are scheduled at an absolute guest-cycle boundary. Joystick
+ * bits and keyboard row bits use 1 for pressed; the CIA exposes them active
+ * low through its normal port and matrix reads. */
+typedef struct a64_input_state {
+  uint8_t joystick_port1;
+  uint8_t joystick_port2;
+  uint8_t keyboard_rows[8];
+} a64_input_state;
+
+typedef struct a64_advance_result {
+  size_t audio_samples_produced;
+  uint8_t frame_valid;
+  uint64_t elapsed_guest_cycles;
+} a64_advance_result;
+
 typedef enum a64_status {
   A64_OK = 0,
   A64_INVALID_ARGUMENT = 1,
@@ -66,6 +83,20 @@ a64_status a64_machine_reset(a64_machine *machine);
 /* A call is bounded to at most one PAL frame of guest work. */
 a64_status a64_machine_advance_cycles(a64_machine *machine,
                                       uint64_t guest_cycles);
+/* Queue a complete input snapshot for an absolute guest-cycle boundary. Events
+ * must be queued in nondecreasing order and can be no more than 32 deep. */
+a64_status a64_machine_schedule_input(a64_machine *machine,
+                                      uint64_t guest_cycle,
+                                      const a64_input_state *input);
+/* Advance with signed 16-bit mono PCM at A64_AUDIO_SAMPLE_RATE_HZ. The exact
+ * sample count and guest-work bounds are checked before the machine mutates.
+ * SID output models the exercised digital oscillator and gate/envelope path;
+ * it does not claim analog filter fidelity. */
+a64_status a64_machine_advance_av(a64_machine *machine,
+                                  uint64_t guest_cycles,
+                                  int16_t *audio_destination,
+                                  size_t audio_capacity_samples,
+                                  a64_advance_result *out_result);
 a64_status a64_machine_copy_frame_rgb24(const a64_machine *machine,
                                         uint8_t *destination,
                                         size_t capacity_bytes,

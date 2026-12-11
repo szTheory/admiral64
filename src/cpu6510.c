@@ -199,7 +199,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
   }
 
   if (cpu->state == (uint8_t)A64_CPU_FETCH) {
-    if (machine->nmi_pending != 0U && cpu->nmi_seen == 0U) {
+    if (machine->nmi_pending != 0U) {
       machine->nmi_pending = 0U;
       cpu->nmi_seen = 1U;
       cpu->effective_address = UINT16_C(0xFFFA);
@@ -405,7 +405,10 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     }
     break;
   case A64_CPU_IRQ_VECTOR_LOW:
-    if (cpu_read(machine, cpu->effective_address, A64_CPU_PHASE_IRQ_VECTOR,
+    if (cpu_read(machine, cpu->effective_address,
+                 cpu->effective_address == UINT16_C(0xFFFA)
+                     ? A64_CPU_PHASE_NMI_VECTOR
+                     : A64_CPU_PHASE_IRQ_VECTOR,
                  ba_low, aec_low, &value)) {
       cpu->irq_vector_low = value;
       cpu->state = (uint8_t)A64_CPU_IRQ_VECTOR_HIGH;
@@ -413,7 +416,10 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     break;
   case A64_CPU_IRQ_VECTOR_HIGH:
     if (cpu_read(machine, (uint16_t)(cpu->effective_address + UINT16_C(1)),
-                 A64_CPU_PHASE_IRQ_VECTOR, ba_low, aec_low, &value)) {
+                 cpu->effective_address == UINT16_C(0xFFFA)
+                     ? A64_CPU_PHASE_NMI_VECTOR
+                     : A64_CPU_PHASE_IRQ_VECTOR,
+                 ba_low, aec_low, &value)) {
       cpu->pc = (uint16_t)((uint16_t)cpu->irq_vector_low |
                            ((uint16_t)value << 8U));
       cpu->state = (uint8_t)A64_CPU_FETCH;

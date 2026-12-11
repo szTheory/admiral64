@@ -13,16 +13,55 @@
 #define A64_DIAGNOSTIC_BORDER_GREEN UINT8_C(0x00)
 #define A64_DIAGNOSTIC_BORDER_BLUE UINT8_C(0x00)
 
-/* Produce an original, authored payload. The framed order is magic/version,
- * BASIC ROM, KERNAL ROM, then character ROM. The generator checks its whole
- * destination span before writing any byte. */
+static inline void a64_diagnostic_emit(uint8_t *kernal, size_t *cursor,
+                                       uint8_t value) {
+  kernal[(*cursor)++] = value;
+}
+
+static inline void a64_diagnostic_emit_imm(uint8_t *kernal, size_t *cursor,
+                                           uint8_t value) {
+  a64_diagnostic_emit(kernal, cursor, UINT8_C(0xA9));
+  a64_diagnostic_emit(kernal, cursor, value);
+}
+
+static inline void a64_diagnostic_emit_store(uint8_t *kernal, size_t *cursor,
+                                             uint16_t address) {
+  a64_diagnostic_emit(kernal, cursor, UINT8_C(0x8D));
+  a64_diagnostic_emit(kernal, cursor, (uint8_t)address);
+  a64_diagnostic_emit(kernal, cursor, (uint8_t)(address >> 8U));
+}
+
+static inline void a64_diagnostic_emit_load(uint8_t *kernal, size_t *cursor,
+                                            uint16_t address) {
+  a64_diagnostic_emit(kernal, cursor, UINT8_C(0xAD));
+  a64_diagnostic_emit(kernal, cursor, (uint8_t)address);
+  a64_diagnostic_emit(kernal, cursor, (uint8_t)(address >> 8U));
+}
+
+static inline void a64_diagnostic_emit_imm_store(uint8_t *kernal,
+                                                 size_t *cursor,
+                                                 uint8_t value,
+                                                 uint16_t address) {
+  a64_diagnostic_emit_imm(kernal, cursor, value);
+  a64_diagnostic_emit_store(kernal, cursor, address);
+}
+
+/* Produce an original, authored payload. It boots through KERNAL-mapped reset
+ * code, polls both joystick lines and one keyboard row, runs both CIA timer
+ * paths, and drives a gated digital SID triangle tone. */
 static inline int a64_pal_diagnostic_generate(uint8_t *destination,
                                               size_t capacity_bytes,
                                               size_t *written_bytes) {
   uint8_t kernal[8192] = {0};
   uint8_t basic[8192] = {0};
   uint8_t character[4096] = {0};
-  size_t cursor = A64_DIAGNOSTIC_HEADER_BYTES;
+  size_t cursor = 0U;
+  size_t input_branch;
+  size_t input_pressed;
+  size_t input_join;
+  size_t input_jump_operand;
+  size_t loop_address;
+  size_t offset = A64_DIAGNOSTIC_HEADER_BYTES;
 
   if (destination == NULL || written_bytes == NULL) {
     return 0;
@@ -31,20 +70,118 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
     return 0;
   }
 
-  /* LDA #$02: select the authored red border color. */
-  kernal[0] = UINT8_C(0xA9);
-  kernal[1] = UINT8_C(0x02);
-  /* STA $D020: perform a real absolute write through the mapped bus. */
-  kernal[2] = UINT8_C(0x8D);
-  kernal[3] = UINT8_C(0x20);
-  kernal[4] = UINT8_C(0xD0);
-  /* JMP $E005: remain in a deterministic self-loop. */
-  kernal[5] = UINT8_C(0x4C);
-  kernal[6] = UINT8_C(0x05);
-  kernal[7] = UINT8_C(0xE0);
-  /* Reset vector at $FFFC points to the program at $E000. */
-  kernal[0x1FFC] = UINT8_C(0x00);
-  kernal[0x1FFD] = UINT8_C(0xE0);
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x02),
+                                UINT16_C(0xD020));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x10),
+                                UINT16_C(0xD011));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x14),
+                                UINT16_C(0xD018));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x3F),
+                                UINT16_C(0xDC04));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xDC05));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x81),
+                                UINT16_C(0xDC0D));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
+                                UINT16_C(0xDC0E));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x03),
+                                UINT16_C(0xDD04));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xDD05));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x81),
+                                UINT16_C(0xDD0D));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x09),
+                                UINT16_C(0xDD0E));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x44),
+                                UINT16_C(0xD400));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x1D),
+                                UINT16_C(0xD401));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xD405));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xF0),
+                                UINT16_C(0xD406));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x11),
+                                UINT16_C(0xD404));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
+                                UINT16_C(0x0400));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x05),
+                                UINT16_C(0xD800));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x40),
+                                UINT16_C(0xD012));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
+                                UINT16_C(0xD01A));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x58)); /* CLI */
+
+  loop_address = cursor;
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC00));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x29)); /* AND #1 */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x01));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xF0)); /* BEQ pressed */
+  input_branch = cursor;
+  a64_diagnostic_emit(kernal, &cursor, 0U);
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x02),
+                                UINT16_C(0xD020));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x4C)); /* JMP join */
+  input_jump_operand = cursor;
+  a64_diagnostic_emit(kernal, &cursor, 0U);
+  a64_diagnostic_emit(kernal, &cursor, 0U);
+  input_pressed = cursor;
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x05),
+                                UINT16_C(0xD020));
+  input_join = cursor;
+  kernal[input_branch] = (uint8_t)(input_pressed - (input_branch + 1U));
+  kernal[input_jump_operand] = (uint8_t)(UINT16_C(0xE000) +
+                                         (uint16_t)input_join);
+  kernal[input_jump_operand + 1U] = (uint8_t)((UINT16_C(0xE000) +
+                                               (uint16_t)input_join) >> 8U);
+
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC01));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x01),
+                                UINT16_C(0xDC02));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xFE),
+                                UINT16_C(0xDC00));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC01));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xDC02));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xFF),
+                                UINT16_C(0xDC00));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x4C)); /* JMP loop */
+  a64_diagnostic_emit(kernal, &cursor,
+                      (uint8_t)(UINT16_C(0xE000) + (uint16_t)loop_address));
+  a64_diagnostic_emit(kernal, &cursor,
+                      (uint8_t)((UINT16_C(0xE000) + (uint16_t)loop_address) >>
+                                8U));
+
+  /* IRQ reads CIA1 ICR and acknowledges a pending raster source. */
+  kernal[0x100U] = UINT8_C(0xAD);
+  kernal[0x101U] = UINT8_C(0x0D);
+  kernal[0x102U] = UINT8_C(0xDC);
+  kernal[0x103U] = UINT8_C(0xA9);
+  kernal[0x104U] = UINT8_C(0x01);
+  kernal[0x105U] = UINT8_C(0x8D);
+  kernal[0x106U] = UINT8_C(0x19);
+  kernal[0x107U] = UINT8_C(0xD0);
+  kernal[0x108U] = UINT8_C(0x40);
+  /* NMI reads CIA2 ICR; the corresponding timer is one-shot. */
+  kernal[0x120U] = UINT8_C(0xAD);
+  kernal[0x121U] = UINT8_C(0x0D);
+  kernal[0x122U] = UINT8_C(0xDD);
+  kernal[0x123U] = UINT8_C(0x40);
+  kernal[0x1FFAU] = UINT8_C(0x20);
+  kernal[0x1FFBU] = UINT8_C(0xE1);
+  kernal[0x1FFCU] = UINT8_C(0x00);
+  kernal[0x1FFDU] = UINT8_C(0xE0);
+  kernal[0x1FFEU] = UINT8_C(0x00);
+  kernal[0x1FFFU] = UINT8_C(0xE1);
+
+  character[8U] = UINT8_C(0x81);
+  character[9U] = UINT8_C(0x42);
+  character[10U] = UINT8_C(0x24);
+  character[11U] = UINT8_C(0x18);
+  character[12U] = UINT8_C(0x18);
+  character[13U] = UINT8_C(0x24);
+  character[14U] = UINT8_C(0x42);
+  character[15U] = UINT8_C(0x81);
 
   destination[0] = (uint8_t)'A';
   destination[1] = (uint8_t)'6';
@@ -54,16 +191,16 @@ static inline int a64_pal_diagnostic_generate(uint8_t *destination,
   destination[5] = (uint8_t)(A64_DIAGNOSTIC_VERSION >> 8U);
   destination[6] = 0U;
   destination[7] = 0U;
-  memcpy(destination + cursor, basic, sizeof(basic));
-  cursor += sizeof(basic);
-  memcpy(destination + cursor, kernal, sizeof(kernal));
-  cursor += sizeof(kernal);
-  memcpy(destination + cursor, character, sizeof(character));
-  cursor += sizeof(character);
-  if (cursor != A64_DIAGNOSTIC_PAYLOAD_BYTES) {
+  memcpy(destination + offset, basic, sizeof(basic));
+  offset += sizeof(basic);
+  memcpy(destination + offset, kernal, sizeof(kernal));
+  offset += sizeof(kernal);
+  memcpy(destination + offset, character, sizeof(character));
+  offset += sizeof(character);
+  if (offset != A64_DIAGNOSTIC_PAYLOAD_BYTES) {
     return 0;
   }
-  *written_bytes = cursor;
+  *written_bytes = offset;
   return 1;
 }
 
