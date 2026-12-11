@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(admiral64_libfuturo_consumer LANGUAGES C)
 
-if(NOT DEFINED A64_MOVED_PREFIX OR A64_MOVED_PREFIX STREQUAL "")
-  message(FATAL_ERROR "A64_MOVED_PREFIX must name the relocated SDK prefix")
+if(NOT DEFINED A64_PREFIX OR A64_PREFIX STREQUAL "")
+  message(FATAL_ERROR "A64_PREFIX must name the selected SDK install prefix")
 endif()
 if(NOT DEFINED EXPECTED_BUILD_ID OR EXPECTED_BUILD_ID STREQUAL "")
   message(FATAL_ERROR "EXPECTED_BUILD_ID must come from the SDK configure receipt")
@@ -10,8 +10,8 @@ endif()
 
 find_package(libfuturo 0.1.0 EXACT CONFIG REQUIRED
   PATHS
-    "${A64_MOVED_PREFIX}/lib/cmake/libfuturo"
-    "${A64_MOVED_PREFIX}/lib64/cmake/libfuturo"
+    "${A64_PREFIX}/lib/cmake/libfuturo"
+    "${A64_PREFIX}/lib64/cmake/libfuturo"
   NO_DEFAULT_PATH
 )
 
@@ -24,7 +24,7 @@ function(assert_path_below_prefix path description)
   if(NOT IS_ABSOLUTE "${path}" OR NOT EXISTS "${path}")
     message(FATAL_ERROR "${description} is missing or non-absolute: ${path}")
   endif()
-  file(REAL_PATH "${A64_MOVED_PREFIX}" _prefix_real)
+  file(REAL_PATH "${A64_PREFIX}" _prefix_real)
   file(REAL_PATH "${path}" _path_real)
   string(FIND "${_path_real}" "${_prefix_real}/" _prefix_index)
   if(NOT _prefix_index EQUAL 0)
