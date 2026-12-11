@@ -4035,6 +4035,77 @@ done:
   return ok;
 }
 
+static int test_dec_absolute(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xCE); /* DEC $2000 */
+  kernal[0x1CE3U] = UINT8_C(0x00);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic absolute DEC reset image loads")) {
+    goto done;
+  }
+  machine->bus.ram[UINT16_C(0x2000)] = UINT8_C(0x00);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "absolute DEC test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 6U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->bus.ram[UINT16_C(0x2000)] == UINT8_C(0xFF) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "DEC absolute wraps 00 to FF and sets N in six cycles")) {
+    report_cpu_stop(machine, "DEC absolute did not complete RMW");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2000),
+        UINT16_C(0x2000), UINT16_C(0x2000)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xCE), UINT8_C(0x00),
+        UINT8_C(0x20), UINT8_C(0x00), UINT8_C(0x00), UINT8_C(0xFF)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DATA_WRITE, A64_CPU_PHASE_DATA_WRITE};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "DEC absolute performs read, old write, then decremented write")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_sty_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -5308,6 +5379,107 @@ done:
   return ok;
 }
 
+static int type_run_and_verify_sys(a64_machine *machine,
+                                   const uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  static const uint8_t prg[] = {
+      UINT8_C(0x01), UINT8_C(0x08), UINT8_C(0x0B), UINT8_C(0x08),
+      UINT8_C(0x0A), UINT8_C(0x00), UINT8_C(0x9E), UINT8_C(0x32),
+      UINT8_C(0x30), UINT8_C(0x36), UINT8_C(0x31), UINT8_C(0x00),
+      UINT8_C(0x00), UINT8_C(0x00), UINT8_C(0xA9), UINT8_C(0x18),
+      UINT8_C(0x8D), UINT8_C(0x00), UINT8_C(0x04), UINT8_C(0xA9),
+      UINT8_C(0x01), UINT8_C(0x8D), UINT8_C(0x00), UINT8_C(0xD8),
+      UINT8_C(0x60)};
+  static const uint8_t run_keys[4][2] = {
+      {2U, UINT8_C(0x40)}, /* R */
+      {3U, UINT8_C(0x02)}, /* U */
+      {4U, UINT8_C(0x01)}, /* N */
+      {0U, UINT8_C(0x02)}, /* RETURN */
+  };
+  static const uint8_t white[3] = {UINT8_C(0xFF), UINT8_C(0xFF), UINT8_C(0xFF)};
+  const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  const uint64_t partition_cycles = scan_interval / 4U;
+  uint64_t next_cycle = a64_machine_guest_cycles(machine) + 1U;
+  uint64_t release_cycle;
+  uint64_t deadline;
+  uint16_t marker_row;
+  uint16_t marker_column;
+  uint8_t screen[1000];
+  a64_media_diagnostic diagnostic = {A64_MEDIA_ISSUE_NONE};
+  const a64_status load_status =
+      a64_machine_load_prg(machine, prg, sizeof(prg), &diagnostic);
+  size_t index;
+  int found_marker_pixel = 0;
+  if (load_status != A64_OK || diagnostic.issue != A64_MEDIA_ISSUE_NONE) {
+    (void)fprintf(stderr,
+                  "PRG load diagnostics: status=%d issue=%d guest_cycle=%" PRIu64
+                  " pointers=%02X%02X/%02X%02X/%02X%02X/%02X%02X memsiz=%02X%02X\n",
+                  (int)load_status, (int)diagnostic.issue,
+                  a64_machine_guest_cycles(machine), machine->bus.ram[0x002C],
+                  machine->bus.ram[0x002B], machine->bus.ram[0x002E],
+                  machine->bus.ram[0x002D], machine->bus.ram[0x0030],
+                  machine->bus.ram[0x002F], machine->bus.ram[0x0032],
+                  machine->bus.ram[0x0031], machine->bus.ram[0x0038],
+                  machine->bus.ram[0x0037]);
+  }
+  if (!require_condition(load_status == A64_OK &&
+                             diagnostic.issue == A64_MEDIA_ISSUE_NONE &&
+                             machine->bus.ram[UINT16_C(0x002B)] == UINT8_C(0x01) &&
+                             machine->bus.ram[UINT16_C(0x002C)] == UINT8_C(0x08) &&
+                             machine->bus.ram[UINT16_C(0x002D)] == UINT8_C(0x18) &&
+                             machine->bus.ram[UINT16_C(0x002E)] == UINT8_C(0x08) &&
+                             machine->bus.ram[UINT16_C(0x002F)] == UINT8_C(0x18) &&
+                             machine->bus.ram[UINT16_C(0x0031)] == UINT8_C(0x18) &&
+                             machine->bus.ram[UINT16_C(0x0037)] == UINT8_C(0x00) &&
+                             machine->bus.ram[UINT16_C(0x0038)] == UINT8_C(0xD0),
+                         "pinned READY session stages the linked $0801 SYS PRG")) {
+    return 0;
+  }
+  for (index = 0U; index < 4U; ++index) {
+    a64_input_state pressed = {0};
+    pressed.keyboard_rows[run_keys[index][0]] = run_keys[index][1];
+    if (!schedule_key_tap(machine, &next_cycle, &pressed)) {
+      return require_condition(0, "RUN key taps schedule through the public matrix API");
+    }
+  }
+  release_cycle = next_cycle - scan_interval;
+  deadline = release_cycle + scan_interval * 20U;
+  if (!advance_to_cycle(machine, deadline, partition_cycles) ||
+      !require_condition(machine->cpu.halted == 0U &&
+                             machine->bus.ram[UINT16_C(0x0400)] == UINT8_C(0x18) &&
+                             machine->bus.color_ram[0] == UINT8_C(0x01),
+                         "typed RUN enters SYS code and writes the visible marker")) {
+    return 0;
+  }
+  if (!advance_to_cycle(machine,
+                        a64_machine_guest_cycles(machine) + scan_interval,
+                        partition_cycles) ||
+      !require_condition(find_ready_screen(machine, &marker_row, &marker_column,
+                                           screen),
+                         "BASIC remains active after returning from SYS")) {
+    return 0;
+  }
+  for (index = 0U; index < 8U; ++index) {
+    const uint8_t bits = character[(size_t)UINT8_C(0x18) * 8U + index];
+    unsigned bit;
+    for (bit = 0U; bit < 8U; ++bit) {
+      const size_t pixel =
+          (((size_t)A64_DISPLAY_Y + index) * (size_t)A64_FRAME_WIDTH +
+           (size_t)A64_DISPLAY_X + bit) * 3U;
+      if ((bits & (uint8_t)(UINT8_C(0x80) >> bit)) != 0U &&
+          memcmp(machine->vic.frame + pixel, white, sizeof(white)) == 0) {
+        found_marker_pixel = 1;
+      }
+    }
+  }
+  if (!require_condition(found_marker_pixel != 0,
+                         "SYS marker glyph is present in the rendered frame")) {
+    return 0;
+  }
+  (void)printf("open_firmware_run: typed RUN reached SYS marker at $080D cycle=%" PRIu64 "\n",
+               a64_machine_guest_cycles(machine));
+  return 1;
+}
+
 static int test_ready(const char *directory) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -5429,6 +5601,9 @@ static int test_ready(const char *directory) {
                              memcmp(after_refusal_frame, second.frame,
                                     sizeof(after_refusal_frame)) == 0,
                          "blank character image cannot replace visible READY session")) {
+    goto done;
+  }
+  if (!type_run_and_verify_sys(machine, character)) {
     goto done;
   }
   (void)printf("open_firmware_ready: guest_cycle=%" PRIu64
@@ -5713,6 +5888,13 @@ int main(int argc, char **argv) {
     const int passed = test_dec_zero_page();
     if (passed != 0) {
       (void)puts("open_firmware_deczp: decrement RMW witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--dec-absolute") == 0) {
+    const int passed = test_dec_absolute();
+    if (passed != 0) {
+      (void)puts("open_firmware_dec_absolute: decrement RMW timing passed");
     }
     return passed != 0 ? 0 : 1;
   }
