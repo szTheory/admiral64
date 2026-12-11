@@ -22,6 +22,8 @@ extern "C" {
 #define A64_BASIC_ROM_BYTES ((size_t)8192U)
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
+#define A64_BASIC_PRG_LOAD_ADDRESS UINT16_C(0x0801)
+#define A64_BASIC_PRG_RAM_END UINT16_C(0xA000)
 /* Maximum guest work for qualified boot, measured in complete PAL frames. */
 #define A64_FIRMWARE_BOOT_MAX_PAL_FRAMES UINT32_C(300)
 
@@ -74,6 +76,26 @@ typedef struct a64_firmware_diagnostic {
   a64_firmware_issue issue;
 } a64_firmware_diagnostic;
 
+typedef enum a64_media_issue {
+  A64_MEDIA_ISSUE_NONE = 0,
+  A64_MEDIA_ISSUE_MISSING_INPUT,
+  A64_MEDIA_ISSUE_SESSION_NOT_READY,
+  A64_MEDIA_ISSUE_TRUNCATED,
+  A64_MEDIA_ISSUE_UNSUPPORTED_LOAD_ADDRESS,
+  A64_MEDIA_ISSUE_MALFORMED_LINK,
+  A64_MEDIA_ISSUE_UNSUPPORTED_TOKEN,
+  A64_MEDIA_ISSUE_UNSUPPORTED_FORMAT,
+  A64_MEDIA_ISSUE_MALFORMED_TERMINATOR,
+  A64_MEDIA_ISSUE_MALFORMED_END_MARKER,
+  A64_MEDIA_ISSUE_DECIMAL_OVERFLOW,
+  A64_MEDIA_ISSUE_ENTRY_OUTSIDE_PAYLOAD,
+  A64_MEDIA_ISSUE_PAYLOAD_TOO_LARGE
+} a64_media_issue;
+
+typedef struct a64_media_diagnostic {
+  a64_media_issue issue;
+} a64_media_diagnostic;
+
 /* Input edges are scheduled at an absolute guest-cycle boundary. Joystick
  * bits and keyboard row bits use 1 for pressed; the CIA exposes them active
  * low through its normal port and matrix reads. */
@@ -111,6 +133,13 @@ a64_status a64_machine_load_firmware(a64_machine *machine,
 a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
                                      const a64_firmware_set *firmware,
                                      a64_firmware_diagnostic *out_diagnostic);
+/* Load one linked BASIC SYS line into a fresh 38K READY session. The borrowed
+ * PRG span is copied on success; execution still requires the guest to run
+ * BASIC RUN. Reset clears the loaded RAM program, so callers reload it after
+ * the next qualified boot. The load is bounded to [$0801, $A000). */
+a64_status a64_machine_load_prg(a64_machine *machine, const uint8_t *prg_data,
+                                 size_t prg_size_bytes,
+                                 a64_media_diagnostic *out_diagnostic);
 a64_status a64_machine_reset(a64_machine *machine);
 /* A call is bounded to at most one PAL frame of guest work. */
 a64_status a64_machine_advance_cycles(a64_machine *machine,
