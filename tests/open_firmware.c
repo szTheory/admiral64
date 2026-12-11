@@ -31,26 +31,53 @@ static int require_condition(int condition, const char *name) {
 
 static void report_cpu_stop(const a64_machine *machine, const char *reason) {
   const size_t count = a64_machine_test_trace_count(machine);
-  const size_t first = count > 8U ? count - 8U : 0U;
+  a64_trace_event preceding[7];
+  size_t preceding_count = 0U;
   size_t i;
-  const uint16_t opcode_pc = machine->cpu.halted != 0U && machine->cpu.pc != 0U
-                                 ? (uint16_t)(machine->cpu.pc - 1U)
-                                 : machine->cpu.pc;
+  const uint8_t has_halt = machine->cpu_halt_observed;
+  const uint64_t last_cycle = has_halt != 0U
+                                  ? machine->cpu_halt_cycle
+                                  : a64_machine_guest_cycles(machine);
+  const uint16_t opcode_pc = has_halt != 0U &&
+                                     machine->cpu_halt_trace.owner ==
+                                         A64_BUS_OWNER_CPU
+                                 ? machine->cpu_halt_trace.address
+                                 : (machine->cpu.pc != 0U
+                                        ? (uint16_t)(machine->cpu.pc - 1U)
+                                        : machine->cpu.pc);
   (void)fprintf(stderr,
                 "STOP: reason=%s last_guest_cycle=%" PRIu64
+                " guest_cycles_now=%" PRIu64
                 " pc=$%04X opcode=$%02X halted=%u\n",
-                reason, a64_machine_guest_cycles(machine), opcode_pc,
-                machine->cpu.opcode, machine->cpu.halted);
-  for (i = first; i < count; ++i) {
+                reason, last_cycle, a64_machine_guest_cycles(machine),
+                opcode_pc,
+                has_halt != 0U ? machine->cpu_halt_trace.value
+                               : machine->cpu.opcode,
+                machine->cpu.halted);
+  for (i = count; i > 0U && preceding_count < 7U; --i) {
     a64_trace_event event;
-    if (a64_machine_test_trace_get(machine, i, &event)) {
-      (void)fprintf(stderr,
-                    "TRACE: cycle=%" PRIu64 " addr=$%04X value=$%02X"
-                    " phase=%u owner=%u ba=%u aec=%u\n",
-                    event.guest_cycle, event.address, event.value,
-                    event.requested_phase, event.owner, event.ba_low,
-                    event.aec_low);
+    if (a64_machine_test_trace_get(machine, i - 1U, &event) &&
+        event.guest_cycle < last_cycle && event.owner != A64_BUS_OWNER_NONE) {
+      preceding[preceding_count++] = event;
     }
+  }
+  while (preceding_count > 0U) {
+    const a64_trace_event *event = &preceding[--preceding_count];
+    (void)fprintf(stderr,
+                  "TRACE: cycle=%" PRIu64 " addr=$%04X value=$%02X"
+                  " phase=%u owner=%u ba=%u aec=%u\n",
+                  event->guest_cycle, event->address, event->value,
+                  event->requested_phase, event->owner, event->ba_low,
+                  event->aec_low);
+  }
+  if (has_halt != 0U) {
+    const a64_trace_event *event = &machine->cpu_halt_trace;
+    (void)fprintf(stderr,
+                  "TRACE: halt cycle=%" PRIu64 " addr=$%04X value=$%02X"
+                  " phase=%u owner=%u ba=%u aec=%u\n",
+                  event->guest_cycle, event->address, event->value,
+                  event->requested_phase, event->owner, event->ba_low,
+                  event->aec_low);
   }
 }
 
@@ -227,6 +254,137 @@ static int test_txs(void) {
   ok = 1;
 done:
   a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int make_jsr_machine(a64_machine **out_machine,
+                            uint8_t basic[A64_BASIC_ROM_BYTES],
+                            uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                            uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x20); /* JSR $1234 at $FCE2 */
+  kernal[0x1CE3U] = UINT8_C(0x34);
+  kernal[0x1CE4U] = UINT8_C(0x12);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_jsr(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *machine = NULL;
+  a64_machine *stalled_machine = NULL;
+  int ok = 0;
+  if (!require_condition(make_jsr_machine(&machine, basic, kernal,
+                                           character),
+                         "synthetic JSR reset image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 8U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0x1234) &&
+                             machine->cpu.sp == UINT8_C(0xFB) &&
+                             machine->bus.ram[0x01FDU] == UINT8_C(0xFC) &&
+                             machine->bus.ram[0x01FCU] == UINT8_C(0xE4),
+                         "JSR fetches both operands and pushes return PC high-low")) {
+    report_cpu_stop(machine, "JSR did not complete six bus cycles");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x01FD), UINT16_C(0x01FD),
+        UINT16_C(0x01FC), UINT16_C(0xFCE4)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x20), UINT8_C(0x34),
+        UINT8_C(0x00), UINT8_C(0xFC), UINT8_C(0xE4), UINT8_C(0x12)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_STACK,
+        A64_CPU_PHASE_STACK, A64_CPU_PHASE_OPERAND};
+    size_t index;
+    if (!require_condition(a64_machine_test_trace_count(machine) == 8U,
+                           "JSR witness records all eight reset and call cycles")) {
+      goto done;
+    }
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "JSR bus cycles match literal NMOS expectations")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_jsr_machine(&stalled_machine, basic, kernal,
+                                           character),
+                         "second synthetic JSR image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(stalled_machine, 4U) ==
+                             A64_OK &&
+                             stalled_machine->cpu.halted == 0U,
+                         "JSR reaches its stack dummy read")) {
+    report_cpu_stop(stalled_machine, "JSR did not reach stack dummy read");
+    goto done;
+  }
+  stalled_machine->bus.ram[0x01FDU] = UINT8_C(0x7B);
+  {
+    const uint8_t state_before = stalled_machine->cpu.state;
+    const uint8_t flags_before = stalled_machine->cpu.p;
+    a64_cpu6510_cycle(stalled_machine, 1U, 0U);
+    if (!require_condition(stalled_machine->cpu.state == state_before &&
+                               stalled_machine->cpu.sp == UINT8_C(0xFD) &&
+                               stalled_machine->cpu.pc == UINT16_C(0xFCE4) &&
+                               stalled_machine->cpu.p == flags_before &&
+                               stalled_machine->bus.ram[0x01FDU] ==
+                                   UINT8_C(0x7B),
+                           "stalled JSR stack read does not advance or write")) {
+      goto done;
+    }
+  }
+  a64_cpu6510_cycle(stalled_machine, 0U, 0U);
+  if (!require_condition(stalled_machine->current_trace.address ==
+                             UINT16_C(0x01FD) &&
+                             stalled_machine->current_trace.value ==
+                                 UINT8_C(0x7B) &&
+                             stalled_machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DUMMY_READ &&
+                             stalled_machine->current_trace.owner ==
+                                 A64_BUS_OWNER_CPU &&
+                             stalled_machine->cpu.sp == UINT8_C(0xFD),
+                         "JSR performs its dummy stack read before pushes")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(stalled_machine, 3U) ==
+                             A64_OK &&
+                             stalled_machine->cpu.pc == UINT16_C(0x1234) &&
+                             stalled_machine->cpu.sp == UINT8_C(0xFB) &&
+                             stalled_machine->bus.ram[0x01FDU] ==
+                                 UINT8_C(0xFC) &&
+                             stalled_machine->bus.ram[0x01FCU] ==
+                                 UINT8_C(0xE4),
+                         "stalled JSR resumes with ordered return pushes")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  a64_machine_destroy(&stalled_machine);
   return ok;
 }
 
@@ -470,6 +628,13 @@ int main(int argc, char **argv) {
     const int passed = test_txs();
     if (passed != 0) {
       (void)puts("open_firmware_txs: register and bus witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--jsr") == 0) {
+    const int passed = test_jsr();
+    if (passed != 0) {
+      (void)puts("open_firmware_jsr: stack and cycle witness passed");
     }
     return passed != 0 ? 0 : 1;
   }

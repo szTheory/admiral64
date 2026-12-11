@@ -36,6 +36,8 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_cld PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_txs COMMAND open_firmware_test --txs)
   set_tests_properties(open_firmware_txs PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_jsr COMMAND open_firmware_test --jsr)
+  set_tests_properties(open_firmware_jsr PROPERTIES TIMEOUT 5)
   if(A64_TEST_ROM_DIR)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
