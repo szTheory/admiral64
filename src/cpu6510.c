@@ -186,8 +186,11 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0xAD):
   case UINT8_C(0xAE):
   case UINT8_C(0xAC):
+  case UINT8_C(0x2D):
+  case UINT8_C(0x0D):
   case UINT8_C(0x2C):
   case UINT8_C(0xEC):
+  case UINT8_C(0xCC):
   case UINT8_C(0xCD):
   case UINT8_C(0xED):
   case UINT8_C(0x8D):
@@ -195,6 +198,7 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0x8C):
   case UINT8_C(0x4C):
   case UINT8_C(0x6C):
+  case UINT8_C(0xEE):
     cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
     break;
   case UINT8_C(0xBD):
@@ -203,6 +207,7 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0xDD):
   case UINT8_C(0xD9):
   case UINT8_C(0xF9):
+  case UINT8_C(0x19):
   case UINT8_C(0x99):
   case UINT8_C(0x9D):
     cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
@@ -217,11 +222,15 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0xA4):
   case UINT8_C(0x65):
   case UINT8_C(0x05):
+  case UINT8_C(0xC4):
+  case UINT8_C(0xC5):
+  case UINT8_C(0xE4):
   case UINT8_C(0xE5):
   case UINT8_C(0xE6):
   case UINT8_C(0xC6):
   case UINT8_C(0xA5):
   case UINT8_C(0xA6):
+  case UINT8_C(0xB5):
     cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_ADDRESS;
     break;
   case UINT8_C(0x20):
@@ -264,6 +273,7 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0x9A):
   case UINT8_C(0xCA):
   case UINT8_C(0x88):
+  case UINT8_C(0x0A):
   case UINT8_C(0x4A):
   case UINT8_C(0xE8):
   case UINT8_C(0xC8):
@@ -347,8 +357,19 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
                  &value)) {
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
-      cpu->effective_address = (uint16_t)value;
-      if (cpu->opcode == UINT8_C(0x05) || cpu->opcode == UINT8_C(0x65) ||
+      if (cpu->opcode == UINT8_C(0xB5)) {
+        cpu->operand_low = value;
+        cpu->effective_address = (uint16_t)(uint8_t)(value + cpu->x);
+        cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_INDEXED_DUMMY;
+      } else {
+        cpu->effective_address = (uint16_t)value;
+      }
+      if (cpu->opcode == UINT8_C(0xB5)) {
+        break;
+      } else if (cpu->opcode == UINT8_C(0x05) ||
+          cpu->opcode == UINT8_C(0x65) ||
+          cpu->opcode == UINT8_C(0xC4) || cpu->opcode == UINT8_C(0xC5) ||
+          cpu->opcode == UINT8_C(0xE4) ||
           cpu->opcode == UINT8_C(0xE5) ||
           cpu->opcode == UINT8_C(0xA5) ||
           cpu->opcode == UINT8_C(0xA6) || cpu->opcode == UINT8_C(0xA4)) {
@@ -359,6 +380,12 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       } else {
         cpu->state = (uint8_t)A64_CPU_DATA_WRITE;
       }
+    }
+    break;
+  case A64_CPU_ZERO_PAGE_INDEXED_DUMMY:
+    if (cpu_read(machine, (uint16_t)cpu->operand_low,
+                 A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low, &value)) {
+      cpu->state = (uint8_t)A64_CPU_DATA_READ;
     }
     break;
   case A64_CPU_ZERO_PAGE_RMW_READ:
@@ -378,6 +405,27 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     write_value = cpu->opcode == UINT8_C(0xE6)
                       ? (uint8_t)(cpu->operand_high + UINT8_C(1))
                       : (uint8_t)(cpu->operand_high - UINT8_C(1));
+    if (cpu_write(machine, cpu->effective_address, write_value,
+                  A64_CPU_PHASE_DATA_WRITE, aec_low)) {
+      set_nz(cpu, write_value);
+      cpu->state = (uint8_t)A64_CPU_FETCH;
+    }
+    break;
+  case A64_CPU_ABSOLUTE_RMW_READ:
+    if (cpu_read(machine, cpu->effective_address, A64_CPU_PHASE_DATA_READ,
+                 ba_low, aec_low, &value)) {
+      cpu->operand_high = value;
+      cpu->state = (uint8_t)A64_CPU_ABSOLUTE_RMW_WRITE_OLD;
+    }
+    break;
+  case A64_CPU_ABSOLUTE_RMW_WRITE_OLD:
+    if (cpu_write(machine, cpu->effective_address, cpu->operand_high,
+                  A64_CPU_PHASE_DATA_WRITE, aec_low)) {
+      cpu->state = (uint8_t)A64_CPU_ABSOLUTE_RMW_WRITE_NEW;
+    }
+    break;
+  case A64_CPU_ABSOLUTE_RMW_WRITE_NEW:
+    write_value = (uint8_t)(cpu->operand_high + UINT8_C(1));
     if (cpu_write(machine, cpu->effective_address, write_value,
                   A64_CPU_PHASE_DATA_WRITE, aec_low)) {
       set_nz(cpu, write_value);
@@ -434,16 +482,20 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
         cpu->state = (uint8_t)A64_CPU_FETCH;
       } else if (cpu->opcode == UINT8_C(0x6C)) {
         cpu->state = (uint8_t)A64_CPU_JMP_INDIRECT_TARGET_LOW;
+      } else if (cpu->opcode == UINT8_C(0xEE)) {
+        cpu->state = (uint8_t)A64_CPU_ABSOLUTE_RMW_READ;
       } else if (cpu->opcode == UINT8_C(0xBD) ||
                  cpu->opcode == UINT8_C(0x7D) ||
                  cpu->opcode == UINT8_C(0xB9) ||
                  cpu->opcode == UINT8_C(0xDD) ||
                  cpu->opcode == UINT8_C(0xD9) ||
-                 cpu->opcode == UINT8_C(0xF9)) {
+                 cpu->opcode == UINT8_C(0xF9) ||
+                 cpu->opcode == UINT8_C(0x19)) {
         const uint16_t base = cpu->effective_address;
         const uint8_t index = cpu->opcode == UINT8_C(0xB9) ||
                                       cpu->opcode == UINT8_C(0xD9) ||
-                                      cpu->opcode == UINT8_C(0xF9)
+                                      cpu->opcode == UINT8_C(0xF9) ||
+                                      cpu->opcode == UINT8_C(0x19)
                                   ? cpu->y
                                   : cpu->x;
         cpu->effective_address =
@@ -492,7 +544,8 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     const uint8_t index = cpu->opcode == UINT8_C(0xB1) ||
                                   cpu->opcode == UINT8_C(0xB9) ||
                                   cpu->opcode == UINT8_C(0xD9) ||
-                                  cpu->opcode == UINT8_C(0xF9)
+                                  cpu->opcode == UINT8_C(0xF9) ||
+                                  cpu->opcode == UINT8_C(0x19)
                               ? cpu->y
                               : cpu->x;
     const uint16_t provisional =
@@ -511,6 +564,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
         subtract_accumulator(cpu, value);
       } else if (cpu->opcode == UINT8_C(0x7D)) {
         add_accumulator(cpu, value);
+      } else if (cpu->opcode == UINT8_C(0x19)) {
+        cpu->a = (uint8_t)(cpu->a | value);
+        set_nz(cpu, cpu->a);
       } else {
         cpu->a = value;
         set_nz(cpu, cpu->a);
@@ -697,8 +753,17 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                  ba_low, aec_low, &value)) {
       if (cpu->opcode == UINT8_C(0xAD) || cpu->opcode == UINT8_C(0xBD) ||
           cpu->opcode == UINT8_C(0xB1) || cpu->opcode == UINT8_C(0xB9) ||
-          cpu->opcode == UINT8_C(0xA5)) {
+          cpu->opcode == UINT8_C(0xA5) || cpu->opcode == UINT8_C(0xB5)) {
         cpu->a = value;
+        set_nz(cpu, cpu->a);
+      } else if (cpu->opcode == UINT8_C(0x2D)) {
+        cpu->a = (uint8_t)(cpu->a & value);
+        set_nz(cpu, cpu->a);
+      } else if (cpu->opcode == UINT8_C(0x19)) {
+        cpu->a = (uint8_t)(cpu->a | value);
+        set_nz(cpu, cpu->a);
+      } else if (cpu->opcode == UINT8_C(0x0D)) {
+        cpu->a = (uint8_t)(cpu->a | value);
         set_nz(cpu, cpu->a);
       } else if (cpu->opcode == UINT8_C(0xDD)) {
         compare_register(cpu, cpu->a, value);
@@ -708,6 +773,14 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
         compare_register(cpu, cpu->a, value);
       } else if (cpu->opcode == UINT8_C(0xEC)) {
         compare_register(cpu, cpu->x, value);
+      } else if (cpu->opcode == UINT8_C(0xE4)) {
+        compare_register(cpu, cpu->x, value);
+      } else if (cpu->opcode == UINT8_C(0xCC)) {
+        compare_register(cpu, cpu->y, value);
+      } else if (cpu->opcode == UINT8_C(0xC4)) {
+        compare_register(cpu, cpu->y, value);
+      } else if (cpu->opcode == UINT8_C(0xC5)) {
+        compare_register(cpu, cpu->a, value);
       } else if (cpu->opcode == UINT8_C(0x65)) {
         add_accumulator(cpu, value);
       } else if (cpu->opcode == UINT8_C(0x7D)) {
@@ -816,6 +889,14 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       case UINT8_C(0x9A):
         cpu->sp = cpu->x;
         break;
+      case UINT8_C(0x0A): {
+        const uint8_t carry = (uint8_t)((cpu->a & UINT8_C(0x80)) != 0U);
+        cpu->a = (uint8_t)(cpu->a << 1U);
+        cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_CARRY);
+        cpu->p = (uint8_t)(cpu->p | carry);
+        set_nz(cpu, cpu->a);
+        break;
+      }
       case UINT8_C(0xCA):
         cpu->x = (uint8_t)(cpu->x - UINT8_C(1));
         set_nz(cpu, cpu->x);

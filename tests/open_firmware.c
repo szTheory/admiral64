@@ -4706,7 +4706,8 @@ static int screen_line_is_one(const uint8_t screen[1000], unsigned row) {
 }
 
 static int screen_has_typed_result(const uint8_t screen[1000]) {
-  static const uint8_t command[] = {UINT8_C(0x3F), UINT8_C(0x31)};
+  static const uint8_t command[] = {UINT8_C(0x3F), UINT8_C(0x22),
+                                    UINT8_C(0x31), UINT8_C(0x22)};
   unsigned command_row;
   for (command_row = 0U; command_row < 25U; ++command_row) {
     unsigned result_row;
@@ -4790,6 +4791,7 @@ static int advance_to_cycle(a64_machine *machine, uint64_t target_cycle,
 static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
                               uint8_t out_screen[1000]) {
   a64_input_state question = {0};
+  a64_input_state quote = {0};
   a64_input_state one = {0};
   a64_input_state enter = {0};
   const uint64_t scan_interval = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
@@ -4801,10 +4803,14 @@ static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
   uint16_t ready_column = 0U;
   question.keyboard_rows[1] = UINT8_C(0x80); /* left SHIFT */
   question.keyboard_rows[6] = UINT8_C(0x80);  /* /? key */
+  quote.keyboard_rows[1] = UINT8_C(0x80);     /* left SHIFT */
+  quote.keyboard_rows[7] = UINT8_C(0x08);     /* 2/" key */
   one.keyboard_rows[7] = UINT8_C(0x01);       /* 1 */
   enter.keyboard_rows[0] = UINT8_C(0x02);     /* RETURN */
   if (!schedule_key_tap(machine, &next_cycle, &question) ||
+      !schedule_key_tap(machine, &next_cycle, &quote) ||
       !schedule_key_tap(machine, &next_cycle, &one) ||
+      !schedule_key_tap(machine, &next_cycle, &quote) ||
       !schedule_key_tap(machine, &next_cycle, &enter)) {
     return require_condition(0, "matrix press and release events are queued");
   }
@@ -4830,7 +4836,7 @@ static int type_basic_command(a64_machine *machine, uint64_t partition_cycles,
     dump_nonempty_screen_rows(out_screen);
     return require_condition(
         0,
-        "BASIC displays ?1, prints 1 on a separate line, and returns READY");
+        "BASIC displays ?\"1\", prints 1 on a separate line, and returns READY");
   }
   return 1;
 }
