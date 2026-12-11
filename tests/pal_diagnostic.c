@@ -776,6 +776,339 @@ done:
   return ok;
 }
 
+static size_t expected_samples_from_cycle(uint64_t guest_cycle,
+                                          uint64_t cycles) {
+  const uint64_t phase =
+      (guest_cycle * (uint64_t)A64_AUDIO_SAMPLE_RATE_HZ) % A64_GUEST_CLOCK_HZ;
+  return (size_t)((phase + cycles * (uint64_t)A64_AUDIO_SAMPLE_RATE_HZ) /
+                  A64_GUEST_CLOCK_HZ);
+}
+
+static int trace_events_equal(const a64_trace_event *left,
+                              const a64_trace_event *right) {
+  return left->guest_cycle == right->guest_cycle &&
+         left->address == right->address && left->value == right->value &&
+         left->requested_phase == right->requested_phase &&
+         left->owner == right->owner && left->ba_low == right->ba_low &&
+         left->aec_low == right->aec_low &&
+         left->irq_asserted == right->irq_asserted &&
+         left->nmi_pending == right->nmi_pending &&
+         left->cia1_timer_a == right->cia1_timer_a &&
+         left->cia2_timer_a == right->cia2_timer_a &&
+         left->cia1_icr_flags == right->cia1_icr_flags &&
+         left->cia2_icr_flags == right->cia2_icr_flags &&
+         left->cia1_control_a == right->cia1_control_a &&
+         left->cia2_control_a == right->cia2_control_a &&
+         left->cia1_irq == right->cia1_irq &&
+         left->cia2_irq == right->cia2_irq &&
+         left->vic_irq_flags == right->vic_irq_flags &&
+         left->sid_phase == right->sid_phase &&
+         left->sid_envelope == right->sid_envelope;
+}
+
+static int advance_partition(a64_machine *machine, uint64_t cycles,
+                             int16_t *pcm, size_t pcm_capacity,
+                             size_t *pcm_used, a64_advance_result *out) {
+  const uint64_t start = a64_machine_guest_cycles(machine);
+  const size_t expected = expected_samples_from_cycle(start, cycles);
+  if (expected > pcm_capacity - *pcm_used) {
+    return 0;
+  }
+  if (a64_machine_advance_av(machine, cycles, pcm + *pcm_used, expected, out) !=
+      A64_OK ||
+      out->audio_samples_produced != expected ||
+      out->elapsed_guest_cycles != cycles) {
+    return 0;
+  }
+  *pcm_used += expected;
+  return 1;
+}
+
+static int check_known_frame(const uint8_t *frame, const char *message) {
+  const size_t display_pixel =
+      ((size_t)A64_DISPLAY_Y * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
+  return require_condition(frame[0] == 0x88U && frame[1] == 0U &&
+                               frame[2] == 0U && frame[display_pixel] == 0U &&
+                               frame[display_pixel + 1U] == 0xCCU &&
+                               frame[display_pixel + 2U] == 0x55U,
+                           message);
+}
+
+static int run_partition_test(void) {
+  enum { PCM_CAPACITY = 2048 };
+  static const uint64_t partition_pattern[] = {
+      1U, 13U, 49U, 63U, 7U, 125U, 257U, 311U, 19U, 985U, 2U,
+  };
+  static const uint64_t partition_targets[] = {
+      1U,
+      64U,
+      500U,
+      501U,
+      2500U,
+      2501U,
+      UINT64_C(56) * UINT64_C(63) + UINT64_C(12),
+      UINT64_C(56) * UINT64_C(63) + UINT64_C(13),
+      UINT64_C(64) * UINT64_C(63),
+      UINT64_C(64) * UINT64_C(63) + UINT64_C(1),
+      UINT64_C(64) * UINT64_C(63) + UINT64_C(2),
+      5000U,
+      A64_PAL_CYCLES_PER_FRAME,
+      A64_PAL_CYCLES_PER_FRAME + 1U,
+      A64_PAL_CYCLES_PER_FRAME + 63U,
+      A64_PAL_CYCLES_PER_FRAME + 500U,
+      A64_PAL_CYCLES_PER_FRAME + 501U,
+      A64_PAL_CYCLES_PER_FRAME + 2500U,
+      A64_PAL_CYCLES_PER_FRAME + 2501U,
+      39312U,
+  };
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  uint8_t frame_a[2][FRAME_BYTES];
+  uint8_t frame_b[2][FRAME_BYTES];
+  int16_t pcm_a[PCM_CAPACITY];
+  int16_t pcm_b[PCM_CAPACITY];
+  int16_t short_audio[16];
+  size_t written = 0U;
+  size_t pcm_a_used = 0U;
+  size_t pcm_b_used = 0U;
+  size_t pattern_index = 0U;
+  size_t target_index;
+  size_t i;
+  uint64_t frame_index = 0U;
+  a64_input_state released = {0};
+  a64_input_state pressed = {
+      .joystick_port1 = UINT8_C(0x01),
+      .joystick_port2 = UINT8_C(0x04),
+      .keyboard_rows = {UINT8_C(0x02)},
+  };
+  a64_machine *whole = NULL;
+  a64_machine *split = NULL;
+  a64_advance_result result = {0};
+  a64_firmware_set malformed;
+  uint64_t before_invalid;
+  int short_refusal_checked = 0;
+  int invalid_replacement_checked = 0;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "partition fixture generation succeeds")) {
+    return 0;
+  }
+  whole = load_machine(payload);
+  split = load_machine(payload);
+  if (!require_condition(whole != NULL && split != NULL,
+                         "two independent partition machines load")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_schedule_input(whole, 0U, &released) == A64_OK &&
+              a64_machine_schedule_input(whole, 500U, &pressed) == A64_OK &&
+              a64_machine_schedule_input(whole, 2500U, &released) == A64_OK &&
+              a64_machine_schedule_input(whole,
+                                         A64_PAL_CYCLES_PER_FRAME + 500U,
+                                         &pressed) == A64_OK &&
+              a64_machine_schedule_input(whole,
+                                         A64_PAL_CYCLES_PER_FRAME + 2500U,
+                                         &released) == A64_OK &&
+              a64_machine_schedule_input(split, 0U, &released) == A64_OK &&
+              a64_machine_schedule_input(split, 500U, &pressed) == A64_OK &&
+              a64_machine_schedule_input(split, 2500U, &released) == A64_OK &&
+              a64_machine_schedule_input(split,
+                                         A64_PAL_CYCLES_PER_FRAME + 500U,
+                                         &pressed) == A64_OK &&
+              a64_machine_schedule_input(split,
+                                         A64_PAL_CYCLES_PER_FRAME + 2500U,
+                                         &released) == A64_OK,
+          "both machines receive the same absolute input timeline")) {
+    goto done;
+  }
+
+  if (!require_condition(
+          a64_machine_advance_av(whole, A64_PAL_CYCLES_PER_FRAME, pcm_a,
+                                 PCM_CAPACITY, &result) == A64_OK &&
+              result.audio_samples_produced ==
+                  expected_samples_from_cycle(0U, A64_PAL_CYCLES_PER_FRAME) &&
+              result.frame_valid == 1U,
+          "whole-frame replay returns its exact first-frame PCM")) {
+    goto done;
+  }
+  pcm_a_used = result.audio_samples_produced;
+  if (!require_condition(a64_machine_copy_frame_rgb24(
+                             whole, frame_a[0], FRAME_BYTES, FRAME_STRIDE) ==
+                             A64_OK &&
+                             check_known_frame(frame_a[0],
+                                               "whole replay has expected border and glyph"),
+                         "whole replay first-frame pixels match literals")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_av(whole, A64_PAL_CYCLES_PER_FRAME,
+                                 pcm_a + pcm_a_used,
+                                 PCM_CAPACITY - pcm_a_used, &result) == A64_OK &&
+              result.audio_samples_produced == expected_samples_from_cycle(
+                                                   A64_PAL_CYCLES_PER_FRAME,
+                                                   A64_PAL_CYCLES_PER_FRAME) &&
+              result.frame_valid == 1U,
+          "whole-frame replay returns its exact second-frame PCM")) {
+    goto done;
+  }
+  pcm_a_used += result.audio_samples_produced;
+  if (!require_condition(a64_machine_copy_frame_rgb24(
+                             whole, frame_a[1], FRAME_BYTES, FRAME_STRIDE) ==
+                             A64_OK &&
+                             check_known_frame(frame_a[1],
+                                               "whole replay second frame is observable"),
+                         "whole replay second-frame pixels match literals")) {
+    goto done;
+  }
+
+  memset(short_audio, 0x4B, sizeof(short_audio));
+  if (!require_condition(a64_machine_advance_av(split, 0U, pcm_b, 0U,
+                                                 &result) == A64_OK &&
+                             result.audio_samples_produced == 0U &&
+                             result.frame_valid == 0U,
+                         "zero-cycle partition is a valid no-op")) {
+    goto done;
+  }
+  if (!advance_partition(split, 1U, pcm_b, PCM_CAPACITY, &pcm_b_used,
+                         &result) ||
+      !require_condition(a64_machine_guest_cycles(split) == 1U,
+                         "one-cycle partition consumes exactly one cycle")) {
+    goto done;
+  }
+  {
+    const uint64_t start = a64_machine_guest_cycles(split);
+    const uint64_t short_cycles = 63U;
+    const size_t required = expected_samples_from_cycle(start, short_cycles);
+    const a64_status short_status = a64_machine_advance_av(
+        split, short_cycles, short_audio, required - 1U, &result);
+    if (!require_condition(required > 0U && short_status == A64_LIMIT_EXCEEDED &&
+                               a64_machine_guest_cycles(split) == start &&
+                               ((uint8_t *)short_audio)[0] == UINT8_C(0x4B),
+                           "short audio rejection leaves state and output intact")) {
+      goto done;
+    }
+    short_refusal_checked = 1;
+  }
+
+  for (target_index = 0U;
+       target_index < sizeof(partition_targets) / sizeof(partition_targets[0]);
+       ++target_index) {
+    const uint64_t target = partition_targets[target_index];
+    while (a64_machine_guest_cycles(split) < target) {
+      uint64_t current = a64_machine_guest_cycles(split);
+      uint64_t take = partition_pattern[pattern_index++ %
+                                        (sizeof(partition_pattern) /
+                                         sizeof(partition_pattern[0]))];
+      const uint64_t until_frame =
+          A64_PAL_CYCLES_PER_FRAME - (current % A64_PAL_CYCLES_PER_FRAME);
+      if (take > target - current) {
+        take = target - current;
+      }
+      if (take > until_frame) {
+        take = until_frame;
+      }
+      if (take == 0U ||
+          !advance_partition(split, take, pcm_b, PCM_CAPACITY, &pcm_b_used,
+                             &result)) {
+        (void)require_condition(0, "irregular partition advances successfully");
+        goto done;
+      }
+      current = a64_machine_guest_cycles(split);
+      if (current == 64U && invalid_replacement_checked == 0) {
+        const uint8_t *basic = payload + A64_DIAGNOSTIC_HEADER_BYTES;
+        const uint8_t *kernal = basic + A64_BASIC_ROM_BYTES;
+        const uint8_t *character = kernal + A64_KERNAL_ROM_BYTES;
+        malformed = (a64_firmware_set){
+            .basic = {basic, A64_BASIC_ROM_BYTES - 1U},
+            .kernal = {kernal, A64_KERNAL_ROM_BYTES},
+            .character = {character, A64_CHARACTER_ROM_BYTES},
+        };
+        before_invalid = current;
+        if (!require_condition(a64_machine_load_firmware(split, &malformed) ==
+                                       A64_INVALID_ARGUMENT &&
+                                   a64_machine_guest_cycles(split) ==
+                                       before_invalid,
+                               "invalid firmware replacement preserves live timeline")) {
+          goto done;
+        }
+        invalid_replacement_checked = 1;
+      }
+      if (a64_machine_frame_count(split) > frame_index) {
+        if (frame_index >= 2U ||
+            a64_machine_copy_frame_rgb24(split, frame_b[frame_index], FRAME_BYTES,
+                                         FRAME_STRIDE) != A64_OK ||
+            !check_known_frame(frame_b[frame_index],
+                               "partition replay frame has expected literals")) {
+          goto done;
+        }
+        ++frame_index;
+      }
+    }
+  }
+  if (!require_condition(short_refusal_checked && invalid_replacement_checked &&
+                             pcm_b_used == pcm_a_used &&
+                             pcm_a_used == expected_samples_from_cycle(0U,
+                                                                       39312U) &&
+                             frame_index == 2U &&
+                             a64_machine_guest_cycles(whole) == 39312U &&
+                             a64_machine_guest_cycles(split) == 39312U &&
+                             a64_machine_frame_count(whole) == 2U &&
+                             a64_machine_frame_count(split) == 2U,
+                         "partition replay work and PCM totals match")) {
+    goto done;
+  }
+  if (!require_condition(memcmp(frame_a, frame_b, sizeof(frame_a)) == 0 &&
+                             memcmp(pcm_a, pcm_b,
+                                    pcm_a_used * sizeof(pcm_a[0])) == 0,
+                         "pixels and every PCM sample match across partitions")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_test_trace_count(whole) ==
+                             A64_PAL_CYCLES_PER_FRAME &&
+                             a64_machine_test_trace_count(split) ==
+                                 A64_PAL_CYCLES_PER_FRAME,
+                         "both runs retain complete first-frame bus traces")) {
+    goto done;
+  }
+  for (i = 0U; i < A64_PAL_CYCLES_PER_FRAME; ++i) {
+    a64_trace_event left;
+    a64_trace_event right;
+    if (!require_condition(a64_machine_test_trace_get(whole, i, &left) &&
+                               a64_machine_test_trace_get(split, i, &right) &&
+                               trace_events_equal(&left, &right),
+                           "CPU/VIC/CIA/SID cycle observations match")) {
+      goto done;
+    }
+  }
+  if (!require_condition(a64_machine_reset(whole) == A64_OK &&
+                             a64_machine_guest_cycles(whole) == 0U &&
+                             a64_machine_frame_count(whole) == 0U &&
+                             a64_machine_advance_cycles(whole, 1U) == A64_OK,
+                         "used machine resets and starts a fresh timeline")) {
+    goto done;
+  }
+  {
+    a64_trace_event reset_read;
+    if (!require_condition(a64_machine_test_trace_get(whole, 0U, &reset_read) &&
+                               reset_read.guest_cycle == 0U &&
+                               reset_read.address == UINT16_C(0xFFFC) &&
+                               reset_read.requested_phase ==
+                                   A64_CPU_PHASE_RESET_VECTOR,
+                           "reset restarts at the authentic reset-vector bus read")) {
+      goto done;
+    }
+  }
+  (void)printf("pal_partition: frames=2 cycles=39312 samples=%zu trace=19656 result=pass\n",
+               pcm_a_used);
+  ok = 1;
+done:
+  a64_machine_destroy(&split);
+  a64_machine_destroy(&whole);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -791,6 +1124,10 @@ int main(int argc, char **argv) {
     if (result != 0) {
       (void)printf("pal_cia_sid: CIA/input/SID/PCM witnesses=pass\n");
     }
+    return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
+    const int result = run_partition_test();
     return result ? 0 : 1;
   }
   if (!run_independent_machine(first_frame) ||
