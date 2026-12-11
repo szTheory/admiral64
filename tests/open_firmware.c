@@ -987,6 +987,75 @@ done:
   return ok;
 }
 
+static int test_pha(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x48); /* PHA */
+  kernal[0x1CE3U] = UINT8_C(0xEA);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic PHA reset image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "PHA test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x5A);
+  machine->cpu.p = UINT8_C(0xED);
+  machine->cpu.sp = UINT8_C(0xFD);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE3),
+                         "PHA performs opcode fetch and PC dummy read")) {
+    report_cpu_stop(machine, "PHA did not reach stack write");
+    goto done;
+  }
+  {
+    const uint8_t state_before = machine->cpu.state;
+    a64_cpu6510_cycle(machine, 0U, 1U);
+    if (!require_condition(machine->cpu.state == state_before &&
+                               machine->cpu.sp == UINT8_C(0xFD) &&
+                               machine->bus.ram[0x01FDU] == 0U,
+                           "stalled PHA stack write does not decrement SP")) {
+      goto done;
+    }
+  }
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->cpu.sp == UINT8_C(0xFC) &&
+                             machine->bus.ram[0x01FDU] == UINT8_C(0x5A) &&
+                             machine->cpu.a == UINT8_C(0x5A) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.state == (uint8_t)A64_CPU_FETCH &&
+                             machine->current_trace.address ==
+                                 UINT16_C(0x01FD) &&
+                             machine->current_trace.value == UINT8_C(0x5A) &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_STACK &&
+                             machine->current_trace.owner ==
+                                 A64_BUS_OWNER_CPU,
+                         "PHA writes A and decrements SP only on the stack cycle")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_stx_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -1838,6 +1907,13 @@ int main(int argc, char **argv) {
     const int passed = test_rts();
     if (passed != 0) {
       (void)puts("open_firmware_rts: return-stack witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--pha") == 0) {
+    const int passed = test_pha();
+    if (passed != 0) {
+      (void)puts("open_firmware_pha: stack-write timing witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
