@@ -954,6 +954,105 @@ done:
   return ok;
 }
 
+static int make_adczp_machine(a64_machine **out_machine,
+                              uint8_t basic[A64_BASIC_ROM_BYTES],
+                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                              uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x65); /* ADC $10 */
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_adc_zero_page(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *overflow = NULL;
+  a64_machine *carry = NULL;
+  int ok = 0;
+  if (!require_condition(make_adczp_machine(&overflow, basic, kernal,
+                                            character),
+                         "overflow ADC zero-page image loads")) {
+    goto done;
+  }
+  overflow->bus.ram[0x0010U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(overflow, 2U) == A64_OK,
+                         "ADC zero-page completes reset vector")) {
+    goto done;
+  }
+  overflow->cpu.a = UINT8_C(0x7F);
+  overflow->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(overflow, 3U) == A64_OK &&
+                             overflow->cpu.halted == 0U &&
+                             overflow->cpu.a == UINT8_C(0x80) &&
+                             overflow->cpu.p == UINT8_C(0xE4) &&
+                             overflow->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(overflow) == 5U,
+                         "ADC zero-page sets signed overflow and negative result")) {
+    report_cpu_stop(overflow, "ADC zero-page did not complete arithmetic");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[5] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010)};
+    static const uint8_t values[5] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x65), UINT8_C(0x10),
+        UINT8_C(0x01)};
+    static const uint8_t phases[5] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 5U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(overflow, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "ADC zero-page reads its operand before arithmetic")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_adczp_machine(&carry, basic, kernal, character),
+                         "carry-in ADC zero-page image loads")) {
+    goto done;
+  }
+  carry->bus.ram[0x0010U] = UINT8_C(0x00);
+  if (!require_condition(a64_machine_advance_cycles(carry, 2U) == A64_OK,
+                         "carry-in ADC zero-page completes reset vector")) {
+    goto done;
+  }
+  carry->cpu.a = UINT8_C(0xFF);
+  carry->cpu.p = UINT8_C(0x25);
+  if (!require_condition(a64_machine_advance_cycles(carry, 3U) == A64_OK &&
+                             carry->cpu.halted == 0U &&
+                             carry->cpu.a == UINT8_C(0x00) &&
+                             carry->cpu.p == UINT8_C(0x27) &&
+                             carry->cpu.pc == UINT16_C(0xFCE4),
+                         "ADC zero-page includes carry-in and sets C/Z on wrap")) {
+    report_cpu_stop(carry, "carry-in ADC zero-page did not complete");
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&overflow);
+  a64_machine_destroy(&carry);
+  return ok;
+}
+
 static int make_rts_machine(a64_machine **out_machine,
                             uint8_t basic[A64_BASIC_ROM_BYTES],
                             uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -2049,6 +2148,13 @@ int main(int argc, char **argv) {
     const int passed = test_cpx_immediate();
     if (passed != 0) {
       (void)puts("open_firmware_cpxi: immediate compare witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--adc-zp") == 0) {
+    const int passed = test_adc_zero_page();
+    if (passed != 0) {
+      (void)puts("open_firmware_adczp: zero-page arithmetic witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
