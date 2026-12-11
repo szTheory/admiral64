@@ -2079,7 +2079,7 @@ done:
   return ok;
 }
 
-static int test_lsr_accumulator(void) {
+static int test_accumulator_shifts(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -2092,7 +2092,8 @@ static int test_lsr_accumulator(void) {
   kernal[0x1CE2U] = UINT8_C(0x4A); /* LSR A */
   kernal[0x1CE3U] = UINT8_C(0x4A);
   kernal[0x1CE4U] = UINT8_C(0x4A);
-  kernal[0x1CE5U] = UINT8_C(0xEA);
+  kernal[0x1CE5U] = UINT8_C(0x0A); /* ASL A */
+  kernal[0x1CE6U] = UINT8_C(0x0A);
   kernal[0x1FFCU] = UINT8_C(0xE2);
   kernal[0x1FFDU] = UINT8_C(0xFC);
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
@@ -2101,11 +2102,11 @@ static int test_lsr_accumulator(void) {
   if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
                              a64_machine_load_firmware(machine, &firmware) ==
                                  A64_OK,
-                         "synthetic LSR accumulator image loads")) {
+                         "synthetic accumulator shift image loads")) {
     goto done;
   }
   if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
-                         "LSR test completes reset vector")) {
+                         "shift test completes reset vector")) {
     goto done;
   }
   machine->cpu.a = UINT8_C(0x81);
@@ -2140,26 +2141,62 @@ static int test_lsr_accumulator(void) {
     report_cpu_stop(machine, "zero-result LSR did not complete");
     goto done;
   }
+  machine->cpu.a = UINT8_C(0x81);
+  machine->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x02) &&
+                             machine->cpu.p == UINT8_C(0x6D) &&
+                             machine->cpu.pc == UINT16_C(0xFCE6) &&
+                             a64_machine_guest_cycles(machine) == 10U,
+                         "ASL shifts bit seven to carry and preserves flags")) {
+    report_cpu_stop(machine, "ASL carry-out did not complete");
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0xC0);
+  machine->cpu.p = UINT8_C(0x6C);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE7) &&
+                             a64_machine_guest_cycles(machine) == 12U,
+                         "ASL updates N from the shifted accumulator")) {
+    report_cpu_stop(machine, "negative-result ASL did not complete");
+    goto done;
+  }
   {
     a64_trace_event first_dummy;
     a64_trace_event second_dummy;
     a64_trace_event third_dummy;
+    a64_trace_event fourth_dummy;
+    a64_trace_event fifth_dummy;
     if (!require_condition(a64_machine_test_trace_get(machine, 3U,
                                                        &first_dummy) &&
                                a64_machine_test_trace_get(machine, 5U,
                                                           &second_dummy) &&
                                a64_machine_test_trace_get(machine, 7U,
                                                           &third_dummy) &&
+                               a64_machine_test_trace_get(machine, 9U,
+                                                          &fourth_dummy) &&
+                               a64_machine_test_trace_get(machine, 11U,
+                                                          &fifth_dummy) &&
                                first_dummy.address == UINT16_C(0xFCE3) &&
                                second_dummy.address == UINT16_C(0xFCE4) &&
                                third_dummy.address == UINT16_C(0xFCE5) &&
+                               fourth_dummy.address == UINT16_C(0xFCE6) &&
+                               fifth_dummy.address == UINT16_C(0xFCE7) &&
                                first_dummy.requested_phase ==
                                    A64_CPU_PHASE_DUMMY_READ &&
                                second_dummy.requested_phase ==
                                    A64_CPU_PHASE_DUMMY_READ &&
                                third_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               fourth_dummy.requested_phase ==
+                                   A64_CPU_PHASE_DUMMY_READ &&
+                               fifth_dummy.requested_phase ==
                                    A64_CPU_PHASE_DUMMY_READ,
-                           "LSR remains a two-cycle implied operation")) {
+                           "accumulator shifts remain two-cycle implied operations")) {
       goto done;
     }
   }
@@ -5323,10 +5360,10 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
-  if (argc == 2 && strcmp(argv[1], "--lsr-a") == 0) {
-    const int passed = test_lsr_accumulator();
+  if (argc == 2 && strcmp(argv[1], "--accumulator-shift") == 0) {
+    const int passed = test_accumulator_shifts();
     if (passed != 0) {
-      (void)puts("open_firmware_lsra: accumulator shift witness passed");
+      (void)puts("open_firmware_shift_a: accumulator shift witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
