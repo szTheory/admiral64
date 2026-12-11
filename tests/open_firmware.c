@@ -468,6 +468,74 @@ done:
   return ok;
 }
 
+static int test_jmp_indirect(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x6C); /* JMP ($20FF) */
+  kernal[0x1CE3U] = UINT8_C(0xFF);
+  kernal[0x1CE4U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic indirect-JMP image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x20FFU] = UINT8_C(0x34);
+  machine->bus.ram[0x2000U] = UINT8_C(0x12);
+  machine->bus.ram[0x2100U] = UINT8_C(0x56);
+  if (!require_condition(a64_machine_advance_cycles(machine, 7U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0x1234) &&
+                             machine->cpu.sp == UINT8_C(0xFD) &&
+                             a64_machine_guest_cycles(machine) == 7U,
+                         "indirect JMP wraps high-byte read within the pointer page")) {
+    report_cpu_stop(machine, "indirect JMP did not complete page-wrapped read");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x20FF),
+        UINT16_C(0x2000)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x6C),
+        UINT8_C(0xFF), UINT8_C(0x20), UINT8_C(0x34),
+        UINT8_C(0x12)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "indirect JMP reads the NMOS page-wrap addresses in order")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int make_absx_machine(a64_machine **out_machine,
                              uint8_t basic[A64_BASIC_ROM_BYTES],
                              uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -3286,6 +3354,13 @@ int main(int argc, char **argv) {
     const int passed = test_jsr();
     if (passed != 0) {
       (void)puts("open_firmware_jsr: stack and cycle witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--jmp-indirect") == 0) {
+    const int passed = test_jmp_indirect();
+    if (passed != 0) {
+      (void)puts("open_firmware_jmpi: indirect jump wrap witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
