@@ -1694,6 +1694,109 @@ done:
   return ok;
 }
 
+static int make_ldx_machine(a64_machine **out_machine,
+                            uint8_t basic[A64_BASIC_ROM_BYTES],
+                            uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                            uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0xA2); /* LDX #$27 */
+  kernal[0x1CE3U] = UINT8_C(0x27);
+  kernal[0x1CE4U] = UINT8_C(0xA6); /* LDX $10 */
+  kernal[0x1CE5U] = UINT8_C(0x10);
+  kernal[0x1CE6U] = UINT8_C(0xAE); /* LDX $2000 */
+  kernal[0x1CE7U] = UINT8_C(0x00);
+  kernal[0x1CE8U] = UINT8_C(0x20);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_ldx_addressing(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *machine = NULL;
+  int ok = 0;
+  if (!require_condition(make_ldx_machine(&machine, basic, kernal, character),
+                         "LDX addressing image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0x80);
+  machine->bus.ram[0x2000U] = UINT8_C(0x00);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "LDX test completes reset vector")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK &&
+                             machine->cpu.x == UINT8_C(0x27) &&
+                             machine->cpu.p == UINT8_C(0x24) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4),
+                         "LDX immediate loads X and sets N/Z")) {
+    report_cpu_stop(machine, "LDX immediate did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 3U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.x == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0xA4) &&
+                             machine->cpu.pc == UINT16_C(0xFCE6),
+                         "LDX zero-page loads data and sets negative")) {
+    report_cpu_stop(machine, "LDX zero-page did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.x == UINT8_C(0x00) &&
+                             machine->cpu.p == UINT8_C(0x26) &&
+                             machine->cpu.pc == UINT16_C(0xFCE9) &&
+                             a64_machine_guest_cycles(machine) == 11U,
+                         "LDX absolute loads data and sets zero in four cycles")) {
+    report_cpu_stop(machine, "LDX absolute did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[11] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0xFCE5),
+        UINT16_C(0x0010), UINT16_C(0xFCE6), UINT16_C(0xFCE7),
+        UINT16_C(0xFCE8), UINT16_C(0x2000)};
+    static const uint8_t values[11] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xA2), UINT8_C(0x27),
+        UINT8_C(0xA6), UINT8_C(0x10), UINT8_C(0x80), UINT8_C(0xAE),
+        UINT8_C(0x00), UINT8_C(0x20), UINT8_C(0x00)};
+    static const uint8_t phases[11] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_OPCODE_FETCH,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 11U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "LDX addressing modes issue their expected reads")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_stx_zero_page(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -2559,6 +2662,13 @@ int main(int argc, char **argv) {
     const int passed = test_pla();
     if (passed != 0) {
       (void)puts("open_firmware_pla: stack-pull timing witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--ldx") == 0) {
+    const int passed = test_ldx_addressing();
+    if (passed != 0) {
+      (void)puts("open_firmware_ldx: addressing and flag witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
