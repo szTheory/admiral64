@@ -659,6 +659,132 @@ done:
   return ok;
 }
 
+static int make_rts_machine(a64_machine **out_machine,
+                            uint8_t basic[A64_BASIC_ROM_BYTES],
+                            uint8_t kernal[A64_KERNAL_ROM_BYTES],
+                            uint8_t character[A64_CHARACTER_ROM_BYTES]) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x60); /* RTS at $FCE2 */
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_rts(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *machine = NULL;
+  a64_machine *stalled = NULL;
+  int ok = 0;
+  if (!require_condition(make_rts_machine(&machine, basic, kernal,
+                                           character),
+                         "synthetic RTS reset image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "RTS test completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.sp = UINT8_C(0xFB);
+  machine->bus.ram[0x01FCU] = UINT8_C(0xE4);
+  machine->bus.ram[0x01FDU] = UINT8_C(0x12);
+  machine->bus.ram[0x12E4U] = UINT8_C(0xEA);
+  if (!require_condition(a64_machine_advance_cycles(machine, 6U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0x12E5) &&
+                             machine->cpu.sp == UINT8_C(0xFD),
+                         "RTS pulls return PC and increments it after the dummy read")) {
+    report_cpu_stop(machine, "RTS did not complete six bus cycles");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x01FB), UINT16_C(0x01FC),
+        UINT16_C(0x01FD), UINT16_C(0x12E4)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x60), UINT8_C(0xEA),
+        UINT8_C(0x00), UINT8_C(0xE4), UINT8_C(0x12), UINT8_C(0xEA)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_DUMMY_READ,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_STACK, A64_CPU_PHASE_STACK,
+        A64_CPU_PHASE_DUMMY_READ};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "RTS reads stack bytes and return target in order")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_rts_machine(&stalled, basic, kernal,
+                                           character),
+                         "second synthetic RTS image loads")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(stalled, 2U) == A64_OK,
+                         "stalled RTS test completes reset vector")) {
+    goto done;
+  }
+  stalled->cpu.sp = UINT8_C(0xFB);
+  stalled->bus.ram[0x01FCU] = UINT8_C(0xE4);
+  stalled->bus.ram[0x01FDU] = UINT8_C(0x12);
+  stalled->bus.ram[0x12E4U] = UINT8_C(0xEA);
+  if (!require_condition(a64_machine_advance_cycles(stalled, 3U) == A64_OK &&
+                             stalled->cpu.halted == 0U,
+                         "RTS reaches its first stack pull")) {
+    report_cpu_stop(stalled, "RTS did not reach stack pull");
+    goto done;
+  }
+  {
+    const uint8_t state_before = stalled->cpu.state;
+    a64_cpu6510_cycle(stalled, 1U, 0U);
+    if (!require_condition(stalled->cpu.state == state_before &&
+                               stalled->cpu.sp == UINT8_C(0xFB) &&
+                               stalled->cpu.pc == UINT16_C(0xFCE3) &&
+                               stalled->bus.ram[0x01FCU] == UINT8_C(0xE4),
+                           "stalled RTS pull does not increment SP")) {
+      goto done;
+    }
+  }
+  a64_cpu6510_cycle(stalled, 0U, 0U);
+  if (!require_condition(stalled->current_trace.address ==
+                             UINT16_C(0x01FC) &&
+                             stalled->current_trace.value == UINT8_C(0xE4) &&
+                             stalled->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_STACK &&
+                             stalled->cpu.sp == UINT8_C(0xFC),
+                         "RTS increments SP only after the low-byte pull")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(stalled, 2U) == A64_OK &&
+                             stalled->cpu.pc == UINT16_C(0x12E5) &&
+                             stalled->cpu.sp == UINT8_C(0xFD),
+                         "RTS resumes through high pull and final dummy read")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  a64_machine_destroy(&stalled);
+  return ok;
+}
+
 static int read_exact_file(const char *directory, const char *name,
                            uint8_t *destination, size_t expected_size) {
   char path[4096];
@@ -920,6 +1046,13 @@ int main(int argc, char **argv) {
     const int passed = test_cmpx();
     if (passed != 0) {
       (void)puts("open_firmware_cmpx: compare flags and addressing witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--rts") == 0) {
+    const int passed = test_rts();
+    if (passed != 0) {
+      (void)puts("open_firmware_rts: return-stack witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
