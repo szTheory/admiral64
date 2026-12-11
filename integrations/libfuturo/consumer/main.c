@@ -61,6 +61,27 @@ static int check_capability(const char *configuration,
 }
 
 int main(void) {
+  if (getenv("A64_TDD_PROFILE_CADENCE") != NULL) {
+    lf_profile cadence_profile = {.struct_size = sizeof(cadence_profile)};
+    const lf_status cadence_status = lf_get_profile(
+        "admiral64-pal-diagnostic", NULL, &cadence_profile);
+    if (cadence_status != LF_OK) {
+      (void)fprintf(stderr, "FAIL: PAL cadence profile query status=%d\n",
+                    (int)cadence_status);
+      return 1;
+    }
+    if (cadence_profile.frame_rate_numerator != 13684U ||
+        cadence_profile.frame_rate_denominator != 273U) {
+      (void)fprintf(stderr,
+                    "FAIL: exact PAL cadence expected=13684/273 actual=%u/%u\n",
+                    cadence_profile.frame_rate_numerator,
+                    cadence_profile.frame_rate_denominator);
+      return 1;
+    }
+    (void)printf("PASS: exact PAL cadence=13684/273\n");
+    return 0;
+  }
+
   uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
   uint8_t alien_payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
   uint8_t frame[A64_FRAME_BYTES];
