@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "fixtures/nmos_branch_vectors.h"
+
 #define FRAME_STRIDE ((size_t)A64_FRAME_WIDTH * 3U)
 #define FRAME_BYTES (FRAME_STRIDE * (size_t)A64_FRAME_HEIGHT)
 
@@ -1166,6 +1168,122 @@ done:
   return ok;
 }
 
+static int run_nmos_branch_vector(const a64_nmos_branch_vector *vector) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t payload_size = 0U;
+  a64_machine *machine = NULL;
+  size_t i;
+  int ok = 0;
+
+  if (!a64_pal_diagnostic_generate(payload, sizeof(payload), &payload_size) ||
+      payload_size != sizeof(payload)) {
+    return require_condition(0, "branch vector firmware fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "branch vector machine loads")) {
+    goto done;
+  }
+
+  machine->cpu = (a64_cpu){
+      .pc = vector->pc,
+      .a = vector->a,
+      .x = vector->x,
+      .y = vector->y,
+      .p = vector->p,
+      .sp = vector->sp,
+      .state = (uint8_t)A64_CPU_FETCH,
+  };
+  machine->trace_count = 0U;
+  machine->bus.ram[vector->pc] = UINT8_C(0xD0);
+  machine->bus.ram[(uint16_t)(vector->pc + UINT16_C(1))] =
+      vector->branch_offset;
+  machine->bus.ram[vector->final_pc] = vector->target_opcode;
+  for (i = 0U; i < vector->branch_read_count; ++i) {
+    machine->bus.ram[vector->branch_reads[i].address] =
+        vector->branch_reads[i].value;
+  }
+
+  if (!require_condition(a64_machine_advance_cycles(
+                             machine, (uint64_t)vector->branch_read_count) ==
+                             A64_OK,
+                         "branch instruction cycles advance")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_guest_cycles(machine) ==
+                             (uint64_t)vector->branch_read_count &&
+                             a64_machine_test_trace_count(machine) ==
+                                 (size_t)vector->branch_read_count,
+                         "branch vector consumes the source cycle count")) {
+    goto done;
+  }
+  if (!require_condition(machine->cpu.pc == vector->final_pc,
+                         "branch vector reaches independently observed PC")) {
+    (void)fprintf(stderr, "  vector=%s expected_pc=%04X actual_pc=%04X\n",
+                  vector->name, vector->final_pc, machine->cpu.pc);
+    goto done;
+  }
+  for (i = 0U; i < (size_t)vector->branch_read_count; ++i) {
+    a64_trace_event event = {0};
+    const a64_nmos_branch_bus_read *expected = &vector->branch_reads[i];
+    if (!require_condition(a64_machine_test_trace_get(machine, i, &event) &&
+                               event.owner == A64_BUS_OWNER_CPU &&
+                               event.address == expected->address &&
+                               event.value == expected->value &&
+                               event.requested_phase == expected->phase,
+                           "branch vector matches each independent bus read")) {
+      (void)fprintf(stderr,
+                    "  vector=%s cycle=%zu expected=%04X/%02X/phase%u "
+                    "actual=%04X/%02X/phase%u owner=%u\n",
+                    vector->name, i, expected->address, expected->value,
+                    expected->phase, event.address, event.value,
+                    event.requested_phase, event.owner);
+      goto done;
+    }
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 1U) == A64_OK,
+                         "branch target fetch cycle advances")) {
+    goto done;
+  }
+  {
+    a64_trace_event target_fetch = {0};
+    const size_t fetch_index = (size_t)vector->branch_read_count;
+    if (!require_condition(
+            a64_machine_test_trace_get(machine, fetch_index, &target_fetch) &&
+                target_fetch.owner == A64_BUS_OWNER_CPU &&
+                target_fetch.address == vector->final_pc &&
+                target_fetch.value == vector->target_opcode &&
+                target_fetch.requested_phase == A64_CPU_PHASE_OPCODE_FETCH,
+            "branch target or fall-through instruction fetch matches")) {
+      (void)fprintf(stderr,
+                    "  vector=%s fetch expected=%04X/%02X actual=%04X/%02X "
+                    "phase%u owner=%u\n",
+                    vector->name, vector->final_pc, vector->target_opcode,
+                    target_fetch.address, target_fetch.value,
+                    target_fetch.requested_phase, target_fetch.owner);
+      goto done;
+    }
+  }
+  (void)printf("nmos_branch: vector=%s cycles=%u result=pass\n", vector->name,
+               vector->branch_read_count);
+  ok = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_nmos_branch_vectors(void) {
+  size_t i;
+  for (i = 0U; i < sizeof(a64_nmos_branch_vectors) /
+                          sizeof(a64_nmos_branch_vectors[0]);
+       ++i) {
+    if (!run_nmos_branch_vector(&a64_nmos_branch_vectors[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1187,8 +1305,12 @@ int main(int argc, char **argv) {
     const int result = run_partition_test();
     return result ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--cpu-branch") == 0) {
+    return run_nmos_branch_vectors() ? 0 : 1;
+  }
   if (!run_independent_machine(first_frame) ||
-      !run_independent_machine(second_frame)) {
+      !run_independent_machine(second_frame) ||
+      !run_nmos_branch_vectors()) {
     return 1;
   }
   if (!require_condition(memcmp(first_frame, second_frame, FRAME_BYTES) == 0,
