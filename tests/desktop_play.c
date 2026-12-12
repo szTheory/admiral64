@@ -145,6 +145,7 @@ static bool rendered_text_matches_at(const a64_sdl3_app *app, unsigned row,
     unsigned code_index;
     for (code_index = 0U; code_index < code_count && matches; ++code_index) {
       unsigned foreground_pixels = 0U;
+      unsigned background_pixels = 0U;
       unsigned glyph_y;
       if (codes[code_index] == UINT8_C(0x20)) {
         continue;
@@ -171,17 +172,21 @@ static bool rendered_text_matches_at(const a64_sdl3_app *app, unsigned row,
           const uint64_t blank = a64_sdl3_app_rendered_rect_hash(
               app, sample_x, background_y, (int)A64_SDL3_WINDOW_SCALE,
               (int)A64_SDL3_WINDOW_SCALE);
+          const bool expected_ink =
+              (glyph & (uint8_t)(UINT8_C(0x80) >> glyph_x)) != 0U;
           if (sample == 0U || blank == 0U) {
             matches = false;
             break;
           }
-          if ((glyph & (uint8_t)(UINT8_C(0x80) >> glyph_x)) != 0U &&
-              sample != blank) {
+          if (expected_ink && sample != blank) {
             ++foreground_pixels;
+          }
+          if (!expected_ink && sample == blank) {
+            ++background_pixels;
           }
         }
       }
-      if (foreground_pixels < 4U) {
+      if (foreground_pixels < 4U || background_pixels < 8U) {
         matches = false;
       }
     }
