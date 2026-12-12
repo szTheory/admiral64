@@ -187,7 +187,7 @@ static int load_function(void *destination, size_t destination_size,
 #define LOAD_FUNCTION(field, name) \
   do {                              \
     if (!load_function(&api.field, sizeof(api.field), name)) { \
-      return 0;                     \
+      goto missing_symbol;          \
     }                               \
   } while (0)
 
@@ -223,6 +223,11 @@ static int load_api(const char *path) {
   LOAD_FUNCTION(get_memory_data, "retro_get_memory_data");
   LOAD_FUNCTION(get_memory_size, "retro_get_memory_size");
   return 1;
+
+missing_symbol:
+  (void)dlclose(core_handle);
+  core_handle = NULL;
+  return 0;
 }
 
 static int initialize_frontend(const char *rom_directory) {

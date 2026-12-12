@@ -92,6 +92,14 @@ done
 
 header="$source/integrations/libretro/libretro.h"
 [ "$(sha256_file "$header")" = "$HEADER_SHA256" ] || fail 'vendored libretro API header digest differs'
+occupied="$TASK_ROOT/occupied-inputs"
+mkdir "$occupied"
+printf '%s\n' sentinel > "$occupied/existing"
+if "$source/tools/check-open-inputs.sh" --stage "$occupied" > "$TASK_ROOT/refusal.log" 2>&1; then
+  fail 'open-input staging accepted a nonempty directory'
+fi
+[ "$(cat "$occupied/existing")" = sentinel ] ||
+  fail 'open-input staging changed an existing caller file'
 "$source/tools/check-open-inputs.sh" --stage "$TASK_ROOT/inputs"
 mkdir "$TASK_ROOT/work" "$TASK_ROOT/work/candidate"
 candidate="$TASK_ROOT/work/candidate"
