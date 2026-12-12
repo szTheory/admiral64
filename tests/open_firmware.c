@@ -2072,6 +2072,70 @@ done:
   return ok;
 }
 
+static int test_adc_indirect_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *machine = NULL;
+  int ok = 0;
+  if (!require_condition(make_indy_machine(&machine, basic, kernal, character,
+                                            UINT8_C(0x71)),
+                         "page-crossing ADC indirect,Y image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0xF8);
+  machine->bus.ram[0x0011U] = UINT8_C(0x20);
+  machine->bus.ram[0x2008U] = UINT8_C(0x11);
+  machine->bus.ram[0x2108U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "ADC indirect,Y completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x7F);
+  machine->cpu.y = UINT8_C(0x10);
+  machine->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(machine, 6U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0xE4) &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "ADC indirect,Y applies page-cross data and updates signed flags")) {
+    report_cpu_stop(machine, "ADC indirect,Y did not complete page crossing");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0011),
+        UINT16_C(0x2008), UINT16_C(0x2108)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x71), UINT8_C(0x10),
+        UINT8_C(0xF8), UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x01)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "ADC indirect,Y reads pointer, wrong-page dummy, then target")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int make_sbc_immediate_machine(
     a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
     uint8_t kernal[A64_KERNAL_ROM_BYTES],
@@ -6938,6 +7002,13 @@ int main(int argc, char **argv) {
     const int passed = test_adc_absolute_x();
     if (passed != 0) {
       (void)puts("open_firmware_adcx: indexed add witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--adc-indirect-y") == 0) {
+    const int passed = test_adc_indirect_y();
+    if (passed != 0) {
+      (void)puts("open_firmware_adc_indirect_y: indexed pointer add witness passed");
     }
     return passed != 0 ? 0 : 1;
   }
