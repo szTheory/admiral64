@@ -977,6 +977,8 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
       cpu->operand_low = value;
       if (branch_condition(cpu) != 0) {
+        cpu->effective_address =
+            (uint16_t)(cpu->pc + (int8_t)cpu->operand_low);
         cpu->state = (uint8_t)A64_CPU_BRANCH_DUMMY;
       } else {
         cpu->state = (uint8_t)A64_CPU_FETCH;
@@ -987,7 +989,22 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
                  &value)) {
       (void)value;
-      cpu->pc = (uint16_t)(cpu->pc + (int8_t)cpu->operand_low);
+      if ((cpu->pc & UINT16_C(0xFF00)) !=
+          (cpu->effective_address & UINT16_C(0xFF00))) {
+        cpu->pc = (uint16_t)((cpu->pc & UINT16_C(0xFF00)) |
+                             (cpu->effective_address & UINT16_C(0x00FF)));
+        cpu->state = (uint8_t)A64_CPU_BRANCH_PAGE_CROSS_DUMMY;
+      } else {
+        cpu->pc = cpu->effective_address;
+        cpu->state = (uint8_t)A64_CPU_FETCH;
+      }
+    }
+    break;
+  case A64_CPU_BRANCH_PAGE_CROSS_DUMMY:
+    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
+                 &value)) {
+      (void)value;
+      cpu->pc = cpu->effective_address;
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
