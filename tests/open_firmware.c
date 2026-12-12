@@ -1491,6 +1491,53 @@ done:
   return ok;
 }
 
+static int test_decimal_arithmetic(void) {
+  /* NMOS flags can differ from the adjusted result. Carry is set on a
+   * decimal add overflow or a subtraction without borrow. */
+  static const struct {
+    uint8_t opcode, accumulator, operand, carry, result, status;
+  } cases[] = {
+      {0x69U, 0x09U, 0x01U, 0U, 0x10U, 0x28U},
+      {0x69U, 0x79U, 0x00U, 1U, 0x80U, 0xE8U},
+      {0x69U, 0x99U, 0x01U, 0U, 0x00U, 0xA9U},
+      {0xE9U, 0x00U, 0x01U, 1U, 0x99U, 0xA8U},
+      {0xE9U, 0x50U, 0x50U, 1U, 0x00U, 0x2BU},
+  };
+  const uint8_t basic[A64_BASIC_ROM_BYTES] = {0};
+  const uint8_t kernal[A64_KERNAL_ROM_BYTES] = {0};
+  const uint8_t character[A64_CHARACTER_ROM_BYTES] = {0};
+  const a64_firmware_set firmware = {
+      {basic, sizeof(basic)}, {kernal, sizeof(kernal)}, {character, sizeof(character)}};
+  a64_machine *machine = NULL;
+  int ok = 0;
+  if (a64_machine_create(NULL, &machine) != A64_OK ||
+      a64_machine_load_firmware(machine, &firmware) != A64_OK) {
+    goto done;
+  }
+  for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    machine->cpu.pc = 0x0200U;
+    machine->cpu.state = A64_CPU_FETCH;
+    machine->cpu.a = cases[i].accumulator;
+    machine->cpu.p = (uint8_t)(0x20U | cases[i].carry);
+    machine->bus.ram[0x0200U] = 0xF8U; /* SED */
+    machine->bus.ram[0x0201U] = cases[i].opcode;
+    machine->bus.ram[0x0202U] = cases[i].operand;
+    if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                               machine->cpu.pc == 0x0203U &&
+                               machine->cpu.a == cases[i].result &&
+                               machine->cpu.p == cases[i].status,
+                           "NMOS decimal result, flags and instruction timing")) {
+      (void)fprintf(stderr, "decimal case %zu: A=%02X P=%02X\n", i,
+                    machine->cpu.a, machine->cpu.p);
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_adc_absolute(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -6322,6 +6369,8 @@ static int test_vic_y_scroll(void) {
   }
   machine->bus.ram[0x0400U] = UINT8_C(0x01);
   machine->bus.color_ram[0] = UINT8_C(0x01);
+  machine->bus.ram[0x0400U + 23U * 40U] = UINT8_C(0x01);
+  machine->bus.color_ram[23U * 40U] = UINT8_C(0x01);
   machine->vic.registers[0x11U] = UINT8_C(0x18);
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->vic.background_color = UINT8_C(0x06);
@@ -6372,6 +6421,14 @@ static int test_vic_y_scroll(void) {
                                  A64_DISPLAY_Y + UINT32_C(10), UINT8_C(0xFF),
                                  UINT8_C(0xFF), UINT8_C(0xFF)),
                          "three-line scroll keeps glyph rows zero through seven in order")) {
+    goto done;
+  }
+  if (!require_condition(
+          frame_pixel_is(frame, A64_DISPLAY_X + 7U,
+                         A64_DISPLAY_Y + 23U * 8U + 3U + 7U, 255U, 255U, 255U) &&
+              frame_pixel_is(frame, A64_DISPLAY_X,
+                             A64_DISPLAY_Y + 24U * 8U + 3U, 0U, 0U, 0U),
+          "scroll does not repeat a fetched matrix row below the text region")) {
     goto done;
   }
   ok = 1;
@@ -7250,6 +7307,9 @@ int main(int argc, char **argv) {
       (void)puts("open_firmware_adc_absolute: accumulator and bus witness passed");
     }
     return passed != 0 ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--decimal") == 0) {
+    return test_decimal_arithmetic() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--adc-abs-x") == 0) {
     const int passed = test_adc_absolute_x();

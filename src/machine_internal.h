@@ -197,6 +197,7 @@ struct a64_machine {
   uint32_t frame_cycle;
   uint64_t cpu_halt_cycle;
   uint8_t cpu_halt_observed;
+  uint8_t prg_loaded;
   a64_trace_event cpu_halt_trace;
   uint8_t irq_asserted;
   uint8_t nmi_pending;

@@ -402,9 +402,11 @@ done:
 }
 
 static int test_active_session_continuation(void) {
-  static const uint8_t code[] = {UINT8_C(0xA9), UINT8_C(0x2A), UINT8_C(0x8D),
-                                 UINT8_C(0x00), UINT8_C(0x02), UINT8_C(0x4C),
-                                 UINT8_C(0x0D), UINT8_C(0x08)};
+  static const uint8_t code[] = {
+      0xA9, 0x2A, 0x8D, 0x00, 0x02, /* running program marker */
+      0xA9, 0x03, 0x85, 0x2D, 0x85, 0x2F, 0x85, 0x31, /* empty BASIC pointers */
+      0xA9, 0x00, 0x8D, 0x01, 0x08, 0x8D, 0x02, 0x08, /* empty line link */
+      0x4C, 0x0D, 0x08};
   uint8_t prg[64];
   uint16_t entry = 0U;
   const size_t prg_size = build_prg(prg, sizeof(prg), "2061", 0U, 0U,
@@ -428,16 +430,19 @@ static int test_active_session_continuation(void) {
   active->cpu.state = (uint8_t)A64_CPU_FETCH;
   control->cpu.pc = entry;
   control->cpu.state = (uint8_t)A64_CPU_FETCH;
-  if (!require_condition(a64_machine_advance_cycles(active, 31U) == A64_OK &&
-                             a64_machine_advance_cycles(control, 31U) == A64_OK &&
-                             active->bus.ram[UINT16_C(0x0200)] == UINT8_C(0x2A),
-                         "authored code is running before replacement refusal")) {
+  if (!require_condition(a64_machine_advance_cycles(active, 50U) == A64_OK &&
+                             a64_machine_advance_cycles(control, 50U) == A64_OK &&
+                             active->bus.ram[0x0200U] == 0x2AU &&
+                             active->bus.ram[0x002DU] == 0x03U &&
+                             active->bus.ram[0x0801U] == 0U &&
+                             active->bus.ram[0x0802U] == 0U,
+                         "running guest restores empty READY pointers and line link")) {
     goto done;
   }
   if (!refused_without_mutation(active, prg, prg_size,
                                 A64_MEDIA_ISSUE_SESSION_NOT_READY,
                                 A64_NOT_LOADED,
-                                "replacement refusal preserves running session state")) {
+                                "guest-restored pointers cannot reopen PRG loading")) {
     goto done;
   }
   if (!require_condition(a64_machine_advance_cycles(active, 97U) == A64_OK &&

@@ -80,17 +80,18 @@ into the repository.
 ## Bounded PRG contract
 
 `a64_machine_load_prg` accepts one deliberately narrow format in a freshly
-booted, 38K BASIC `READY` session:
+booted, compatible BASIC `READY` session:
 
 - The first two bytes are the little-endian load address `$0801`.
 - There is one linked BASIC line. Its next-line pointer must point exactly to
-  the line terminator; the line contains token `$9E` (`SYS`), decimal entry
+  the first byte of the end marker, immediately after the line terminator.
+  The line contains token `$9E` (`SYS`), decimal entry
   digits, an optional PETSCII space before or after the digits, and a zero
   terminator.
 - The two-byte BASIC end marker after the line must be zero. The decimal `SYS`
   address must point at executable bytes after that marker and before the end
   of the copied program.
-- The payload is at most 6,143 bytes, occupies `$0801` through `$9FFF`, and
+- The payload is at most 38,911 bytes, occupies `$0801` through `$9FFF`, and
   cannot cross `$A000`. The two-byte load address is in addition to that
   payload limit.
 - The loader copies the borrowed input on success and updates BASIC's start,

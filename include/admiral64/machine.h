@@ -133,7 +133,7 @@ a64_status a64_machine_load_firmware(a64_machine *machine,
 a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
                                      const a64_firmware_set *firmware,
                                      a64_firmware_diagnostic *out_diagnostic);
-/* Load one linked BASIC SYS line into a fresh 38K READY session. The borrowed
+/* Load one linked BASIC SYS line into a fresh compatible READY session. The borrowed
  * PRG span is copied on success; execution still requires the guest to run
  * BASIC RUN. Reset clears the loaded RAM program, so callers reload it after
  * the next qualified boot. The load is bounded to [$0801, $A000). */

@@ -109,6 +109,8 @@ if(BUILD_TESTING)
   add_test(NAME open_firmware_adc_absolute
     COMMAND open_firmware_test --adc-absolute)
   set_tests_properties(open_firmware_adc_absolute PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_decimal COMMAND open_firmware_test --decimal)
+  set_tests_properties(open_firmware_decimal PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_adcx COMMAND open_firmware_test --adc-abs-x)
   set_tests_properties(open_firmware_adcx PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_indirect_y_reads

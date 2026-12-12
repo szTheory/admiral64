@@ -44,14 +44,18 @@ sha256_file() {
   fi
 }
 
-fetch_role() {
+fetch_asset() {
   role_name=$1
   role_bytes=$2
   role_sha256=$3
+  asset_url=$4
   role_path="$TASK_ROOT/$role_name"
-  curl --fail --location --silent --show-error \
+  # Also bound unknown-length responses on older curl versions. This ceiling
+  # exceeds every pinned input and applies independently of HTTP metadata.
+  (ulimit -f 32 && curl --fail --location --silent --show-error \
+    --proto '=https' --proto-redir '=https' \
     --connect-timeout 10 --max-time 30 --max-filesize "$role_bytes" \
-    -o "$role_path" "$ASSET_URL/$role_name" || \
+    -o "$role_path" "$asset_url") || \
     fail "HTTPS fetch failed for $role_name"
   actual_bytes=$(wc -c < "$role_path" | tr -d '[:space:]')
   [ "$actual_bytes" = "$role_bytes" ] || \
@@ -63,27 +67,20 @@ fetch_role() {
     "$role_name" "$actual_bytes" "$actual_sha256"
 }
 
-fetch_role basic_generic.rom 8192 \
-  54a1464b4b27c9dc61bbd62a818fdd12ec99af9089111005a5add0ad0e6bd5ec
-fetch_role kernal_generic.rom 8192 \
-  88e86ed3d0c710edab8f90ad146faa8de1ead11f43494b176c7b54724ca721c6
-fetch_role chargen_openroms.rom 4096 \
-  5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7
+fetch_asset basic_generic.rom 8192 \
+  54a1464b4b27c9dc61bbd62a818fdd12ec99af9089111005a5add0ad0e6bd5ec \
+  "$ASSET_URL/basic_generic.rom"
+fetch_asset kernal_generic.rom 8192 \
+  88e86ed3d0c710edab8f90ad146faa8de1ead11f43494b176c7b54724ca721c6 \
+  "$ASSET_URL/kernal_generic.rom"
+fetch_asset chargen_openroms.rom 4096 \
+  5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7 \
+  "$ASSET_URL/chargen_openroms.rom"
 
 if [ "$MODE" = '--play' ]; then
-  SNAKE_SHA256=f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9
-  curl --fail --location --silent --show-error \
-    --connect-timeout 10 --max-time 30 --max-filesize 4512 \
-    -o "$TASK_ROOT/snake.prg" https://www.cehost.com/snake/snake.prg || \
-    fail 'HTTPS fetch failed for the pinned Snake publisher program'
-  actual_bytes=$(wc -c < "$TASK_ROOT/snake.prg" | tr -d '[:space:]')
-  [ "$actual_bytes" = 4512 ] || \
-    fail "snake.prg has $actual_bytes bytes; expected 4512"
-  actual_sha256=$(sha256_file "$TASK_ROOT/snake.prg")
-  [ "$actual_sha256" = "$SNAKE_SHA256" ] || \
-    fail "snake.prg SHA-256 mismatch: $actual_sha256"
-  printf 'check-open-inputs: verified snake.prg bytes=%s sha256=%s\n' \
-    "$actual_bytes" "$actual_sha256"
+  fetch_asset snake.prg 4512 \
+    f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
+    https://www.cehost.com/snake/snake.prg
 fi
 
 BUILD_DIR="$TASK_ROOT/build"

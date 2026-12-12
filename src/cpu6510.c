@@ -64,26 +64,38 @@ static void compare_register(a64_cpu *cpu, uint8_t register_value,
 }
 
 static void add_accumulator(a64_cpu *cpu, uint8_t value) {
-  const uint16_t sum = (uint16_t)cpu->a + (uint16_t)value +
-                       ((cpu->p & FLAG_CARRY) != 0U ? 1U : 0U);
-  const uint8_t result = (uint8_t)sum;
+  const unsigned carry = (cpu->p & FLAG_CARRY) != 0U ? 1U : 0U;
+  const unsigned sum = (unsigned)cpu->a + value + carry;
+  unsigned adjusted = sum;
+  unsigned flag_sum = sum;
+  if ((cpu->p & FLAG_DECIMAL) != 0U) {
+    unsigned low = (cpu->a & 15U) + (value & 15U) + carry;
+    if (low >= 10U) {
+      low = ((low + 6U) & 15U) + 16U;
+    }
+    /* NMOS samples N and V after the low digit's carry, before high adjust. */
+    flag_sum = (cpu->a & 240U) + (value & 240U) + low;
+    adjusted = flag_sum >= 160U ? flag_sum + 96U : flag_sum;
+  }
   const uint8_t overflow =
-      (uint8_t)((~(cpu->a ^ value) & (cpu->a ^ result) & 0x80U) != 0U);
+      (uint8_t)((~(cpu->a ^ value) & (cpu->a ^ flag_sum) & 0x80U) != 0U);
   cpu->p = (uint8_t)(cpu->p & (uint8_t)~(FLAG_CARRY | FLAG_OVERFLOW));
-  if (sum > UINT16_C(0x00FF)) {
+  if (adjusted > 255U) {
     cpu->p = (uint8_t)(cpu->p | FLAG_CARRY);
   }
   if (overflow != 0U) {
     cpu->p = (uint8_t)(cpu->p | FLAG_OVERFLOW);
   }
-  cpu->a = result;
-  set_nz(cpu, result);
+  cpu->a = (uint8_t)adjusted;
+  set_nz(cpu, (uint8_t)sum);
+  cpu->p = (uint8_t)((cpu->p & (uint8_t)~FLAG_NEGATIVE) |
+                     (flag_sum & FLAG_NEGATIVE));
 }
 
 static void subtract_accumulator(a64_cpu *cpu, uint8_t value) {
+  const int borrow = (cpu->p & FLAG_CARRY) != 0U ? 0 : 1;
   const int16_t difference =
-      (int16_t)cpu->a - (int16_t)value -
-      ((cpu->p & FLAG_CARRY) != 0U ? INT16_C(0) : INT16_C(1));
+      (int16_t)cpu->a - (int16_t)value - borrow;
   const uint8_t result = (uint8_t)difference;
   const uint8_t overflow =
       (uint8_t)(((cpu->a ^ value) & (cpu->a ^ result) & 0x80U) != 0U);
@@ -94,7 +106,20 @@ static void subtract_accumulator(a64_cpu *cpu, uint8_t value) {
   if (overflow != 0U) {
     cpu->p = (uint8_t)(cpu->p | FLAG_OVERFLOW);
   }
-  cpu->a = result;
+  if ((cpu->p & FLAG_DECIMAL) != 0U) {
+    int low = (int)(cpu->a & 15U) - (int)(value & 15U) - borrow;
+    int high = (int)(cpu->a >> 4U) - (int)(value >> 4U);
+    if (low < 0) {
+      low -= 6;
+      --high;
+    }
+    if (high < 0) {
+      high -= 6;
+    }
+    cpu->a = (uint8_t)(((unsigned)high << 4U) | ((unsigned)low & 15U));
+  } else {
+    cpu->a = result;
+  }
   set_nz(cpu, result);
 }
 
@@ -375,6 +400,7 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0xC8):
   case UINT8_C(0xEA):
   case UINT8_C(0xD8):
+  case UINT8_C(0xF8):
   case UINT8_C(0x40):
     cpu->state = (uint8_t)A64_CPU_IMPLIED;
     break;
@@ -1035,6 +1061,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
         break;
       case UINT8_C(0xD8):
         cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_DECIMAL);
+        break;
+      case UINT8_C(0xF8):
+        cpu->p = (uint8_t)(cpu->p | FLAG_DECIMAL);
         break;
       case UINT8_C(0x40):
         cpu->state = (uint8_t)A64_CPU_RTI_STACK_DUMMY;

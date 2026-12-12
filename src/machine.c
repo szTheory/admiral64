@@ -9,6 +9,7 @@
 static const uint32_t A64_VIC_BAD_LINE_BA_FIRST = UINT32_C(12);
 static const uint32_t A64_VIC_BAD_LINE_AEC_FIRST = UINT32_C(15);
 static const uint32_t A64_VIC_BAD_LINE_LAST = UINT32_C(54);
+#define A64_VIC_LAST_MATRIX_LINE (A64_DISPLAY_FIRST_RASTER + A64_DISPLAY_HEIGHT - 8U)
 
 #define A64_RGB_BYTES_PER_PIXEL ((size_t)3U)
 #define A64_FRAME_RGB_BYTES \
@@ -360,7 +361,8 @@ uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address) {
 
 static int is_bad_line(uint16_t raster_line, uint8_t d011) {
   const uint8_t y_scroll = (uint8_t)(d011 & UINT8_C(0x07));
-  return raster_line >= A64_DISPLAY_FIRST_RASTER && raster_line <= 248U &&
+  return raster_line >= A64_DISPLAY_FIRST_RASTER &&
+         raster_line <= A64_VIC_LAST_MATRIX_LINE &&
          ((raster_line & UINT16_C(0x0007)) == y_scroll);
 }
 
@@ -396,6 +398,11 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
   const uint32_t first_crop_cycle =
       A64_VIC_BAD_LINE_AEC_FIRST - A64_DISPLAY_X / 8U;
+  const uint32_t y_scroll = machine->vic.registers[0x11U] & 7U;
+  const uint32_t first_text_line = A64_DISPLAY_FIRST_RASTER + y_scroll;
+  /* End the text region after the final fetched matrix row. */
+  const uint32_t text_end_line =
+      A64_VIC_LAST_MATRIX_LINE - ((A64_VIC_LAST_MATRIX_LINE - y_scroll) & 7U) + 8U;
   const int bad_line = is_bad_line(raster_line,
                                    machine->vic.registers[0x11U]);
   const uint8_t ba_low =
@@ -425,8 +432,7 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     machine->current_trace.owner = (uint8_t)A64_BUS_OWNER_VIC;
     machine->current_trace.requested_phase = (uint8_t)A64_CPU_PHASE_NONE;
   }
-  if (raster_line >= A64_DISPLAY_FIRST_RASTER &&
-      raster_line < A64_DISPLAY_FIRST_RASTER + A64_DISPLAY_HEIGHT &&
+  if (raster_line >= first_text_line && raster_line < text_end_line &&
       raster_cycle >= A64_VIC_BAD_LINE_AEC_FIRST &&
       raster_cycle <= A64_VIC_BAD_LINE_LAST) {
     const uint32_t y = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER);
@@ -831,7 +837,8 @@ static int machine_is_fresh_basic_session(a64_machine *machine) {
   unsigned row;
   if (machine == NULL || machine->bus.basic_rom == NULL ||
       machine->bus.kernal_rom == NULL || machine->bus.character_rom == NULL ||
-      machine->cpu.halted != 0U || machine->input_event_count != 0U ||
+      machine->cpu.halted != 0U || machine->prg_loaded != 0U ||
+      machine->input_event_count != 0U ||
       machine->next_input_event != 0U ||
       machine->current_input.joystick_port1 != 0U ||
       machine->current_input.joystick_port2 != 0U ||
@@ -985,6 +992,7 @@ a64_status a64_machine_load_prg(a64_machine *machine, const uint8_t *prg_data,
   write_ram_word(machine, UINT16_C(0x002D), payload_end);
   write_ram_word(machine, UINT16_C(0x002F), payload_end);
   write_ram_word(machine, UINT16_C(0x0031), payload_end);
+  machine->prg_loaded = 1U;
   return A64_OK;
 }
 
@@ -1014,6 +1022,7 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->nmi_pending = 0U;
   machine->cpu_halt_cycle = 0U;
   machine->cpu_halt_observed = 0U;
+  machine->prg_loaded = 0U;
   machine->cpu_halt_trace = (a64_trace_event){0};
   machine->guest_cycles = 0U;
   machine->frame_cycle = 0U;
