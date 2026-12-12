@@ -111,9 +111,9 @@ if(BUILD_TESTING)
   set_tests_properties(open_firmware_adc_absolute PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_adcx COMMAND open_firmware_test --adc-abs-x)
   set_tests_properties(open_firmware_adcx PROPERTIES TIMEOUT 5)
-  add_test(NAME open_firmware_arithmetic_indirect_y
-    COMMAND open_firmware_test --arithmetic-indirect-y)
-  set_tests_properties(open_firmware_arithmetic_indirect_y PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_indirect_y_reads
+    COMMAND open_firmware_test --indirect-y-reads)
+  set_tests_properties(open_firmware_indirect_y_reads PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_eori COMMAND open_firmware_test --eor-immediate)
   set_tests_properties(open_firmware_eori PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_orazp COMMAND open_firmware_test --ora-zp)

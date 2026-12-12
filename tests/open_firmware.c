@@ -2072,7 +2072,7 @@ done:
   return ok;
 }
 
-static int test_arithmetic_indirect_y(void) {
+static int test_indirect_y_reads(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -2186,6 +2186,59 @@ static int test_arithmetic_indirect_y(void) {
                                  event.value == values[index] &&
                                  event.requested_phase == phases[index],
                              "SBC indirect,Y reads pointer, wrong-page dummy, then target")) {
+        goto done;
+      }
+    }
+  }
+  a64_machine_destroy(&machine);
+  if (!require_condition(make_indy_machine(&machine, basic, kernal, character,
+                                            UINT8_C(0xD1)),
+                         "page-crossing CMP indirect,Y image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0xF8);
+  machine->bus.ram[0x0011U] = UINT8_C(0x20);
+  machine->bus.ram[0x2008U] = UINT8_C(0x11);
+  machine->bus.ram[0x2108U] = UINT8_C(0x7F);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "CMP indirect,Y completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x80);
+  machine->cpu.y = UINT8_C(0x10);
+  machine->cpu.p = UINT8_C(0xE4);
+  if (!require_condition(a64_machine_advance_cycles(machine, 6U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0x65) &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "CMP indirect,Y compares against the crossed target and preserves A")) {
+    report_cpu_stop(machine, "CMP indirect,Y did not complete page crossing");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0011),
+        UINT16_C(0x2008), UINT16_C(0x2108)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xD1), UINT8_C(0x10),
+        UINT8_C(0xF8), UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x7F)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "CMP indirect,Y reads pointer, wrong-page dummy, then target")) {
         goto done;
       }
     }
@@ -7122,10 +7175,10 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
-  if (argc == 2 && strcmp(argv[1], "--arithmetic-indirect-y") == 0) {
-    const int passed = test_arithmetic_indirect_y();
+  if (argc == 2 && strcmp(argv[1], "--indirect-y-reads") == 0) {
+    const int passed = test_indirect_y_reads();
     if (passed != 0) {
-      (void)puts("open_firmware_arithmetic_indirect_y: ADC and SBC page-cross witnesses passed");
+      (void)puts("open_firmware_indirect_y_reads: ADC, SBC, and CMP page-cross witnesses passed");
     }
     return passed != 0 ? 0 : 1;
   }
