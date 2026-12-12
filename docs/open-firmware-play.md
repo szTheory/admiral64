@@ -1,0 +1,202 @@
+# Open firmware and PRG play
+
+This guide describes the qualified native route from a cold firmware boot to
+a guest program that visibly responds to keyboard and joystick input. It
+covers the bounded BASIC `SYS` PRG path. It does not claim general C64 game or
+cartridge compatibility.
+
+## Reproduce the route
+
+The offline authored-game suite needs CMake 3.25 or newer, a C17 compiler,
+Git, and CTest. It needs no downloaded firmware or game files:
+
+```sh
+tools/check-pal.sh
+tools/check-pal.sh -R '^native_prg_(refusal|game)$'
+```
+
+The pinned, external boot and game checks use bounded HTTPS downloads in a
+temporary directory and remove that directory when they finish:
+
+```sh
+tools/check-open-inputs.sh --boot
+tools/check-open-inputs.sh --play
+```
+
+`--play` verifies the three firmware roles and the publisher's 4,512-byte
+Snake PRG before building. It runs exactly the `open_firmware_ready`,
+`open_firmware_typing`, and `open_firmware_play` CTests. The last test starts
+the PRG by typing `RUN` into BASIC, selects keyboard play with SPACE or
+joystick play with port 2 fire, and compares each directed path to a neutral
+run at the same guest-cycle checkpoint. Both directed runs move the visible
+head from `(20,13)` to `(20,12)`; the aligned neutral run moves it right to
+`(21,13)`. Replays with different cycle partitions produce the same screen,
+frame, audio, and guest-cycle observations.
+
+Run the remaining native, timing, SDK, and public-tree checks with:
+
+```sh
+tools/check-timing-mutant.sh
+tools/check-libfuturo.sh --fingerprint-control
+tools/check-public-tree.sh --index
+tools/check-public-tree.sh --history HEAD
+tools/check-pal.sh --public-checkout
+```
+
+The timing check requires a deliberate one-cycle BA mutation to fail its
+named witness. The libfuturo check builds an installed consumer and verifies
+that the package fingerprint follows the source and remains stable after
+relocation. `--public-checkout` clones the local committed source into a clean
+checkout, checks that private paths are absent, then runs the native suite
+there. These checks do not push a branch or run a hosted workflow.
+
+## Firmware roles and cold boot
+
+The qualified Open ROMs revision is
+[`ad178dbe4d48cd6a317737a8e0e7e662f7e33d32`](https://github.com/MEGA65/open-roms/tree/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32).
+The script fetches these distinct roles and checks their byte count and
+SHA-256 before booting:
+
+| Role | File | Bytes | SHA-256 |
+|---|---|---:|---|
+| BASIC | `basic_generic.rom` | 8,192 | `54a1464b4b27c9dc61bbd62a818fdd12ec99af9089111005a5add0ad0e6bd5ec` |
+| KERNAL | `kernal_generic.rom` | 8,192 | `88e86ed3d0c710edab8f90ad146faa8de1ead11f43494b176c7b54724ca721c6` |
+| Character | `chargen_openroms.rom` | 4,096 | `5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7` |
+
+`a64_machine_boot_firmware` takes the three caller-owned spans for the call,
+copies accepted bytes into a candidate machine, and lets it run for at most
+300 PAL frames. It replaces the owned machine only after BASIC `READY` is
+visible with rendered character glyphs. A bad role size, missing role,
+allocation failure, halted CPU, blank character image, or boot timeout returns
+a role/issue diagnostic and preserves the previous machine. The pinned boot
+check reaches visible `READY` at frame 10.
+
+The Open ROMs package and per-file terms are recorded in its
+[binary-role README](https://github.com/MEGA65/open-roms/blob/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/bin/README.md)
+and [license and notices](https://github.com/MEGA65/open-roms/blob/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/LICENSE).
+The test downloads only the named generic roles; it does not copy those images
+into the repository.
+
+## Bounded PRG contract
+
+`a64_machine_load_prg` accepts one deliberately narrow format in a freshly
+booted, 38K BASIC `READY` session:
+
+- The first two bytes are the little-endian load address `$0801`.
+- There is one linked BASIC line. Its next-line pointer must point exactly to
+  the line terminator; the line contains token `$9E` (`SYS`), decimal entry
+  digits, an optional PETSCII space before or after the digits, and a zero
+  terminator.
+- The two-byte BASIC end marker after the line must be zero. The decimal `SYS`
+  address must point at executable bytes after that marker and before the end
+  of the copied program.
+- The payload is at most 6,143 bytes, occupies `$0801` through `$9FFF`, and
+  cannot cross `$A000`. The two-byte load address is in addition to that
+  payload limit.
+- The loader copies the borrowed input on success and updates BASIC's start,
+  end, variable, and array pointers. It stages the guest bytes; it does not
+  execute `RUN` for the caller.
+
+The test enters `RUN` through the scheduled keyboard matrix, observes BASIC
+reach `SYS 2061` at `$080D`, and checks the guest's screen and color RAM after
+execution. For any later launch, boot or reset into a fresh `READY` session,
+load the PRG again, and enter `RUN`. Reset clears program RAM. A successful
+firmware boot replaces the complete machine session, so media must be staged
+again afterwards.
+
+Refusals are actionable through `a64_media_diagnostic.issue`:
+
+| Cause | Diagnostic | Status |
+|---|---|---|
+| Null data, fewer than two load-address bytes, truncated BASIC line/end marker, or malformed terminators | `MISSING_INPUT`, `TRUNCATED`, `MALFORMED_TERMINATOR`, or `MALFORMED_END_MARKER` | `A64_INVALID_ARGUMENT` |
+| Load address other than `$0801`, malformed line link, non-`SYS` token, missing decimal digits, or decimal overflow | `UNSUPPORTED_LOAD_ADDRESS`, `MALFORMED_LINK`, `UNSUPPORTED_TOKEN`, `UNSUPPORTED_FORMAT`, or `DECIMAL_OVERFLOW` | `A64_INVALID_ARGUMENT` |
+| `SYS` target is inside the BASIC stub or outside the copied executable bytes | `ENTRY_OUTSIDE_PAYLOAD` | `A64_INVALID_ARGUMENT` |
+| Candidate exceeds the `$A000` RAM ceiling | `PAYLOAD_TOO_LARGE` | `A64_LIMIT_EXCEEDED` |
+| The current machine is not a fresh `READY` session | `SESSION_NOT_READY` | `A64_NOT_LOADED` |
+
+Preflight happens before guest RAM or BASIC pointers change. A refused load
+does not disturb the active program, which continues in lockstep with an
+independent control machine in the continuation test. The caller should use a
+fresh, successfully booted machine when replacing media.
+
+## Why this PRG route is selected
+
+The native qualification uses two distinct game fixtures:
+
+| Fixture | Purpose | Observed behavior |
+|---|---|---|
+| Project-authored **Relay** (`tests/fixtures/relay_game.h`) | Offline rights-cleared regression fixture generated into a PRG by the test | Waiting title, RETURN start and release, bounded left/right movement, goal and nonzero SID cue; both joystick ports and reset/replay are checked |
+| Christopher G. Chandler's independently published **Snake** | External behavioral comparison through real Open ROMs and the public PRG loader | Keyboard and joystick title choices; a legal up input changes the aligned path from rightward `(21,13)` to upward `(20,12)` |
+
+The Snake input is pinned to the publisher's `snake.prg` at
+[`f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9`](https://www.cehost.com/snake/snake.prg).
+Its source and MIT notice are pinned at
+[`628b4f2651d3910aaf32f7adf6a536585e885997`](https://github.com/cgchandler/snake/tree/628b4f2651d3910aaf32f7adf6a536585e885997),
+with the [source](https://github.com/cgchandler/snake/blob/628b4f2651d3910aaf32f7adf6a536585e885997/snake.c)
+and [license](https://github.com/cgchandler/snake/blob/628b4f2651d3910aaf32f7adf6a536585e885997/LICENSE)
+available separately. The publisher binary is a checked test input, not a
+vendored dependency; its game assets and source are not copied into Relay.
+
+The initial C64maze candidate also has a compatible `$0801`/`SYS 2061` PRG
+envelope, but its pinned source includes `vic_font.h`, which credits a
+Commodore VIC-20 character ROM dump, and the game uses high-resolution bitmap
+rendering. It is therefore not part of this route. The selected character-mode
+Snake exercises the existing text screen and input matrix with a small,
+inspectable response. See the pinned
+[C64maze font source](https://github.com/DarwinNE/C64maze/blob/26366c16c8c0f88ae87fb5af9b10fd037f6caec8/vic_font.h)
+and [C64 renderer](https://github.com/DarwinNE/C64maze/blob/26366c16c8c0f88ae87fb5af9b10fd037f6caec8/ports/C64.c)
+for that comparison.
+
+## Input mapping and observable limits
+
+`a64_input_state` uses `1` for a pressed button or matrix key. The machine
+exposes the corresponding CIA pin low, as a C64 joystick switch does:
+Within each joystick byte, bits 0 through 4 are up, down, left, right, and
+fire, respectively.
+
+| Control | Scheduled native input | Guest-visible connection |
+|---|---|---|
+| Snake keyboard selection | SPACE: keyboard row 7, bit 4 | KERNAL scans the keyboard matrix |
+| Snake keyboard turn | W: keyboard row 1, bit 1 | Pinned Snake's keyboard scan recognizes up |
+| Snake joystick selection | Port 2 fire, bit 4 | CIA1 PRA at `$DC00`, active low |
+| Snake joystick turn | Port 2 up, bit 0 | CIA1 PRA at `$DC00`, active low |
+| Relay joystick 1 | Port 1 up/down/left/right/fire | CIA1 PRB at `$DC01`, active low |
+| Relay joystick 2 | Port 2 up/down/left/right/fire | CIA1 PRA at `$DC00`, active low |
+
+The Snake test observes the title's port 2 choice, checks the actual active-low
+fire and up bits at CIA1 PRA, and confirms all inputs are released after the
+selection and directional press. It also checks repeatable PAL frame and PCM
+counts. These are deterministic headless machine observations, not a physical
+keyboard, joystick, host display, or frontend acceptance test.
+
+## PRG and CRT are different boot paths
+
+The selected native loader handles a bounded PRG that is copied into ordinary
+RAM under BASIC and started by guest `RUN`. A normal generic type-0 8 KiB CRT
+uses the cartridge port instead. Its 64-byte CRT header identifies type `$0000`
+and an 8 KiB game mode: EXROM is low, GAME is high, and a CHIP block maps one
+8 KiB ROM bank at `$8000-$9FFF`. The ROM begins with a cold-start vector at
+`$8000-$8001`, a warm-start vector at `$8002-$8003`, then the `CBM80` signature
+at `$8004-$8008`. On reset, the KERNAL checks that signature and jumps through
+the cold-start vector. The cartridge must therefore supply ROM mapping and
+startup behavior as well as its game bytes; a raw PRG loader does not emulate
+that contract. See the [VICE CRT format reference](https://vice-emu.sourceforge.io/vice_17.html)
+and the pinned [Open ROMs reset entry](https://github.com/MEGA65/open-roms/blob/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/src/kernal/init/fce2.hw_entry_reset.s).
+
+The selected route stays with PRG because the supported native API already
+boots three named firmware roles and the tests exercise a bounded BASIC
+`SYS` envelope. It does not claim type-0 CRT loading, cartridge port banking,
+Ultimax mode, disk or tape transport, or bank-switching hardware.
+
+## SDK and frontend scope
+
+`tools/check-libfuturo.sh --fingerprint-control` qualifies the existing
+installed libfuturo PAL diagnostic consumer. That SDK profile exercises
+frame work, audio/video output, input bits, and refusal behavior, but its media
+operations remain unsupported; it is not the PRG loader or a game-play API.
+
+The native C machine and the libfuturo diagnostic also do not qualify a hosted
+play session. libretro remains the first owner-play route for RetroArch and
+ES-DE; real host keyboard/joystick mapping and frontend rendering belong to
+that acceptance path. This guide records the bounded native route and the
+separate package diagnostic so their evidence is not conflated.
