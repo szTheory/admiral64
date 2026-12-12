@@ -3436,7 +3436,7 @@ done:
   return ok;
 }
 
-static int test_and_zero_page(void) {
+static int test_logic_memory(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -3448,6 +3448,9 @@ static int test_and_zero_page(void) {
   memset(character, 0, sizeof(character));
   kernal[0x1CE2U] = UINT8_C(0x25); /* AND $10 */
   kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1CE4U] = UINT8_C(0x4D); /* EOR $2000 */
+  kernal[0x1CE5U] = UINT8_C(0x00);
+  kernal[0x1CE6U] = UINT8_C(0x20);
   kernal[0x1FFCU] = UINT8_C(0xE2);
   kernal[0x1FFDU] = UINT8_C(0xFC);
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
@@ -3456,12 +3459,12 @@ static int test_and_zero_page(void) {
   if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
                              a64_machine_load_firmware(machine, &firmware) ==
                                  A64_OK,
-                         "synthetic AND zero-page image loads")) {
+                         "synthetic memory logical-operations image loads")) {
     goto done;
   }
   machine->bus.ram[0x0010U] = UINT8_C(0x81);
   if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
-                         "AND zero-page completes reset vector")) {
+                         "memory logical-operations completes reset vector")) {
     goto done;
   }
   machine->cpu.a = UINT8_C(0xC3);
@@ -3484,6 +3487,28 @@ static int test_and_zero_page(void) {
                                event.requested_phase ==
                                    A64_CPU_PHASE_DATA_READ,
                            "AND zero-page reads its selected byte in cycle three")) {
+      goto done;
+    }
+  }
+  machine->bus.ram[0x2000U] = UINT8_C(0x3F);
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0xBE) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE7) &&
+                             a64_machine_guest_cycles(machine) == 9U,
+                         "EOR absolute combines the accumulator and memory while preserving flags")) {
+    report_cpu_stop(machine, "EOR absolute did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event event;
+    if (!require_condition(a64_machine_test_trace_get(machine, 8U, &event) &&
+                               event.address == UINT16_C(0x2000) &&
+                               event.value == UINT8_C(0x3F) &&
+                               event.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "EOR absolute reads the selected byte after both address operands")) {
       goto done;
     }
   }
@@ -6759,10 +6784,10 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
-  if (argc == 2 && strcmp(argv[1], "--and-zp") == 0) {
-    const int passed = test_and_zero_page();
+  if (argc == 2 && strcmp(argv[1], "--logic-memory") == 0) {
+    const int passed = test_logic_memory();
     if (passed != 0) {
-      (void)puts("open_firmware_and_zp: zero-page AND witness passed");
+      (void)puts("open_firmware_logic_memory: AND zero page and EOR absolute passed");
     }
     return passed != 0 ? 0 : 1;
   }
