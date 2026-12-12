@@ -107,7 +107,9 @@ static uint8_t cia_port_read(const a64_machine *machine, const a64_cia *cia,
       }
     }
   }
-  return (uint8_t)((latch & ddr) | (pins & (uint8_t)~ddr));
+  /* CIA port reads observe the pin level. An attached joystick or a closed
+   * keyboard switch can pull a pin low even while the output latch is high. */
+  return (uint8_t)(pins & (uint8_t)((latch & ddr) | (uint8_t)~ddr));
 }
 
 static uint8_t cia_read(a64_machine *machine, a64_cia *cia, uint8_t reg) {
