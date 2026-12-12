@@ -6264,12 +6264,16 @@ static int test_play(const char *directory) {
                          frame_cycles, &joystick_replay)) {
     return 0;
   }
-  if (!require_condition(keyboard.head_x != keyboard_control.head_x ||
-                             keyboard.head_y != keyboard_control.head_y,
-                         "W changes the pinned Snake path against an aligned neutral run") ||
-      !require_condition(joystick.head_x != joystick_control.head_x ||
-                             joystick.head_y != joystick_control.head_y,
-                         "port 2 up changes the pinned Snake path against an aligned neutral run") ||
+  if (!require_condition(keyboard.head_x == UINT16_C(20) &&
+                             keyboard.head_y == UINT16_C(12) &&
+                             keyboard_control.head_x == UINT16_C(21) &&
+                             keyboard_control.head_y == UINT16_C(13),
+                         "W moves Snake up one cell against the aligned neutral path") ||
+      !require_condition(joystick.head_x == UINT16_C(20) &&
+                             joystick.head_y == UINT16_C(12) &&
+                             joystick_control.head_x == UINT16_C(21) &&
+                             joystick_control.head_y == UINT16_C(13),
+                         "port 2 up moves Snake up one cell against the aligned neutral path") ||
       !require_condition(snake_observations_equal(&keyboard,
                                                    &keyboard_replay),
                          "keyboard Snake reset and partition replay are identical") ||
