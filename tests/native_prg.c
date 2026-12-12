@@ -1,5 +1,6 @@
 #include <admiral64/machine.h>
 
+#include "fixtures/relay_game.h"
 #include "machine_internal.h"
 
 #include <inttypes.h>
@@ -27,24 +28,8 @@ static void write_word(uint8_t *ram, uint16_t address, uint16_t value) {
   ram[(uint16_t)(address + 1U)] = (uint8_t)(value >> 8U);
 }
 
-static int make_ready_machine(a64_machine **out_machine) {
-  uint8_t basic[A64_BASIC_ROM_BYTES] = {0};
-  uint8_t kernal[A64_KERNAL_ROM_BYTES];
-  uint8_t character[A64_CHARACTER_ROM_BYTES] = {0};
-  a64_firmware_set firmware;
-  a64_machine *machine = NULL;
+static void populate_ready_state(a64_machine *machine) {
   unsigned cell;
-  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
-  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
-  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
-  firmware.character = (a64_firmware_view){character, sizeof(character)};
-  if (a64_machine_create(NULL, &machine) != A64_OK ||
-      a64_machine_load_firmware(machine, &firmware) != A64_OK) {
-    a64_machine_destroy(&machine);
-    return 0;
-  }
-
-  /* Model a fresh, visibly rendered PAL BASIC READY checkpoint. */
   write_word(machine->bus.ram, UINT16_C(0x002B), UINT16_C(0x0801));
   write_word(machine->bus.ram, UINT16_C(0x002D), UINT16_C(0x0803));
   write_word(machine->bus.ram, UINT16_C(0x002F), UINT16_C(0x0803));
@@ -69,6 +54,26 @@ static int make_ready_machine(a64_machine **out_machine) {
   machine->vic.registers[0x11U] = UINT8_C(0x18);
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->vic.background_color = UINT8_C(0x00);
+}
+
+static int make_ready_machine(a64_machine **out_machine) {
+  uint8_t basic[A64_BASIC_ROM_BYTES] = {0};
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES] = {0};
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (a64_machine_create(NULL, &machine) != A64_OK ||
+      a64_machine_load_firmware(machine, &firmware) != A64_OK) {
+    a64_machine_destroy(&machine);
+    return 0;
+  }
+
+  /* Model a fresh, visibly rendered PAL BASIC READY checkpoint. */
+  populate_ready_state(machine);
   *out_machine = machine;
   return 1;
 }
@@ -453,43 +458,429 @@ done:
   return ok;
 }
 
-static int test_relay_game(void) {
-  static const uint8_t placeholder_code[] = {
-      UINT8_C(0x4C), UINT8_C(0x0D), UINT8_C(0x08)};
-  static const uint8_t title[] = {UINT8_C(18), UINT8_C(5), UINT8_C(12),
-                                  UINT8_C(1), UINT8_C(25)};
-  uint8_t prg[64];
+typedef struct relay_result {
+  uint64_t screen_hash;
+  uint64_t frame_hash;
+  uint64_t pcm_hash;
+  uint64_t guest_cycles;
+  uint64_t complete_frames;
+  size_t audio_samples;
+  size_t nonzero_audio_samples;
+} relay_result;
+
+static int advance_av_partitioned(a64_machine *machine, uint64_t cycles,
+                                  uint64_t partition_cycles, int16_t *pcm,
+                                  size_t pcm_capacity, size_t *pcm_count,
+                                  size_t *complete_frames) {
+  while (cycles > 0U) {
+    const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+    uint64_t chunk = cycles;
+    a64_advance_result result;
+    if (chunk > partition_cycles) {
+      chunk = partition_cycles;
+    }
+    if (chunk > frame_cycles) {
+      chunk = frame_cycles;
+    }
+    if (chunk == 0U || *pcm_count > pcm_capacity ||
+        a64_machine_advance_av(machine, chunk, pcm + *pcm_count,
+                               pcm_capacity - *pcm_count, &result) != A64_OK) {
+      return 0;
+    }
+    *pcm_count += result.audio_samples_produced;
+    *complete_frames += result.frame_valid != 0U ? 1U : 0U;
+    cycles -= chunk;
+  }
+  return 1;
+}
+
+static int schedule_pair(a64_machine *first, a64_machine *second,
+                         uint64_t guest_cycle,
+                         const a64_input_state *input) {
+  return a64_machine_schedule_input(first, guest_cycle, input) == A64_OK &&
+         a64_machine_schedule_input(second, guest_cycle, input) == A64_OK;
+}
+
+static int relay_marker_position(const a64_machine *machine) {
+  unsigned position;
+  for (position = 0U; position <= A64_RELAY_TRACK_GOAL; ++position) {
+    if (machine->bus.ram[A64_RELAY_TRACK_BASE + position] ==
+        A64_RELAY_PLAYER_GLYPH) {
+      return (int)position;
+    }
+  }
+  return -1;
+}
+
+static void prepare_relay_glyphs(a64_machine *machine) {
+  static const uint8_t glyphs[] = {1U, 5U, 7U, 9U, 12U, 14U, 16U,
+                                   18U, 23U, 25U, A64_RELAY_PLAYER_GLYPH};
+  size_t index;
+  for (index = 0U; index < sizeof(glyphs); ++index) {
+    machine->bus.character_rom[(size_t)glyphs[index] * 8U] = UINT8_C(0xFF);
+  }
+}
+
+static int relay_title_is(const a64_machine *machine,
+                          const uint8_t *codes, size_t length,
+                          uint16_t address) {
+  return memcmp(machine->bus.ram + address, codes, length) == 0;
+}
+
+static int run_relay_game(uint8_t joystick_port, uint64_t partition_cycles,
+                          relay_result *out_result) {
+  static const uint8_t title[] = {18U, 5U, 12U, 1U, 25U};
+  static const uint8_t waiting[] = {23U, 1U, 9U, 20U};
+  static const uint8_t playing[] = {16U, 12U, 1U, 25U};
+  static const uint8_t won[] = {23U, 9U, 14U};
+  static const uint8_t refused_prg[] = {0U, 8U};
+  enum { PCM_CAPACITY = 8192 };
+  uint8_t prg[A64_RELAY_GAME_MAX_BYTES + 14U];
+  uint8_t frame[FRAME_BYTES];
+  int16_t pcm[PCM_CAPACITY] = {0};
+  int16_t control_pcm[PCM_CAPACITY] = {0};
   uint16_t entry = 0U;
-  const size_t prg_size = build_prg(prg, sizeof(prg), "2061", 0U, 0U,
-                                    placeholder_code,
-                                    sizeof(placeholder_code), &entry);
+  size_t prg_size = 0U;
+  size_t pcm_count = 0U;
+  size_t control_pcm_count = 0U;
+  size_t complete_frames = 0U;
+  size_t control_frames = 0U;
+  size_t nonzero_audio_samples = 0U;
+  uint64_t cycle;
+  uint64_t screen_hash;
+  uint64_t frame_hash;
+  uint64_t pcm_hash;
+  size_t reset_sample_count = 0U;
+  size_t reset_frames = 0U;
+  int16_t reset_pcm[2048] = {0};
+  unsigned sample;
   a64_machine *machine = NULL;
+  a64_machine *control = NULL;
   a64_media_diagnostic diagnostic = {A64_MEDIA_ISSUE_NONE};
+  a64_input_state input = {0};
+  a64_input_state released = {0};
+  int position;
   int ok = 0;
-  if (!require_condition(make_ready_machine(&machine) && prg_size != 0U,
-                         "synthetic READY session and SYS PRG exist") ||
-      !require_condition(a64_machine_load_prg(machine, prg, prg_size,
-                                               &diagnostic) == A64_OK,
-                         "public PRG loader accepts the game envelope")) {
+
+  if ((joystick_port != 1U && joystick_port != 2U) ||
+      !require_condition(a64_relay_game_generate(
+                             prg, sizeof(prg), &prg_size, &entry) &&
+                             entry == A64_RELAY_GAME_ENTRY && prg_size > 14U,
+                         "authored game generator emits the linked SYS PRG") ||
+      !require_condition(make_ready_machine(&machine) &&
+                             make_ready_machine(&control),
+                         "paired offline READY sessions exist")) {
+    goto done;
+  }
+  prepare_relay_glyphs(machine);
+  prepare_relay_glyphs(control);
+  if (!require_condition(a64_machine_load_prg(machine, prg, prg_size,
+                                               &diagnostic) == A64_OK &&
+                             diagnostic.issue == A64_MEDIA_ISSUE_NONE &&
+                             a64_machine_load_prg(control, prg, prg_size,
+                                                  &diagnostic) == A64_OK,
+                         "public PRG loader accepts the authored game")) {
     goto done;
   }
   machine->cpu.pc = entry;
   machine->cpu.state = (uint8_t)A64_CPU_FETCH;
-  if (!require_condition(a64_machine_advance_cycles(
-                             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
-                             A64_OK,
-                         "game advances through one bounded PAL frame")) {
+  machine->cpu.p = UINT8_C(0x24);
+  machine->cpu.sp = UINT8_C(0xFD);
+  control->cpu.pc = entry;
+  control->cpu.state = (uint8_t)A64_CPU_FETCH;
+  control->cpu.p = UINT8_C(0x24);
+  control->cpu.sp = UINT8_C(0xFD);
+  if (!require_condition(advance_av_partitioned(
+                             machine, 500U, partition_cycles, pcm,
+                             PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 500U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames),
+                         "guest paints title and waiting screen within bound") ||
+      !require_condition(relay_title_is(machine, title, sizeof(title),
+                                        UINT16_C(0x0400)) &&
+                             relay_title_is(machine, waiting, sizeof(waiting),
+                                            UINT16_C(0x0428)),
+                         "RELAY title waits visibly for RETURN") ||
+      !require_condition(session_hash(machine) == session_hash(control),
+                         "neutral control sessions agree at the waiting screen")) {
     goto done;
   }
-  if (!require_condition(memcmp(machine->bus.ram + UINT16_C(0x0400), title,
-                                sizeof(title)) == 0,
-                         "authored relay game draws its title before start")) {
+
+  input.keyboard_rows[0] = UINT8_C(0x02); /* RETURN */
+  cycle = a64_machine_guest_cycles(machine);
+  if (!require_condition(schedule_pair(machine, control, cycle, &input) &&
+                             schedule_pair(machine, control, cycle + 100U,
+                                           &released) &&
+                             advance_av_partitioned(
+                                 machine, 101U, partition_cycles, pcm,
+                                 PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 101U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames) &&
+                             advance_av_partitioned(
+                                 machine, 500U, partition_cycles, pcm,
+                                 PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 500U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames),
+                         "RETURN press and release advance the guest start state") ||
+      !require_condition(relay_title_is(machine, playing, sizeof(playing),
+                                        UINT16_C(0x0428)) &&
+                             machine->current_input.keyboard_rows[0] == 0U &&
+                             relay_marker_position(machine) == 0,
+                         "released RETURN starts play at the left bound") ||
+      !require_condition(session_hash(machine) == session_hash(control),
+                         "keyboard start replays identically in paired sessions")) {
+    goto done;
+  }
+
+  if (!require_condition(advance_av_partitioned(
+                             machine, 200U, partition_cycles, pcm,
+                             PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 200U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames) &&
+                             relay_marker_position(machine) == 0,
+                         "neutral controls do not move the player")) {
+    goto done;
+  }
+
+  input = (a64_input_state){0};
+  if (joystick_port == 1U) {
+    input.joystick_port1 = UINT8_C(0x04); /* left at the left boundary */
+  } else {
+    input.joystick_port2 = UINT8_C(0x04);
+  }
+  cycle = a64_machine_guest_cycles(machine) + 1U;
+  if (!require_condition(schedule_pair(machine, control, cycle, &input) &&
+                             schedule_pair(machine, control, cycle + 201U,
+                                           &released) &&
+                             advance_av_partitioned(
+                                 machine, 202U, partition_cycles, pcm,
+                                 PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 202U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames) &&
+                             relay_marker_position(machine) == 0,
+                         "left direction is bounded at the start cell")) {
+    goto done;
+  }
+
+  input = (a64_input_state){0};
+  if (joystick_port == 1U) {
+    input.joystick_port1 = UINT8_C(0x08); /* right */
+  } else {
+    input.joystick_port2 = UINT8_C(0x08);
+  }
+  cycle = a64_machine_guest_cycles(machine) + 1U;
+  if (!require_condition(schedule_pair(machine, control, cycle, &input) &&
+                             schedule_pair(machine, control, cycle + 201U,
+                                           &released) &&
+                             advance_av_partitioned(
+                                 machine, 202U, partition_cycles, pcm,
+                                 PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 202U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames),
+                         "selected joystick advances the game") ) {
+    goto done;
+  }
+  position = relay_marker_position(machine);
+  if (!require_condition(position > 0 &&
+                             position < (int)A64_RELAY_TRACK_GOAL,
+                         "joystick direction changes only the visible player position")) {
+    goto done;
+  }
+  if (!require_condition(advance_av_partitioned(
+                             machine, 200U, partition_cycles, pcm,
+                             PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 200U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames) &&
+                             relay_marker_position(machine) == position,
+                         "released joystick does not keep moving the player")) {
+    goto done;
+  }
+
+  {
+    const uint64_t before_refusal = session_hash(machine);
+    diagnostic.issue = A64_MEDIA_ISSUE_NONE;
+    if (!require_condition(a64_machine_load_prg(
+                              machine, refused_prg, sizeof(refused_prg),
+                              &diagnostic) == A64_NOT_LOADED &&
+                             diagnostic.issue ==
+                                 A64_MEDIA_ISSUE_SESSION_NOT_READY &&
+                             session_hash(machine) == before_refusal,
+                         "active-game PRG refusal preserves the current session") ||
+        !require_condition(advance_av_partitioned(
+                               machine, 200U, partition_cycles, pcm,
+                               PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                               advance_av_partitioned(
+                                   control, 200U, partition_cycles,
+                                   control_pcm, PCM_CAPACITY,
+                                   &control_pcm_count, &control_frames) &&
+                               session_hash(machine) == session_hash(control),
+                           "active game continues in lockstep after bad media")) {
+      goto done;
+    }
+  }
+
+  cycle = a64_machine_guest_cycles(machine) + 1U;
+  if (!require_condition(schedule_pair(machine, control, cycle, &input) &&
+                             schedule_pair(machine, control, cycle + 4000U,
+                                           &released) &&
+                             advance_av_partitioned(
+                                 machine, 4001U, partition_cycles, pcm,
+                                 PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, 4001U, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames),
+                         "bounded right input reaches the goal")) {
+    goto done;
+  }
+  if (!require_condition(relay_title_is(machine, won, sizeof(won),
+                                        UINT16_C(0x0400)) &&
+                             relay_marker_position(machine) ==
+                                 (int)A64_RELAY_TRACK_GOAL &&
+                             machine->sid.gate != 0U,
+                         "goal displays WIN and gates the SID cue")) {
+    goto done;
+  }
+
+  cycle = (uint64_t)A64_PAL_CYCLES_PER_FRAME - machine->frame_cycle;
+  if (cycle == 0U) {
+    cycle = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  }
+  cycle += (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  if (!require_condition(advance_av_partitioned(
+                             machine, cycle, partition_cycles, pcm,
+                             PCM_CAPACITY, &pcm_count, &complete_frames) &&
+                             advance_av_partitioned(
+                                 control, cycle, partition_cycles,
+                                 control_pcm, PCM_CAPACITY,
+                                 &control_pcm_count, &control_frames) &&
+                             complete_frames > 0U &&
+                             a64_machine_copy_frame_rgb24(
+                                 machine, frame, sizeof(frame), FRAME_STRIDE) ==
+                                 A64_OK,
+                         "completed PAL frames and RGB24 output are available")) {
+    goto done;
+  }
+  for (sample = 0U; sample < pcm_count; ++sample) {
+    if (pcm[sample] != 0) {
+      ++nonzero_audio_samples;
+    }
+  }
+  if (!require_condition(nonzero_audio_samples > 0U &&
+                             control_pcm_count == pcm_count &&
+                             memcmp(pcm, control_pcm,
+                                    pcm_count * sizeof(pcm[0])) == 0 &&
+                             pcm_count ==
+                                 (size_t)((a64_machine_guest_cycles(machine) *
+                                           (uint64_t)A64_AUDIO_SAMPLE_RATE_HZ) /
+                                          (uint64_t)A64_GUEST_CLOCK_HZ),
+                         "win cue produces nonzero PCM at the exact sample cadence")) {
+    goto done;
+  }
+  screen_hash = hash_bytes(UINT64_C(1469598103934665603),
+                           machine->bus.ram + UINT16_C(0x0400), 1000U);
+  frame_hash = hash_bytes(UINT64_C(1469598103934665603), frame,
+                          sizeof(frame));
+  pcm_hash = hash_bytes(UINT64_C(1469598103934665603), pcm,
+                        pcm_count * sizeof(pcm[0]));
+  *out_result = (relay_result){
+      .screen_hash = screen_hash,
+      .frame_hash = frame_hash,
+      .pcm_hash = pcm_hash,
+      .guest_cycles = a64_machine_guest_cycles(machine),
+      .complete_frames = a64_machine_frame_count(machine),
+      .audio_samples = pcm_count,
+      .nonzero_audio_samples = nonzero_audio_samples,
+  };
+
+  if (!require_condition(a64_machine_reset(machine) == A64_OK,
+                         "public reset restarts the authored machine") ) {
+    goto done;
+  }
+  populate_ready_state(machine);
+  diagnostic.issue = A64_MEDIA_ISSUE_NONE;
+  if (!require_condition(a64_machine_load_prg(machine, prg, prg_size,
+                                               &diagnostic) == A64_OK,
+                         "reset machine accepts a fresh copy of the PRG")) {
+    goto done;
+  }
+  machine->cpu.pc = entry;
+  machine->cpu.state = (uint8_t)A64_CPU_FETCH;
+  machine->cpu.p = UINT8_C(0x24);
+  machine->cpu.sp = UINT8_C(0xFD);
+  if (!require_condition(advance_av_partitioned(
+                             machine, 500U, partition_cycles, reset_pcm,
+                             sizeof(reset_pcm) / sizeof(reset_pcm[0]),
+                             &reset_sample_count, &reset_frames) &&
+                             relay_title_is(machine, title, sizeof(title),
+                                            UINT16_C(0x0400)) &&
+                             relay_title_is(machine, waiting, sizeof(waiting),
+                                            UINT16_C(0x0428)),
+                         "reset and reload reproduce the original waiting screen")) {
+    goto done;
+  }
+  if (!require_condition(reset_sample_count > 0U,
+                         "reset replay advances audio cadence")) {
     goto done;
   }
   ok = 1;
 done:
   a64_machine_destroy(&machine);
+  a64_machine_destroy(&control);
   return ok;
+}
+
+static int test_relay_game(void) {
+  relay_result port1;
+  relay_result port1_replay;
+  relay_result port2;
+  relay_result port2_replay;
+  if (!run_relay_game(1U, (uint64_t)A64_PAL_CYCLES_PER_FRAME, &port1) ||
+      !run_relay_game(1U, (uint64_t)A64_PAL_CYCLES_PER_FRAME / 3U + 1U,
+                      &port1_replay) ||
+      !run_relay_game(2U, (uint64_t)A64_PAL_CYCLES_PER_FRAME / 4U,
+                      &port2) ||
+      !run_relay_game(2U, (uint64_t)A64_PAL_CYCLES_PER_FRAME / 3U + 1U,
+                      &port2_replay)) {
+    return 0;
+  }
+  return require_condition(port1.screen_hash == port2.screen_hash &&
+                               port1.frame_hash == port2.frame_hash,
+                           "both joystick ports reach the same visible goal") &&
+         require_condition(port1.screen_hash == port1_replay.screen_hash &&
+                               port1.frame_hash == port1_replay.frame_hash &&
+                               port1.pcm_hash == port1_replay.pcm_hash &&
+                               port1.guest_cycles ==
+                                   port1_replay.guest_cycles &&
+                               port1.complete_frames ==
+                                   port1_replay.complete_frames &&
+                               port1.audio_samples ==
+                                   port1_replay.audio_samples,
+                           "port 1 reset replay is stable across cycle partitions") &&
+         require_condition(port2.screen_hash == port2_replay.screen_hash &&
+                               port2.frame_hash == port2_replay.frame_hash &&
+                               port2.pcm_hash == port2_replay.pcm_hash &&
+                               port2.guest_cycles ==
+                                   port2_replay.guest_cycles &&
+                               port2.complete_frames ==
+                                   port2_replay.complete_frames &&
+                               port2.audio_samples ==
+                                   port2_replay.audio_samples,
+                           "port 2 reset replay is stable across cycle partitions");
 }
 
 int main(int argc, char **argv) {
