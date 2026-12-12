@@ -8,7 +8,7 @@ CLEAN_TASK_ROOT=1
 
 cleanup() {
   result=$?
-  if [ "$CLEAN_TASK_ROOT" -eq 1 ]; then
+  if [ "$CLEAN_TASK_ROOT" -eq 1 ] && [ -n "$TASK_ROOT" ]; then
     rm -rf "$TASK_ROOT"
     if [ -e "$TASK_ROOT" ]; then
       printf 'check-open-inputs: failed to remove task root %s\n' \
@@ -35,13 +35,15 @@ case "$MODE" in
     ;;
   --stage)
     [ "$#" -eq 2 ] || fail 'usage: tools/check-open-inputs.sh --stage DIR'
+    CLEAN_TASK_ROOT=0
     TASK_ROOT=$2
     [ -n "$TASK_ROOT" ] || fail 'stage directory must not be empty'
     mkdir -p "$TASK_ROOT"
-    if [ -n "$(find "$TASK_ROOT" -mindepth 1 -print -quit)" ]; then
+    existing=$(find "$TASK_ROOT" -mindepth 1 -print -quit) ||
+      fail "cannot inspect stage directory: $TASK_ROOT"
+    if [ -n "$existing" ]; then
       fail "stage directory must be empty: $TASK_ROOT"
     fi
-    CLEAN_TASK_ROOT=0
     ;;
   *) fail 'usage: tools/check-open-inputs.sh --boot|--play|--stage DIR' ;;
 esac
@@ -93,18 +95,15 @@ fetch_asset chargen_openroms.rom 4096 \
   5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7 \
   "$ASSET_URL/chargen_openroms.rom"
 
-if [ "$MODE" = '--play' ]; then
+if [ "$MODE" = '--play' ] || [ "$MODE" = '--stage' ]; then
   fetch_asset snake.prg 4512 \
     f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
     https://www.cehost.com/snake/snake.prg
 fi
 
 if [ "$MODE" = '--stage' ]; then
-  fetch_asset snake.prg 4512 \
-    f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
-    https://www.cehost.com/snake/snake.prg
-  actual_files=$(find "$TASK_ROOT" -mindepth 1 -maxdepth 1 -type f \
-    -print | sed "s|^$TASK_ROOT/||" | LC_ALL=C sort)
+  actual_files=$(cd "$TASK_ROOT" && find . -mindepth 1 -maxdepth 1 \
+    -print | sed 's|^\./||' | LC_ALL=C sort)
   expected_files=$(printf '%s\n' basic_generic.rom chargen_openroms.rom \
     kernal_generic.rom snake.prg | LC_ALL=C sort)
   [ "$actual_files" = "$expected_files" ] || \
