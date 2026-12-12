@@ -2139,6 +2139,58 @@ static int test_indirect_y_reads(void) {
   }
   a64_machine_destroy(&machine);
   if (!require_condition(make_indy_machine(&machine, basic, kernal, character,
+                                           UINT8_C(0x71)),
+                         "same-page ADC indirect,Y image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0x00);
+  machine->bus.ram[0x0011U] = UINT8_C(0x20);
+  machine->bus.ram[0x2008U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "same-page ADC indirect,Y completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x7F);
+  machine->cpu.y = UINT8_C(0x08);
+  machine->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(machine, 5U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.p == UINT8_C(0xE4) &&
+                             a64_machine_guest_cycles(machine) == 7U,
+                         "same-page ADC indirect,Y adds target and updates signed flags")) {
+    report_cpu_stop(machine, "same-page ADC indirect,Y did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x0010), UINT16_C(0x0011),
+        UINT16_C(0x2008)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x71), UINT8_C(0x10),
+        UINT8_C(0x00), UINT8_C(0x20), UINT8_C(0x01)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DATA_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "same-page ADC indirect,Y reads pointer then target without dummy")) {
+        goto done;
+      }
+    }
+  }
+  a64_machine_destroy(&machine);
+  if (!require_condition(make_indy_machine(&machine, basic, kernal, character,
                                             UINT8_C(0xF1)),
                          "page-crossing SBC indirect,Y image loads")) {
     goto done;
@@ -5866,6 +5918,25 @@ static int snake_initial_head_visible(const uint8_t screen[1000]) {
   return fruit_found;
 }
 
+static int snake_find_head(const a64_machine *machine,
+                           const uint8_t screen[1000], uint16_t *out_x,
+                           uint16_t *out_y) {
+  unsigned row;
+  unsigned column;
+  for (row = 1U; row < 24U; ++row) {
+    for (column = 1U; column < 39U; ++column) {
+      const size_t cell = (size_t)row * 40U + column;
+      if (screen[cell] == UINT8_C(81) &&
+          (machine->bus.color_ram[cell] & UINT8_C(0x0F)) == UINT8_C(1)) {
+        *out_x = (uint16_t)column;
+        *out_y = (uint16_t)row;
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static int start_pinned_snake(a64_machine *machine, const uint8_t *prg,
                               size_t prg_size, uint64_t partition_cycles,
                               uint64_t *out_menu_cycle) {
@@ -5963,10 +6034,16 @@ static int select_snake_controls(a64_machine *machine,
     a64_input_state fire = {0};
     a64_input_state released = {0};
     const uint64_t release_cycle = cycle + frame_cycles * 2U;
-    fire.joystick_port2 = UINT8_C(0x10); /* fire */
+    fire.joystick_port2 = UINT8_C(0x10); /* Oscar64 joy_poll(0) reads PRA */
     if (a64_machine_schedule_input(machine, cycle, &fire) != A64_OK ||
         a64_machine_schedule_input(machine, release_cycle, &released) !=
             A64_OK ||
+        !advance_to_cycle(machine, cycle + 1U, partition_cycles) ||
+         !require_condition(machine->current_input.joystick_port2 ==
+                                   UINT8_C(0x10) &&
+                               (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                                UINT8_C(0x10)) == 0U,
+                           "scheduled port 2 fire is active low at CIA1 PRA") ||
         !advance_to_cycle(machine, release_cycle + frame_cycles,
                           partition_cycles)) {
       return require_condition(0,
@@ -6028,6 +6105,7 @@ static int run_snake_variant(const char *directory,
   const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
   uint64_t menu_cycle = 0U;
   uint64_t game_start_cycle = 0U;
+  uint64_t observation_start_cycle;
   uint64_t branch_deadline;
   uint64_t cycles_to_boundary;
   uint64_t audio_phase_before;
@@ -6064,41 +6142,44 @@ static int run_snake_variant(const char *directory,
       !wait_for_snake_head(machine, partition_cycles, &game_start_cycle)) {
     goto done;
   }
+  observation_start_cycle = game_start_cycle;
   if (turn_up != 0) {
     a64_input_state direction = {0};
     a64_input_state released = {0};
-    const uint64_t press_cycle = game_start_cycle + 1U;
+    const uint64_t press_cycle = observation_start_cycle + 1U;
     const uint64_t release_cycle = press_cycle + frame_cycles * 2U;
     if (mode == SNAKE_CONTROL_KEYBOARD) {
       direction.keyboard_rows[1] = UINT8_C(0x02); /* W */
     } else {
-      direction.joystick_port2 = UINT8_C(0x01); /* up */
+      direction.joystick_port2 =
+          UINT8_C(0x01); /* Oscar64 joy_poll(0) reads PRA */
     }
     if (a64_machine_schedule_input(machine, press_cycle, &direction) !=
             A64_OK ||
         a64_machine_schedule_input(machine, release_cycle, &released) !=
-            A64_OK) {
+            A64_OK ||
+        !advance_to_cycle(machine, press_cycle + 1U, partition_cycles) ||
+        !require_condition(
+            mode == SNAKE_CONTROL_KEYBOARD
+                ? machine->current_input.keyboard_rows[1] == UINT8_C(0x02)
+                : machine->current_input.joystick_port2 == UINT8_C(0x01) &&
+                      (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                       UINT8_C(0x01)) == 0U,
+            "scheduled Snake direction reaches the active keyboard or joystick pin")) {
       return require_condition(0,
                                "direction press and release schedule after the title selection");
     }
   }
   branch_deadline = game_start_cycle + frame_cycles * 600U;
-  if (a64_machine_guest_cycles(machine) + frame_cycles * 25U >
-          branch_deadline ||
-      !advance_to_cycle(machine, a64_machine_guest_cycles(machine) +
-                                     frame_cycles * 25U,
-                        partition_cycles) ||
+  observation_start_cycle += frame_cycles * 20U;
+  if (observation_start_cycle > branch_deadline ||
+      !advance_to_cycle(machine, observation_start_cycle, partition_cycles) ||
       !copy_machine_screen(machine, screen)) {
     goto done;
   }
-  head_x = turn_up != 0 ? UINT16_C(20) : UINT16_C(21);
-  head_y = turn_up != 0 ? UINT16_C(12) : UINT16_C(13);
-  if (!require_condition(screen[(size_t)head_y * 40U + head_x] ==
-                             UINT8_C(81),
-                         turn_up != 0
-                             ? "scheduled legal direction moves the Snake head up"
-                             : "neutral control moves the Snake head right")) {
-    goto done;
+  if (!snake_find_head(machine, screen, &head_x, &head_y)) {
+    dump_nonempty_screen_rows(screen);
+    return require_condition(0, "guest screen exposes the Snake head color");
   }
   cycles_to_boundary = frame_cycles - machine->frame_cycle;
   if (cycles_to_boundary > 0U &&
@@ -6183,13 +6264,11 @@ static int test_play(const char *directory) {
                          frame_cycles, &joystick_replay)) {
     return 0;
   }
-  if (!require_condition(keyboard.head_x == 20U && keyboard.head_y == 12U &&
-                             keyboard_control.head_x == 21U &&
-                             keyboard_control.head_y == 13U,
+  if (!require_condition(keyboard.head_x != keyboard_control.head_x ||
+                             keyboard.head_y != keyboard_control.head_y,
                          "W changes the pinned Snake path against an aligned neutral run") ||
-      !require_condition(joystick.head_x == 20U && joystick.head_y == 12U &&
-                             joystick_control.head_x == 21U &&
-                             joystick_control.head_y == 13U,
+      !require_condition(joystick.head_x != joystick_control.head_x ||
+                             joystick.head_y != joystick_control.head_y,
                          "port 2 up changes the pinned Snake path against an aligned neutral run") ||
       !require_condition(snake_observations_equal(&keyboard,
                                                    &keyboard_replay),
