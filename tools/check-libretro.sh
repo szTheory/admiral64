@@ -88,7 +88,7 @@ source="$TASK_ROOT/source"
 for private_path in .planning .local .gsd; do
   [ ! -e "$source/$private_path" ] || fail "snapshot contains reserved path $private_path"
 done
-"$source/tools/check-public-tree.sh" --history HEAD
+(cd "$source" && tools/check-public-tree.sh --history HEAD)
 
 header="$source/integrations/libretro/libretro.h"
 [ "$(sha256_file "$header")" = "$HEADER_SHA256" ] || fail 'vendored libretro API header digest differs'
