@@ -5478,6 +5478,43 @@ static int read_exact_file(const char *directory, const char *name,
   return 1;
 }
 
+static int read_bounded_file(const char *directory, const char *name,
+                             uint8_t *destination, size_t capacity,
+                             size_t *out_size) {
+  char path[4096];
+  FILE *file;
+  size_t bytes;
+  int path_length;
+  int extra;
+  if (out_size == NULL) {
+    return 0;
+  }
+  path_length = snprintf(path, sizeof(path), "%s/%s", directory, name);
+  if (path_length < 0 || (size_t)path_length >= sizeof(path)) {
+    return 0;
+  }
+  file = fopen(path, "rb");
+  if (file == NULL) {
+    (void)fprintf(stderr, "FAIL: cannot open fixture file %s\n", name);
+    return 0;
+  }
+  bytes = fread(destination, 1U, capacity, file);
+  extra = fgetc(file);
+  {
+    const int read_error = ferror(file);
+    const int close_error = fclose(file);
+    if (read_error != 0 || close_error != 0 || bytes == 0U ||
+        extra != EOF) {
+      (void)fprintf(stderr,
+                    "FAIL: fixture file %s is empty or exceeds %zu bytes\n",
+                    name, capacity);
+      return 0;
+    }
+  }
+  *out_size = bytes;
+  return 1;
+}
+
 static int find_ready_screen(const a64_machine *machine, uint16_t *out_row,
                              uint16_t *out_column,
                              uint8_t out_screen[1000]) {
@@ -6289,6 +6326,445 @@ static int snake_observations_equal(const snake_observation *left,
          left->head_x == right->head_x && left->head_y == right->head_y;
 }
 
+enum {
+  TRAIL_PLAYER_ROW = 14,
+  TRAIL_PLAYER_START = 20,
+  TRAIL_PLAYER_GOAL = 22,
+  TRAIL_GAME_MAX_PRG_BYTES = 8192
+};
+
+static const uint8_t trail_title_codes[] = {
+    20U, 18U, 1U, 9U, 12U, 32U, 17U, 21U, 5U, 19U, 20U};
+static const uint8_t trail_start_codes[] = {
+    6U, 9U, 18U, 5U, 32U, 20U, 15U, 32U, 19U, 20U, 1U, 18U, 20U};
+static const uint8_t trail_play_hint_codes[] = {
+    18U, 9U, 7U, 8U, 20U, 32U, 20U, 15U, 32U, 18U,
+    5U, 1U, 3U, 8U, 32U, 19U, 20U, 1U, 18U};
+static const uint8_t trail_win_codes[] = {
+    25U, 15U, 21U, 32U, 23U, 9U, 14U};
+static const uint8_t trail_run_codes[] = {18U, 21U, 14U};
+
+typedef struct trail_observation {
+  uint64_t screen_hash;
+  uint64_t frame_hash;
+  uint64_t guest_cycle;
+  uint8_t player_column;
+  uint8_t goal_code;
+  uint8_t win_visible;
+} trail_observation;
+
+static int screen_contains_codes(const uint8_t screen[1000],
+                                 const uint8_t *codes, size_t code_count) {
+  size_t cell;
+  for (cell = 0U; cell + code_count <= 1000U; ++cell) {
+    if (memcmp(screen + cell, codes, code_count) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int trail_title_visible(const uint8_t screen[1000]) {
+  return screen_line_contains(screen, 4U, trail_title_codes,
+                              sizeof(trail_title_codes)) &&
+         screen_line_contains(screen, 8U, trail_start_codes,
+                              sizeof(trail_start_codes));
+}
+
+static int trail_play_visible(const uint8_t screen[1000]) {
+  return screen_line_contains(screen, 4U, trail_title_codes,
+                              sizeof(trail_title_codes)) &&
+         screen_line_contains(screen, 8U, trail_play_hint_codes,
+                              sizeof(trail_play_hint_codes));
+}
+
+static int trail_find_player(const uint8_t screen[1000], uint8_t *out_column) {
+  const size_t row_start = (size_t)TRAIL_PLAYER_ROW * 40U;
+  unsigned column;
+  for (column = TRAIL_PLAYER_START; column <= TRAIL_PLAYER_GOAL; ++column) {
+    if (screen[row_start + column] == UINT8_C(0x00)) {
+      *out_column = (uint8_t)column;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_trail_title_rendering(const a64_machine *machine) {
+  static const uint8_t palette[16][3] = {
+      {0x00U, 0x00U, 0x00U}, {0xFFU, 0xFFU, 0xFFU}, {0x88U, 0x00U, 0x00U},
+      {0xAAU, 0xFFU, 0xEEU}, {0xCCU, 0x44U, 0xCCU}, {0x00U, 0xCCU, 0x55U},
+      {0x00U, 0x00U, 0xAAU}, {0xEEU, 0xEEU, 0x77U}, {0xDDU, 0x88U, 0x55U},
+      {0x66U, 0x44U, 0x00U}, {0xFFU, 0x77U, 0x77U}, {0x33U, 0x33U, 0x33U},
+      {0x77U, 0x77U, 0x77U}, {0xAAU, 0xFFU, 0x66U}, {0x00U, 0x88U, 0xFFU},
+      {0xBBU, 0xBBU, 0xBBU},
+  };
+  uint8_t frame[FRAME_BYTES];
+  const uint8_t y_scroll =
+      (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
+  size_t index;
+  if (a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                   FRAME_STRIDE) != A64_OK) {
+    return 0;
+  }
+  for (index = 0U; index < sizeof(trail_title_codes); ++index) {
+    const uint32_t x = A64_DISPLAY_X + 14U * 8U + (uint32_t)index * 8U;
+    const uint32_t y = A64_DISPLAY_Y + 4U * 8U + (uint32_t)y_scroll;
+    const size_t cell = 4U * 40U + 14U + index;
+    const uint8_t color =
+        (uint8_t)(machine->bus.color_ram[cell] & UINT8_C(0x0F));
+    const uint8_t background = machine->vic.background_color;
+    unsigned foreground_pixels = 0U;
+    unsigned glyph_y;
+    if (trail_title_codes[index] == UINT8_C(0x20)) {
+      continue;
+    }
+    for (glyph_y = 0U; glyph_y < 8U; ++glyph_y) {
+      unsigned glyph_x;
+      for (glyph_x = 0U; glyph_x < 8U; ++glyph_x) {
+        const size_t offset =
+            ((size_t)(y + glyph_y) * (size_t)A64_FRAME_WIDTH + x + glyph_x) *
+            3U;
+        if (offset + 2U >= sizeof(frame)) {
+          (void)fprintf(stderr,
+                        "FAIL: Trail Quest glyph pixel offset exceeds frame\n");
+          return 0;
+        }
+        if (memcmp(frame + offset, palette[color], 3U) == 0) {
+          ++foreground_pixels;
+        } else if (memcmp(frame + offset, palette[background], 3U) != 0) {
+          (void)fprintf(stderr,
+                        "FAIL: Trail Quest title has an unexpected pixel color\n");
+          return 0;
+        }
+      }
+    }
+    if (foreground_pixels < 4U) {
+      (void)fprintf(stderr,
+                    "FAIL: Trail Quest title glyph %zu has too few visible pixels\n",
+                    index);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int start_trail_quest(a64_machine *machine, const uint8_t *prg,
+                             size_t prg_size, uint64_t partition_cycles,
+                             uint64_t *out_title_cycle) {
+  static const uint8_t run_keys[3][2] = {
+      {2U, UINT8_C(0x02)}, /* R */
+      {3U, UINT8_C(0x40)}, /* U */
+      {4U, UINT8_C(0x80)}, /* N */
+  };
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t next_cycle = a64_machine_guest_cycles(machine) + 1U;
+  uint8_t screen[1000];
+  size_t key_index;
+  unsigned frame;
+  a64_media_diagnostic diagnostic = {A64_MEDIA_ISSUE_NONE};
+  if (!require_condition(a64_machine_load_prg(machine, prg, prg_size,
+                                               &diagnostic) == A64_OK &&
+                             diagnostic.issue == A64_MEDIA_ISSUE_NONE,
+                         "Trail Quest PRG stages through the public loader")) {
+    return 0;
+  }
+  for (key_index = 0U; key_index < 3U; ++key_index) {
+    a64_input_state pressed = {0};
+    pressed.keyboard_rows[run_keys[key_index][0]] = run_keys[key_index][1];
+    if (!schedule_key_tap(machine, &next_cycle, &pressed)) {
+      return require_condition(
+          0, "BASIC RUN letters schedule through the public matrix API");
+    }
+  }
+  if (!advance_to_cycle(machine, next_cycle, partition_cycles) ||
+      !copy_machine_screen(machine, screen) ||
+      !require_condition(screen_contains_codes(
+                             screen, trail_run_codes,
+                             sizeof(trail_run_codes)),
+                         "real BASIC prompt visibly receives RUN")) {
+    return 0;
+  }
+  {
+    a64_input_state enter = {0};
+    enter.keyboard_rows[0] = UINT8_C(0x02); /* RETURN */
+    next_cycle = a64_machine_guest_cycles(machine) + 1U;
+    if (!schedule_key_tap(machine, &next_cycle, &enter) ||
+        !advance_to_cycle(machine, next_cycle, partition_cycles)) {
+      return require_condition(0, "BASIC RUN RETURN press and release schedule");
+    }
+  }
+  for (frame = 0U; frame < 20U; ++frame) {
+    const uint64_t current = a64_machine_guest_cycles(machine);
+    const uint64_t target =
+        (current / frame_cycles + 1U) * frame_cycles;
+    if (!advance_to_cycle(machine, target, partition_cycles) ||
+        !copy_machine_screen(machine, screen)) {
+      return 0;
+    }
+    if (trail_title_visible(screen)) {
+      const uint64_t refreshed_cycle =
+          a64_machine_guest_cycles(machine) + frame_cycles;
+      if (!advance_to_cycle(machine, refreshed_cycle, partition_cycles) ||
+          !copy_machine_screen(machine, screen) ||
+          !require_condition(trail_title_visible(screen),
+                             "Trail Quest title persists through a full frame")) {
+        return 0;
+      }
+      *out_title_cycle = a64_machine_guest_cycles(machine);
+      return require_condition(
+          verify_trail_title_rendering(machine),
+          "BASIC RUN renders the Trail Quest title with pinned glyph pixels");
+    }
+  }
+  report_cpu_stop(machine, "Trail Quest title did not appear after BASIC RUN");
+  return require_condition(0,
+                           "real BASIC RUN reaches Trail Quest within 20 PAL frames");
+}
+
+static int wait_for_trail_playfield(a64_machine *machine,
+                                    uint64_t partition_cycles,
+                                    uint64_t *out_game_cycle) {
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  unsigned frame;
+  uint8_t screen[1000];
+  for (frame = 0U; frame < 12U; ++frame) {
+    const uint64_t current = a64_machine_guest_cycles(machine);
+    const uint64_t target =
+        (current / frame_cycles + 1U) * frame_cycles;
+    if (!advance_to_cycle(machine, target, partition_cycles) ||
+        !copy_machine_screen(machine, screen)) {
+      return 0;
+    }
+    if (trail_play_visible(screen)) {
+      *out_game_cycle = a64_machine_guest_cycles(machine);
+      return 1;
+    }
+  }
+  return require_condition(
+      0, "scheduled fire reaches the visible Trail Quest playfield");
+}
+
+static int capture_trail_observation(a64_machine *machine,
+                                     trail_observation *out_observation) {
+  uint8_t screen[1000];
+  uint8_t frame[FRAME_BYTES];
+  uint8_t player_column;
+  if (!copy_machine_screen(machine, screen) ||
+      !trail_find_player(screen, &player_column) ||
+      a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                   FRAME_STRIDE) != A64_OK) {
+    return require_condition(0,
+                            "Trail Quest exposes a copied screen and frame");
+  }
+  out_observation->screen_hash =
+      open_firmware_hash(UINT64_C(1469598103934665603), screen,
+                         sizeof(screen));
+  out_observation->frame_hash =
+      open_firmware_hash(UINT64_C(1469598103934665603), frame, sizeof(frame));
+  out_observation->guest_cycle = a64_machine_guest_cycles(machine);
+  out_observation->player_column = player_column;
+  out_observation->goal_code =
+      screen[(size_t)TRAIL_PLAYER_ROW * 40U + TRAIL_PLAYER_GOAL];
+  out_observation->win_visible =
+      (uint8_t)screen_line_contains(screen, 6U, trail_win_codes,
+                                    sizeof(trail_win_codes));
+  return 1;
+}
+
+static int trail_observations_equal(const trail_observation *left,
+                                    const trail_observation *right) {
+  return left->screen_hash == right->screen_hash &&
+         left->frame_hash == right->frame_hash &&
+         left->guest_cycle == right->guest_cycle &&
+         left->player_column == right->player_column &&
+         left->goal_code == right->goal_code &&
+         left->win_visible == right->win_visible;
+}
+
+static int run_trail_variant(const char *directory, int directed,
+                             uint64_t partition_cycles,
+                             trail_observation *out_first_move,
+                             trail_observation *out_goal) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t trail_prg[TRAIL_GAME_MAX_PRG_BYTES];
+  size_t trail_prg_size = 0U;
+  a64_firmware_set firmware;
+  a64_firmware_diagnostic firmware_diagnostic;
+  a64_machine *machine = NULL;
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t title_cycle = 0U;
+  uint64_t game_cycle = 0U;
+  uint64_t press_cycle;
+  uint64_t release_cycle;
+  a64_input_state fire = {0};
+  a64_input_state right = {0};
+  a64_input_state released = {0};
+  int ok = 0;
+
+  if (!read_exact_file(directory, "basic_generic.rom", basic, sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character)) ||
+      !read_bounded_file(directory, "trail_quest.prg", trail_prg,
+                         sizeof(trail_prg), &trail_prg_size)) {
+    return 0;
+  }
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &firmware, &firmware_diagnostic) ==
+                             A64_OK &&
+                             firmware_diagnostic.issue ==
+                                 A64_FIRMWARE_ISSUE_NONE,
+                         "pinned Open ROMs cold-boot before Trail Quest")) {
+    goto done;
+  }
+  if (!start_trail_quest(machine, trail_prg, trail_prg_size, partition_cycles,
+                         &title_cycle)) {
+    goto done;
+  }
+  press_cycle = title_cycle + 1U;
+  release_cycle = press_cycle + frame_cycles * 2U;
+  fire.joystick_port2 = UINT8_C(0x10);
+  if (a64_machine_schedule_input(machine, press_cycle, &fire) != A64_OK ||
+      a64_machine_schedule_input(machine, release_cycle, &released) !=
+          A64_OK ||
+      !advance_to_cycle(machine, press_cycle + 1U, partition_cycles) ||
+      !require_condition(machine->current_input.joystick_port2 ==
+                                 UINT8_C(0x10) &&
+                             (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                              UINT8_C(0x10)) == 0U,
+                         "port 2 fire reaches CIA1 PRA active low")) {
+    goto done;
+  }
+  if (!advance_to_cycle(machine, release_cycle + 1U, partition_cycles) ||
+      !require_condition(machine->current_input.joystick_port2 == 0U &&
+                             (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                              UINT8_C(0x10)) != 0U,
+                         "port 2 fire release returns CIA1 PRA high")) {
+    goto done;
+  }
+  if (!wait_for_trail_playfield(machine, partition_cycles, &game_cycle)) {
+    goto done;
+  }
+  if (directed != 0) {
+    right.joystick_port2 = UINT8_C(0x08);
+    press_cycle = game_cycle + 1U;
+    release_cycle = press_cycle + frame_cycles * 2U;
+    if (a64_machine_schedule_input(machine, press_cycle, &right) != A64_OK ||
+        a64_machine_schedule_input(machine, release_cycle, &released) !=
+            A64_OK ||
+        !advance_to_cycle(machine, press_cycle + 1U, partition_cycles) ||
+        !require_condition(machine->current_input.joystick_port2 ==
+                                   UINT8_C(0x08) &&
+                               (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                                UINT8_C(0x08)) == 0U,
+                           "scheduled port 2 Right reaches CIA1 PRA active low") ||
+        !advance_to_cycle(machine, release_cycle + 1U, partition_cycles) ||
+        !require_condition(machine->current_input.joystick_port2 == 0U &&
+                               (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                                UINT8_C(0x08)) != 0U,
+                           "scheduled port 2 Right release returns CIA1 PRA high")) {
+      goto done;
+    }
+  }
+  if (!advance_to_cycle(machine, game_cycle + frame_cycles * 3U,
+                        partition_cycles) ||
+      !capture_trail_observation(machine, out_first_move) ||
+      !require_condition(machine->current_input.joystick_port1 == 0U &&
+                             machine->current_input.joystick_port2 == 0U &&
+                             memcmp(machine->current_input.keyboard_rows,
+                                    (uint8_t[8]){0U}, 8U) == 0,
+                         "first movement observation follows complete release")) {
+    goto done;
+  }
+  if (directed != 0) {
+    right.joystick_port2 = UINT8_C(0x08);
+    press_cycle = game_cycle + frame_cycles * 3U + 1U;
+    release_cycle = press_cycle + frame_cycles * 2U;
+    if (a64_machine_schedule_input(machine, press_cycle, &right) != A64_OK ||
+        a64_machine_schedule_input(machine, release_cycle, &released) !=
+            A64_OK ||
+        !advance_to_cycle(machine, press_cycle + 1U, partition_cycles) ||
+        !require_condition(machine->current_input.joystick_port2 ==
+                                   UINT8_C(0x08) &&
+                               (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                                UINT8_C(0x08)) == 0U,
+                           "second port 2 Right press reaches CIA1 PRA") ||
+        !advance_to_cycle(machine, release_cycle + 1U, partition_cycles) ||
+        !require_condition(machine->current_input.joystick_port2 == 0U &&
+                               (a64_bus_read_cpu(machine, UINT16_C(0xDC00)) &
+                                UINT8_C(0x08)) != 0U,
+                           "second port 2 Right release returns CIA1 PRA high")) {
+      goto done;
+    }
+  }
+  if (!advance_to_cycle(machine, game_cycle + frame_cycles * 6U,
+                        partition_cycles) ||
+      !capture_trail_observation(machine, out_goal) ||
+      !require_condition(machine->current_input.joystick_port1 == 0U &&
+                             machine->current_input.joystick_port2 == 0U &&
+                             memcmp(machine->current_input.keyboard_rows,
+                                    (uint8_t[8]){0U}, 8U) == 0,
+                         "goal observation follows complete input release")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_trail_quest(const char *directory) {
+  trail_observation neutral_first;
+  trail_observation neutral_goal;
+  trail_observation directed_first;
+  trail_observation directed_goal;
+  trail_observation replay_first;
+  trail_observation replay_goal;
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  if (!run_trail_variant(directory, 0, frame_cycles, &neutral_first,
+                         &neutral_goal) ||
+      !run_trail_variant(directory, 1, frame_cycles, &directed_first,
+                         &directed_goal) ||
+      !run_trail_variant(directory, 1, frame_cycles / 4U + 1U, &replay_first,
+                         &replay_goal)) {
+    return 0;
+  }
+  if (!require_condition(neutral_first.player_column == TRAIL_PLAYER_START &&
+                             neutral_first.goal_code == UINT8_C(0x2A) &&
+                             neutral_first.win_visible == 0U,
+                         "cycle-aligned neutral play leaves player before the star") ||
+      !require_condition(directed_first.player_column ==
+                                 TRAIL_PLAYER_START + 1U &&
+                             directed_first.goal_code == UINT8_C(0x2A) &&
+                             directed_first.win_visible == 0U,
+                         "one Right move advances the visible player and preserves the goal") ||
+      !require_condition(directed_goal.player_column == TRAIL_PLAYER_GOAL &&
+                             directed_goal.goal_code == UINT8_C(0x00) &&
+                             directed_goal.win_visible != 0U,
+                         "second Right move reaches and renders the visible win state") ||
+      !require_condition(neutral_goal.player_column == TRAIL_PLAYER_START &&
+                             neutral_goal.win_visible == 0U,
+                         "neutral replay remains in play without reaching the star") ||
+      !require_condition(trail_observations_equal(&directed_first,
+                                                   &replay_first) &&
+                             trail_observations_equal(&directed_goal,
+                                                      &replay_goal),
+                         "Trail Quest replay is identical across cycle partitions")) {
+    return 0;
+  }
+  (void)printf("open_firmware_trail: menu_run=real-basic neutral_player=%u directed_player=%u goal=%u partitions=frame,quarter-frame\n",
+               neutral_first.player_column, directed_first.player_column,
+               directed_goal.player_column);
+  return 1;
+}
+
 static int test_play(const char *directory) {
   snake_observation keyboard;
   snake_observation keyboard_control;
@@ -6333,7 +6809,7 @@ static int test_play(const char *directory) {
                keyboard.head_x, keyboard.head_y, joystick.head_x,
                joystick.head_y, keyboard.frame_count,
                keyboard.audio_samples);
-  return 1;
+  return test_trail_quest(directory);
 }
 
 static int frame_pixel_is(const uint8_t *frame, uint32_t x, uint32_t y,

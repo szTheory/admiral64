@@ -174,14 +174,34 @@ if(BUILD_TESTING)
   add_test(NAME native_prg_game COMMAND native_prg_test --game)
   set_tests_properties(native_prg_game PROPERTIES TIMEOUT 10)
   if(A64_TEST_ROM_DIR)
+    find_program(A64_CL65_EXECUTABLE NAMES cl65)
+    if(A64_CL65_EXECUTABLE)
+      set(A64_TRAIL_QUEST_PRG "${A64_TEST_ROM_DIR}/trail_quest.prg")
+      add_custom_command(
+        OUTPUT "${A64_TRAIL_QUEST_PRG}"
+        COMMAND "${CMAKE_COMMAND}" -E copy
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trail_quest.c"
+          "${A64_TEST_ROM_DIR}/trail_quest.c"
+        COMMAND "${A64_CL65_EXECUTABLE}" -t c64 -Oirs
+          -o "${A64_TRAIL_QUEST_PRG}"
+          trail_quest.c
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trail_quest.c"
+        WORKING_DIRECTORY "${A64_TEST_ROM_DIR}"
+        VERBATIM
+      )
+      add_custom_target(trail_quest_prg DEPENDS "${A64_TRAIL_QUEST_PRG}")
+      add_dependencies(open_firmware_test trail_quest_prg)
+    endif()
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_ready PROPERTIES TIMEOUT 20)
     add_test(NAME open_firmware_typing
       COMMAND open_firmware_test --typing "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)
-    add_test(NAME open_firmware_play
-      COMMAND open_firmware_test --play "${A64_TEST_ROM_DIR}")
-    set_tests_properties(open_firmware_play PROPERTIES TIMEOUT 180)
+    if(A64_CL65_EXECUTABLE)
+      add_test(NAME open_firmware_play
+        COMMAND open_firmware_test --play "${A64_TEST_ROM_DIR}")
+      set_tests_properties(open_firmware_play PROPERTIES TIMEOUT 180)
+    endif()
   endif()
 endif()
