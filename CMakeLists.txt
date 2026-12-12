@@ -52,6 +52,10 @@ if(A64_BUILD_LIBRETRO)
         COMMAND libretro_abi_test tracer
           "$<TARGET_FILE:admiral64_libretro>" "${A64_TEST_ROM_DIR}")
       set_tests_properties(libretro_abi_tracer PROPERTIES TIMEOUT 45)
+      add_test(NAME libretro_abi_lifecycle
+        COMMAND libretro_abi_test lifecycle
+          "$<TARGET_FILE:admiral64_libretro>" "${A64_TEST_ROM_DIR}")
+      set_tests_properties(libretro_abi_lifecycle PROPERTIES TIMEOUT 45)
     endif()
   endif()
 endif()
