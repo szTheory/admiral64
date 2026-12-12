@@ -1,0 +1,178 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
+TASK_ROOT=
+PUBLICATION_DIR=
+DIGEST_LOCK=
+CORE=admiral64_libretro.so
+HEADER_REVISION=83c4b417bc9f0752d52f7f404369197cdd2ac3a0
+HEADER_SHA256=c448a55ea794a4afc27cd84de99fc6551563096264392eb1d1006c9c26b190b3
+
+fail() {
+  printf 'check-libretro: %s\n' "$*" >&2
+  exit 1
+}
+
+cleanup() {
+  [ -z "$PUBLICATION_DIR" ] || rm -rf "$PUBLICATION_DIR"
+  [ -z "$DIGEST_LOCK" ] || rmdir "$DIGEST_LOCK"
+  [ -z "$TASK_ROOT" ] || rm -rf "$TASK_ROOT"
+}
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 < "$1" | awk '{ print $1 }'
+  else
+    fail 'install sha256sum or shasum to check the candidate digest'
+  fi
+}
+
+manifest() {
+  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt; do
+    digest=$(sha256_file "$1/$entry")
+    printf '%s  %s\n' "$digest" "$entry"
+  done
+}
+
+verify_candidate() {
+  candidate=$1
+  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256; do
+    [ -f "$candidate/$entry" ] && [ ! -L "$candidate/$entry" ] &&
+      [ -s "$candidate/$entry" ] || fail "candidate is missing a regular $entry"
+  done
+  expected_core=$(sha256_file "$candidate/$CORE")
+  printf '%s\n' "$expected_core" | cmp -s - "$candidate/CORE-SHA256" ||
+    fail 'CORE-SHA256 differs from the candidate core'
+  manifest "$candidate" | cmp -s - "$candidate/SHA256SUMS" ||
+    fail 'SHA256SUMS differs from the candidate files'
+  if ! grep -qx 'abi_tracer=pass' "$candidate/BUILD.txt" ||
+     ! grep -qx 'abi_lifecycle=pass' "$candidate/BUILD.txt"; then
+    fail 'candidate has no passing ABI receipt'
+  fi
+  printf 'check-libretro: verified candidate %s\n' "$expected_core"
+}
+
+case "${1:-}" in
+  --verify-candidate)
+    [ "$#" -eq 2 ] || fail 'usage: tools/check-libretro.sh --verify-candidate DIR'
+    verify_candidate "$2"
+    exit 0
+    ;;
+  --stage)
+    [ "$#" -eq 1 ] || fail 'usage: tools/check-libretro.sh --stage'
+    ;;
+  *) fail 'usage: tools/check-libretro.sh --stage | --verify-candidate DIR' ;;
+esac
+
+command -v docker >/dev/null 2>&1 || fail 'Docker is required to stage the Linux core'
+[ -n "${A64_LIBRETRO_IMAGE:-}" ] || fail 'set A64_LIBRETRO_IMAGE to a local Linux amd64 builder'
+image=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$A64_LIBRETRO_IMAGE") ||
+  fail 'could not inspect the configured local builder'
+case "$image" in
+  sha256:*' linux/amd64') image_id=${image% *} ;;
+  *) fail "expected a Linux amd64 image, got $image" ;;
+esac
+revision=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
+TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-libretro.XXXXXX")
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+TASK_ROOT=$(CDPATH='' cd -- "$TASK_ROOT" && pwd -P)
+
+git clone --quiet --no-local --no-checkout "$PROJECT_ROOT" "$TASK_ROOT/source"
+git -C "$TASK_ROOT/source" checkout --quiet --detach "$revision"
+source="$TASK_ROOT/source"
+for private_path in .planning .local .gsd; do
+  [ ! -e "$source/$private_path" ] || fail "snapshot contains reserved path $private_path"
+done
+"$source/tools/check-public-tree.sh" --history HEAD
+
+header="$source/integrations/libretro/libretro.h"
+[ "$(sha256_file "$header")" = "$HEADER_SHA256" ] || fail 'vendored libretro API header digest differs'
+"$source/tools/check-open-inputs.sh" --stage "$TASK_ROOT/inputs"
+mkdir "$TASK_ROOT/work" "$TASK_ROOT/work/candidate"
+candidate="$TASK_ROOT/work/candidate"
+
+docker run --rm --interactive --pull=never --platform linux/amd64 --network none \
+  --user "$(id -u):$(id -g)" --entrypoint sh \
+  -v "$source:/src:ro" -v "$TASK_ROOT/inputs:/inputs:ro" \
+  -v "$TASK_ROOT/work:/work" "$image_id" -seu <<'LINUX'
+export LC_ALL=C
+[ "$(uname -m)" = x86_64 ]
+unset CFLAGS CPPFLAGS LDFLAGS CC CMAKE_PREFIX_PATH CMAKE_TOOLCHAIN_FILE
+cmake -S /src -B /work/build -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON \
+  -DA64_BUILD_LIBRETRO=ON -DA64_TEST_ROM_DIR=/inputs
+cmake --build /work/build --parallel 2
+candidate=/work/candidate
+core="$candidate/admiral64_libretro.so"
+cp /work/build/admiral64_libretro.so "$core"
+readelf --file-header "$core" > /work/elf.txt
+grep -Eq 'Class:[[:space:]]+ELF64' /work/elf.txt
+grep -Eq 'Type:[[:space:]]+DYN' /work/elf.txt
+grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64' /work/elf.txt
+readelf --dynamic --wide "$core" > /work/dynamic.txt
+if grep -Eq '\(RPATH\)|\(RUNPATH\)|FLAGS_1.*PIE' /work/dynamic.txt; then
+  printf '%s\n' 'check-libretro: core has build-local search paths or is a PIE' >&2
+  exit 1
+fi
+readelf --version-info --wide "$core" > /work/versions.txt
+core_before=$(sha256sum < "$core")
+timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
+timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
+[ "$core_before" = "$(sha256sum < "$core")" ]
+
+compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
+{
+  printf 'cmake='
+  cmake --version | sed -n '1p'
+  printf 'compiler='
+  "$compiler" --version | sed -n '1p'
+  sed -n '/^ID=/p; /^VERSION_ID=/p' /etc/os-release
+  sed -n '/^CMAKE_BUILD_TYPE:/p; /^CMAKE_C_FLAGS:/p; /^CMAKE_C_FLAGS_RELEASE:/p' \
+    /work/build/CMakeCache.txt
+  printf '%s\n' 'cmake_minimum=3.20' 'network=none' 'platform=linux/amd64'
+  sed -n '/Class:/p; /Type:/p; /Machine:/p' /work/elf.txt
+  grep '(NEEDED)' /work/dynamic.txt || :
+  cat /work/versions.txt
+  cd /inputs
+  sha256sum basic_generic.rom kernal_generic.rom chargen_openroms.rom snake.prg
+  sha256sum "$candidate/relay.prg" | sed 's|  /work/candidate/|  |'
+  printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass'
+} > "$candidate/BUILD.txt"
+LINUX
+
+{
+  printf 'source_revision=%s\nimage_id=%s\n' "$revision" "$image_id"
+  printf 'libretro_header_version=1\nlibretro_header_sha256=%s\n' "$HEADER_SHA256"
+  printf 'libretro_header_source=https://github.com/libretro/RetroArch/blob/%s/libretro-common/include/libretro.h\n' "$HEADER_REVISION"
+} >> "$candidate/BUILD.txt"
+sed -n '/^ \* Copyright (C) 2010-2024 The RetroArch team$/,/^ \*\/$/p' "$header" |
+  sed -e '/^ \*\/$/d' -e 's/^ \* \{0,1\}//' > "$candidate/LIBRETRO-LICENSE.txt"
+core_digest=$(sha256_file "$candidate/$CORE")
+printf '%s\n' "$core_digest" > "$candidate/CORE-SHA256"
+manifest "$candidate" > "$candidate/SHA256SUMS"
+verify_candidate "$candidate"
+
+candidate_root="$PROJECT_ROOT/.local/retroarch-candidates"
+destination="$candidate_root/$core_digest"
+mkdir -p "$candidate_root"
+if [ ! -e "$destination" ]; then
+  lock="$destination.lock"
+  mkdir "$lock" || fail 'another staging process owns this candidate'
+  DIGEST_LOCK=$lock
+  if [ ! -e "$destination" ]; then
+    PUBLICATION_DIR=$(mktemp -d "$candidate_root/.stage.XXXXXX")
+    cp "$candidate/"* "$PUBLICATION_DIR/"
+    verify_candidate "$PUBLICATION_DIR"
+    mv "$PUBLICATION_DIR" "$destination"
+    PUBLICATION_DIR=
+  fi
+fi
+verify_candidate "$destination"
+[ "$(cat "$destination/CORE-SHA256")" = "$core_digest" ] ||
+  fail 'candidate directory is already occupied by a different core'
+printf '%s\n' "$destination"
