@@ -89,6 +89,25 @@ cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" \
 cmake --build "$BUILD_DIR" --parallel 2
 
 if [ "$MODE" = '--play' ]; then
+  CL65_EXECUTABLE=$(sed -n \
+    's/^A64_CL65_EXECUTABLE:FILEPATH=//p' "$BUILD_DIR/CMakeCache.txt" |
+      sed -n '1p')
+  [ -n "$CL65_EXECUTABLE" ] && [ -x "$CL65_EXECUTABLE" ] || \
+    fail 'cc65 cl65 is required to compile the Trail Quest play fixture'
+  CL65_VERSION=$("$CL65_EXECUTABLE" --version 2>&1 | sed -n '1p')
+  [ -n "$CL65_VERSION" ] || fail 'could not read cc65 cl65 version'
+  TRAIL_QUEST_PRG="$TASK_ROOT/trail_quest.prg"
+  [ -f "$TRAIL_QUEST_PRG" ] || \
+    fail 'CMake did not produce the Trail Quest PRG'
+  TRAIL_QUEST_BYTES=$(wc -c < "$TRAIL_QUEST_PRG" | tr -d '[:space:]')
+  TRAIL_QUEST_SHA256=$(sha256_file "$TRAIL_QUEST_PRG")
+  [ "$TRAIL_QUEST_BYTES" = 1117 ] || \
+    fail "Trail Quest PRG has $TRAIL_QUEST_BYTES bytes; expected 1117"
+  [ "$TRAIL_QUEST_SHA256" = \
+    e1f25854cb9d04115c7e9421799597214c32c1ac35b48cc0d49e11f91a0dc531 ] || \
+    fail "Trail Quest PRG SHA-256 mismatch: $TRAIL_QUEST_SHA256"
+  printf 'check-open-inputs: verified trail_quest.prg bytes=%s sha256=%s compiler="%s"\n' \
+    "$TRAIL_QUEST_BYTES" "$TRAIL_QUEST_SHA256" "$CL65_VERSION"
   TEST_REGEX='^open_firmware_(ready|typing|play)$'
   EXPECTED_TOTAL=3
 else

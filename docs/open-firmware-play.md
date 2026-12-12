@@ -8,7 +8,9 @@ cartridge compatibility.
 ## Reproduce the route
 
 The offline authored-game suite needs CMake 3.25 or newer, a C17 compiler,
-Git, and CTest. It needs no downloaded firmware or game files:
+Git, and CTest. It needs no downloaded firmware or game files. The external
+`--play` route also needs the cc65 `cl65` compiler so it can build Trail Quest
+from the checked-in C source:
 
 ```sh
 tools/check-pal.sh
@@ -24,14 +26,19 @@ tools/check-open-inputs.sh --play
 ```
 
 `--play` verifies the three firmware roles and the publisher's 4,512-byte
-Snake PRG before building. It runs exactly the `open_firmware_ready`,
-`open_firmware_typing`, and `open_firmware_play` CTests. The last test starts
-the PRG by typing `RUN` into BASIC, selects keyboard play with SPACE or
-joystick play with port 2 fire, and compares each directed path to a neutral
-run at the same guest-cycle checkpoint. Both directed runs move the visible
-head from `(20,13)` to `(20,12)`; the aligned neutral run moves it right to
-`(21,13)`. Replays with different cycle partitions produce the same screen,
-frame, audio, and guest-cycle observations.
+Snake PRG, then compiles the authored Trail Quest source. It records and checks
+the generated PRG's size and SHA-256. It runs exactly the
+`open_firmware_ready`, `open_firmware_typing`, and `open_firmware_play` CTests.
+The play test starts Snake by typing `RUN` into BASIC, selects keyboard play
+with SPACE or joystick play with port 2 fire, and compares each directed path
+to a neutral run at the same guest-cycle checkpoint. Both directed runs move
+the visible head from `(20,13)` to `(20,12)`; the aligned neutral run moves it
+right to `(21,13)`. It then boots Trail Quest from its generated PRG, types
+`RUN` through the guest keyboard matrix, checks the rendered title, starts
+play with port 2 fire, and compares one Right press and release against a
+cycle-aligned neutral run. A second Right press reaches the visible goal.
+Trail Quest replays at full-frame and quarter-frame partitions with identical
+screen, frame, and guest-cycle observations.
 
 Run the remaining native, timing, SDK, and public-tree checks with:
 
@@ -44,7 +51,11 @@ tools/check-pal.sh --public-checkout
 ```
 
 The timing check requires a deliberate one-cycle BA mutation to fail its
-named witness. The libfuturo check builds an installed consumer and verifies
+named witness. `tools/check-pal.sh` also compares minimized NMOS BNE register
+and bus observations for taken page crossings in both directions, a same-page
+branch, and an untaken branch. The vectors are attributed to the pinned
+SingleStepTests/65x02 commit in `tests/fixtures/NOTICE-65X02.md`. The
+libfuturo check builds an installed consumer and verifies
 that the package fingerprint follows the source and remains stable after
 relocation. `--public-checkout` clones the local committed source into a clean
 checkout, checks that private paths are absent, then runs the native suite
@@ -128,6 +139,14 @@ The native qualification uses two distinct game fixtures:
 |---|---|---|
 | Project-authored **Relay** (`tests/fixtures/relay_game.h`) | Offline rights-cleared regression fixture generated into a PRG by the test | Waiting title, RETURN start and release, bounded left/right movement, goal and nonzero SID cue; both joystick ports and reset/replay are checked |
 | Christopher G. Chandler's independently published **Snake** | External behavioral comparison through real Open ROMs and the public PRG loader | Keyboard and joystick title choices; a legal up input changes the aligned path from rightward `(21,13)` to upward `(20,12)` |
+| Project-authored **Trail Quest** (`tests/fixtures/trail_quest.c`) | Opt-in `cl65 -t c64 -Oirs` build in the temporary directory used by `--play` | Real BASIC `RUN`, character-mode title, port 2 fire start, Right press and release, neutral comparison, visible goal, and full/quarter-frame replay |
+
+Trail Quest is 1,117 bytes with SHA-256
+`e1f25854cb9d04115c7e9421799597214c32c1ac35b48cc0d49e11f91a0dc531` when
+compiled with cc65 `cl65 V2.18 - N/A`. The open-input script checks this
+artifact before running the game test. Port 2 fire starts the game; Right
+advances one cell and is released before the next action. No generated PRG,
+firmware, or publisher game binary is stored in Git.
 
 The Snake input is pinned to the publisher's `snake.prg` at
 [`f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9`](https://www.cehost.com/snake/snake.prg).
@@ -161,14 +180,19 @@ fire, respectively.
 | Snake keyboard turn | W: keyboard row 1, bit 1 | Pinned Snake's keyboard scan recognizes up |
 | Snake joystick selection | Port 2 fire, bit 4 | CIA1 PRA at `$DC00`, active low |
 | Snake joystick turn | Port 2 up, bit 0 | CIA1 PRA at `$DC00`, active low |
+| Trail Quest start | Port 2 fire, bit 4 | CIA1 PRA at `$DC00`, active low |
+| Trail Quest move | Port 2 right, bit 3 | CIA1 PRA at `$DC00`, active low |
 | Relay joystick 1 | Port 1 up/down/left/right/fire | CIA1 PRB at `$DC01`, active low |
 | Relay joystick 2 | Port 2 up/down/left/right/fire | CIA1 PRA at `$DC00`, active low |
 
 The Snake test observes the title's port 2 choice, checks the actual active-low
 fire and up bits at CIA1 PRA, and confirms all inputs are released after the
 selection and directional press. It also checks repeatable PAL frame and PCM
-counts. These are deterministic headless machine observations, not a physical
-keyboard, joystick, host display, or frontend acceptance test.
+counts. Trail Quest likewise checks that fire and Right appear as active-low
+CIA1 inputs, that they return high after release, and that the neutral control
+does not move the player. These are deterministic headless machine
+observations, not a physical keyboard, joystick, host display, or frontend
+acceptance test.
 
 ## PRG and CRT are different boot paths
 

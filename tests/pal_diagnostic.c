@@ -1309,8 +1309,7 @@ int main(int argc, char **argv) {
     return run_nmos_branch_vectors() ? 0 : 1;
   }
   if (!run_independent_machine(first_frame) ||
-      !run_independent_machine(second_frame) ||
-      !run_nmos_branch_vectors()) {
+      !run_independent_machine(second_frame)) {
     return 1;
   }
   if (!require_condition(memcmp(first_frame, second_frame, FRAME_BYTES) == 0,
