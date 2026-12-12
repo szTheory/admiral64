@@ -23,8 +23,12 @@ fail() {
   exit 1
 }
 
-[ "$#" -eq 1 ] && [ "$1" = '--boot' ] || \
-  fail 'usage: tools/check-open-inputs.sh --boot'
+[ "$#" -eq 1 ] || fail 'usage: tools/check-open-inputs.sh --boot|--play'
+MODE=$1
+case "$MODE" in
+  --boot|--play) ;;
+  *) fail 'usage: tools/check-open-inputs.sh --boot|--play' ;;
+esac
 
 OPEN_ROMS_COMMIT=ad178dbe4d48cd6a317737a8e0e7e662f7e33d32
 ASSET_URL=https://raw.githubusercontent.com/MEGA65/open-roms/$OPEN_ROMS_COMMIT/bin
@@ -66,18 +70,40 @@ fetch_role kernal_generic.rom 8192 \
 fetch_role chargen_openroms.rom 4096 \
   5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7
 
+if [ "$MODE" = '--play' ]; then
+  SNAKE_SHA256=f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9
+  curl --fail --location --silent --show-error \
+    --connect-timeout 10 --max-time 30 --max-filesize 4512 \
+    -o "$TASK_ROOT/snake.prg" https://www.cehost.com/snake/snake.prg || \
+    fail 'HTTPS fetch failed for the pinned Snake publisher program'
+  actual_bytes=$(wc -c < "$TASK_ROOT/snake.prg" | tr -d '[:space:]')
+  [ "$actual_bytes" = 4512 ] || \
+    fail "snake.prg has $actual_bytes bytes; expected 4512"
+  actual_sha256=$(sha256_file "$TASK_ROOT/snake.prg")
+  [ "$actual_sha256" = "$SNAKE_SHA256" ] || \
+    fail "snake.prg SHA-256 mismatch: $actual_sha256"
+  printf 'check-open-inputs: verified snake.prg bytes=%s sha256=%s\n' \
+    "$actual_bytes" "$actual_sha256"
+fi
+
 BUILD_DIR="$TASK_ROOT/build"
 cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Debug -DA64_TEST_ROM_DIR="$TASK_ROOT"
 cmake --build "$BUILD_DIR" --parallel 2
 
-SELECTED=$(ctest --test-dir "$BUILD_DIR" -N \
-  -R '^open_firmware_(ready|typing)$' 2>&1)
+if [ "$MODE" = '--play' ]; then
+  TEST_REGEX='^open_firmware_(ready|typing|play)$'
+  EXPECTED_TOTAL=3
+else
+  TEST_REGEX='^open_firmware_(ready|typing)$'
+  EXPECTED_TOTAL=2
+fi
+SELECTED=$(ctest --test-dir "$BUILD_DIR" -N -R "$TEST_REGEX" 2>&1)
 printf '%s\n' "$SELECTED"
 TOTAL=$(printf '%s\n' "$SELECTED" | \
   sed -n 's/^Total Tests: //p' | tail -n 1)
-[ "$TOTAL" = 2 ] || \
-  fail "expected two firmware boot tests, discovered ${TOTAL:-unknown}"
+[ "$TOTAL" = "$EXPECTED_TOTAL" ] || \
+  fail "expected $EXPECTED_TOTAL firmware tests, discovered ${TOTAL:-unknown}"
 
 ctest --test-dir "$BUILD_DIR" --verbose --output-on-failure \
-  --timeout 40 -R '^open_firmware_(ready|typing)$'
+  --timeout 180 -R "$TEST_REGEX"

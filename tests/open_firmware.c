@@ -3366,6 +3366,63 @@ done:
   return ok;
 }
 
+static int test_and_zero_page(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x25); /* AND $10 */
+  kernal[0x1CE3U] = UINT8_C(0x10);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic AND zero-page image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x0010U] = UINT8_C(0x81);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "AND zero-page completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0xC3);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 3U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x81) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 5U,
+                         "AND zero-page updates A and N/Z after its data read")) {
+    report_cpu_stop(machine, "AND zero-page did not complete");
+    goto done;
+  }
+  {
+    a64_trace_event event;
+    if (!require_condition(a64_machine_test_trace_get(machine, 4U, &event) &&
+                               event.address == UINT16_C(0x0010) &&
+                               event.value == UINT8_C(0x81) &&
+                               event.requested_phase ==
+                                   A64_CPU_PHASE_DATA_READ,
+                           "AND zero-page reads its selected byte in cycle three")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_ora_absolute_y(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -5384,6 +5441,418 @@ static int test_typing(const char *directory) {
   return 1;
 }
 
+typedef enum snake_control_mode {
+  SNAKE_CONTROL_KEYBOARD = 0,
+  SNAKE_CONTROL_JOYSTICK_PORT_2 = 1
+} snake_control_mode;
+
+typedef struct snake_observation {
+  uint64_t screen_hash;
+  uint64_t frame_hash;
+  uint64_t pcm_hash;
+  uint64_t guest_cycle;
+  uint64_t frame_count;
+  size_t audio_samples;
+  uint16_t head_x;
+  uint16_t head_y;
+} snake_observation;
+
+static uint64_t open_firmware_hash(uint64_t hash, const void *source,
+                                   size_t size) {
+  const uint8_t *bytes = (const uint8_t *)source;
+  size_t index;
+  for (index = 0U; index < size; ++index) {
+    hash ^= bytes[index];
+    hash *= UINT64_C(1099511628211);
+  }
+  return hash;
+}
+
+static int copy_machine_screen(const a64_machine *machine,
+                               uint8_t screen[1000]) {
+  if (machine == NULL || screen == NULL) {
+    return 0;
+  }
+  memcpy(screen, machine->bus.ram + UINT16_C(0x0400), 1000U);
+  return 1;
+}
+
+static int snake_control_menu_visible(const uint8_t screen[1000]) {
+  static const uint8_t joystick_hint[] = {
+      10U, 15U, 25U, 19U, 20U, 9U, 3U, 11U, 32U, 15U,
+      14U, 32U, 16U, 15U, 18U, 20U, 32U, (uint8_t)'2'};
+  static const uint8_t keyboard_hint[] = {
+      11U, 5U, 25U, 2U, 15U, 1U, 18U, 4U, 32U, 32U, 23U, 1U, 19U, 4U};
+  static const uint8_t pause_hint[] = {
+      16U, 1U, 21U, 19U, 5U, 32U, (uint8_t)'-', 32U, 6U, 9U, 18U, 5U,
+      32U, 2U, 21U, 20U, 20U, 15U, 14U, 32U, 15U, 18U, 32U, 19U, 16U,
+      1U, 3U, 5U, 32U, 2U, 1U, 18U};
+  return screen_line_contains(screen, 18U, joystick_hint,
+                              sizeof(joystick_hint)) &&
+         screen_line_contains(screen, 20U, keyboard_hint,
+                              sizeof(keyboard_hint)) &&
+         screen_line_contains(screen, 22U, pause_hint,
+                              sizeof(pause_hint));
+}
+
+static int snake_initial_head_visible(const uint8_t screen[1000]) {
+  unsigned row;
+  unsigned column;
+  int fruit_found = 0;
+  if (screen[40U + 20U] != UINT8_C(160) ||
+      screen[13U * 40U + 20U] != UINT8_C(81)) {
+    return 0;
+  }
+  for (row = 2U; row < 24U; ++row) {
+    for (column = 1U; column < 39U; ++column) {
+      if (screen[row * 40U + column] == UINT8_C(83)) {
+        fruit_found = 1;
+      }
+    }
+  }
+  return fruit_found;
+}
+
+static int start_pinned_snake(a64_machine *machine, const uint8_t *prg,
+                              size_t prg_size, uint64_t partition_cycles,
+                              uint64_t *out_menu_cycle) {
+  static const uint8_t run_text[] = {18U, 21U, 14U}; /* RUN */
+  static const uint8_t run_keys[4][2] = {
+      {2U, UINT8_C(0x02)}, /* R */
+      {3U, UINT8_C(0x40)}, /* U */
+      {4U, UINT8_C(0x80)}, /* N */
+      {0U, UINT8_C(0x02)}, /* RETURN */
+  };
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  const uint64_t launch_start = a64_machine_guest_cycles(machine);
+  const uint64_t launch_deadline = launch_start + frame_cycles * 300U;
+  uint64_t next_cycle = launch_start + 1U;
+  uint8_t screen[1000];
+  size_t key_index;
+  a64_media_diagnostic diagnostic = {A64_MEDIA_ISSUE_NONE};
+  if (!require_condition(a64_machine_load_prg(machine, prg, prg_size,
+                                               &diagnostic) == A64_OK &&
+                             diagnostic.issue == A64_MEDIA_ISSUE_NONE,
+                         "pinned Snake PRG stages through the public loader")) {
+    return 0;
+  }
+  for (key_index = 0U; key_index < 3U; ++key_index) {
+    a64_input_state pressed = {0};
+    pressed.keyboard_rows[run_keys[key_index][0]] = run_keys[key_index][1];
+    if (!schedule_key_tap(machine, &next_cycle, &pressed)) {
+      return require_condition(0,
+                               "RUN key snapshots schedule through the public input API");
+    }
+  }
+  if (!advance_to_cycle(machine, next_cycle, partition_cycles) ||
+      !copy_machine_screen(machine, screen)) {
+    return 0;
+  }
+  {
+    size_t cell;
+    int run_text_visible = 0;
+    for (cell = 0U; cell + sizeof(run_text) <= sizeof(screen); ++cell) {
+      if (memcmp(screen + cell, run_text, sizeof(run_text)) == 0) {
+        run_text_visible = 1;
+        break;
+      }
+    }
+    if (!require_condition(run_text_visible,
+                           "pinned BASIC visibly receives the typed RUN command")) {
+      dump_nonempty_screen_rows(screen);
+      return 0;
+    }
+  }
+  {
+    a64_input_state enter = {0};
+    enter.keyboard_rows[run_keys[3][0]] = run_keys[3][1];
+    if (!schedule_key_tap(machine, &next_cycle, &enter)) {
+      return require_condition(0,
+                               "RUN RETURN press and release are scheduled");
+    }
+  }
+  while (a64_machine_guest_cycles(machine) < launch_deadline) {
+    uint64_t target = a64_machine_guest_cycles(machine) + frame_cycles;
+    if (target > launch_deadline) {
+      target = launch_deadline;
+    }
+    if (!advance_to_cycle(machine, target, partition_cycles) ||
+        !copy_machine_screen(machine, screen)) {
+      return 0;
+    }
+    if (snake_control_menu_visible(screen)) {
+      *out_menu_cycle = a64_machine_guest_cycles(machine);
+      return require_condition(
+          *out_menu_cycle - launch_start <= frame_cycles * 300U,
+          "pinned Snake reaches its observed control menu within 300 PAL frames");
+    }
+  }
+  report_cpu_stop(machine, "pinned Snake did not reach its control menu");
+  return require_condition(0,
+                           "pinned Snake reaches its observed control menu within 300 PAL frames");
+}
+
+static int select_snake_controls(a64_machine *machine,
+                                 snake_control_mode mode,
+                                 uint64_t partition_cycles) {
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t cycle = a64_machine_guest_cycles(machine) + 1U;
+  uint8_t screen[1000];
+  if (mode == SNAKE_CONTROL_KEYBOARD) {
+    a64_input_state space = {0};
+    space.keyboard_rows[7] = UINT8_C(0x10); /* SPACE: row 7, column 4 */
+    if (!schedule_key_tap(machine, &cycle, &space) ||
+        !advance_to_cycle(machine, cycle, partition_cycles)) {
+      return require_condition(0,
+                               "SPACE press and release select keyboard play");
+    }
+  } else {
+    a64_input_state fire = {0};
+    a64_input_state released = {0};
+    const uint64_t release_cycle = cycle + frame_cycles * 2U;
+    fire.joystick_port2 = UINT8_C(0x10); /* fire */
+    if (a64_machine_schedule_input(machine, cycle, &fire) != A64_OK ||
+        a64_machine_schedule_input(machine, release_cycle, &released) !=
+            A64_OK ||
+        !advance_to_cycle(machine, release_cycle + frame_cycles,
+                          partition_cycles)) {
+      return require_condition(0,
+                               "port 2 fire press and release select joystick play");
+    }
+  }
+  if (!copy_machine_screen(machine, screen) ||
+      machine->current_input.joystick_port1 != 0U ||
+      machine->current_input.joystick_port2 != 0U ||
+      memcmp(machine->current_input.keyboard_rows,
+             (uint8_t[8]){0U}, 8U) != 0) {
+    return require_condition(0,
+                             "control selection leaves all inputs released");
+  }
+  return require_condition(!snake_control_menu_visible(screen),
+                           "input selection leaves the title menu");
+}
+
+static int wait_for_snake_head(a64_machine *machine,
+                               uint64_t partition_cycles,
+                               uint64_t *out_game_start_cycle) {
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  const uint64_t deadline = a64_machine_guest_cycles(machine) +
+                            frame_cycles * 40U;
+  uint8_t screen[1000];
+  while (a64_machine_guest_cycles(machine) < deadline) {
+    uint64_t target = a64_machine_guest_cycles(machine) + frame_cycles;
+    if (target > deadline) {
+      target = deadline;
+    }
+    if (!advance_to_cycle(machine, target, partition_cycles) ||
+        !copy_machine_screen(machine, screen)) {
+      return 0;
+    }
+    if (snake_initial_head_visible(screen)) {
+      *out_game_start_cycle = a64_machine_guest_cycles(machine);
+      return 1;
+    }
+  }
+  report_cpu_stop(machine, "Snake did not initialize the visible playfield");
+  return require_condition(0,
+                           "selected input mode reaches the visible playfield within 40 PAL frames");
+}
+
+static int run_snake_variant(const char *directory,
+                             snake_control_mode mode, int turn_up,
+                             uint64_t partition_cycles,
+                             snake_observation *out_observation) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t snake_prg[4512];
+  uint8_t screen[1000];
+  uint8_t frame[FRAME_BYTES];
+  int16_t pcm[2048];
+  a64_firmware_set firmware;
+  a64_firmware_diagnostic firmware_diagnostic;
+  a64_machine *machine = NULL;
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  uint64_t menu_cycle = 0U;
+  uint64_t game_start_cycle = 0U;
+  uint64_t branch_deadline;
+  uint64_t cycles_to_boundary;
+  uint64_t audio_phase_before;
+  a64_advance_result audio_result;
+  size_t expected_audio_samples;
+  size_t pcm_hash_bytes;
+  uint16_t head_x;
+  uint16_t head_y;
+  int ok = 0;
+
+  if (!read_exact_file(directory, "basic_generic.rom", basic, sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character)) ||
+      !read_exact_file(directory, "snake.prg", snake_prg,
+                       sizeof(snake_prg))) {
+    return 0;
+  }
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_boot_firmware(
+                             &machine, &firmware, &firmware_diagnostic) ==
+                             A64_OK &&
+                             firmware_diagnostic.issue ==
+                                 A64_FIRMWARE_ISSUE_NONE,
+                         "real Open ROMs roles reach BASIC READY before Snake")) {
+    goto done;
+  }
+  if (!start_pinned_snake(machine, snake_prg, sizeof(snake_prg),
+                          partition_cycles, &menu_cycle) ||
+      !select_snake_controls(machine, mode, partition_cycles) ||
+      !wait_for_snake_head(machine, partition_cycles, &game_start_cycle)) {
+    goto done;
+  }
+  if (turn_up != 0) {
+    a64_input_state direction = {0};
+    a64_input_state released = {0};
+    const uint64_t press_cycle = game_start_cycle + 1U;
+    const uint64_t release_cycle = press_cycle + frame_cycles * 2U;
+    if (mode == SNAKE_CONTROL_KEYBOARD) {
+      direction.keyboard_rows[1] = UINT8_C(0x02); /* W */
+    } else {
+      direction.joystick_port2 = UINT8_C(0x01); /* up */
+    }
+    if (a64_machine_schedule_input(machine, press_cycle, &direction) !=
+            A64_OK ||
+        a64_machine_schedule_input(machine, release_cycle, &released) !=
+            A64_OK) {
+      return require_condition(0,
+                               "direction press and release schedule after the title selection");
+    }
+  }
+  branch_deadline = game_start_cycle + frame_cycles * 600U;
+  if (a64_machine_guest_cycles(machine) + frame_cycles * 25U >
+          branch_deadline ||
+      !advance_to_cycle(machine, a64_machine_guest_cycles(machine) +
+                                     frame_cycles * 25U,
+                        partition_cycles) ||
+      !copy_machine_screen(machine, screen)) {
+    goto done;
+  }
+  head_x = turn_up != 0 ? UINT16_C(20) : UINT16_C(21);
+  head_y = turn_up != 0 ? UINT16_C(12) : UINT16_C(13);
+  if (!require_condition(screen[(size_t)head_y * 40U + head_x] ==
+                             UINT8_C(81),
+                         turn_up != 0
+                             ? "scheduled legal direction moves the Snake head up"
+                             : "neutral control moves the Snake head right")) {
+    goto done;
+  }
+  cycles_to_boundary = frame_cycles - machine->frame_cycle;
+  if (cycles_to_boundary > 0U &&
+      !advance_to_cycle(machine,
+                        a64_machine_guest_cycles(machine) + cycles_to_boundary,
+                        partition_cycles)) {
+    goto done;
+  }
+  audio_phase_before = machine->audio_phase;
+  if (!require_condition(a64_machine_advance_av(
+                             machine, frame_cycles, pcm,
+                             sizeof(pcm) / sizeof(pcm[0]), &audio_result) ==
+                             A64_OK &&
+                             audio_result.frame_valid != 0U &&
+                             audio_result.elapsed_guest_cycles == frame_cycles,
+                         "Snake advances with a complete bounded AV frame")) {
+    goto done;
+  }
+  expected_audio_samples = (size_t)(
+      (audio_phase_before +
+       frame_cycles * (uint64_t)A64_AUDIO_SAMPLE_RATE_HZ) /
+      (uint64_t)A64_GUEST_CLOCK_HZ);
+  if (!require_condition(audio_result.audio_samples_produced ==
+                             expected_audio_samples &&
+                             a64_machine_copy_frame_rgb24(
+                                 machine, frame, sizeof(frame), FRAME_STRIDE) ==
+                                 A64_OK,
+                         "Snake PCM count follows the PAL guest clock and frame is copyable")) {
+    goto done;
+  }
+  pcm_hash_bytes = audio_result.audio_samples_produced * sizeof(pcm[0]);
+  *out_observation = (snake_observation){
+      .screen_hash = open_firmware_hash(UINT64_C(1469598103934665603),
+                                        machine->bus.ram + UINT16_C(0x0400),
+                                        1000U),
+      .frame_hash = open_firmware_hash(UINT64_C(1469598103934665603), frame,
+                                      sizeof(frame)),
+      .pcm_hash = open_firmware_hash(UINT64_C(1469598103934665603), pcm,
+                                     pcm_hash_bytes),
+      .guest_cycle = a64_machine_guest_cycles(machine),
+      .frame_count = a64_machine_frame_count(machine),
+      .audio_samples = audio_result.audio_samples_produced,
+      .head_x = head_x,
+      .head_y = head_y,
+  };
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int snake_observations_equal(const snake_observation *left,
+                                    const snake_observation *right) {
+  return left->screen_hash == right->screen_hash &&
+         left->frame_hash == right->frame_hash &&
+         left->pcm_hash == right->pcm_hash &&
+         left->guest_cycle == right->guest_cycle &&
+         left->frame_count == right->frame_count &&
+         left->audio_samples == right->audio_samples &&
+         left->head_x == right->head_x && left->head_y == right->head_y;
+}
+
+static int test_play(const char *directory) {
+  snake_observation keyboard;
+  snake_observation keyboard_control;
+  snake_observation keyboard_replay;
+  snake_observation joystick;
+  snake_observation joystick_control;
+  snake_observation joystick_replay;
+  const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  if (!run_snake_variant(directory, SNAKE_CONTROL_KEYBOARD, 1,
+                         frame_cycles, &keyboard) ||
+      !run_snake_variant(directory, SNAKE_CONTROL_KEYBOARD, 0,
+                         frame_cycles, &keyboard_control) ||
+      !run_snake_variant(directory, SNAKE_CONTROL_KEYBOARD, 1,
+                         frame_cycles / 4U + 1U, &keyboard_replay) ||
+      !run_snake_variant(directory, SNAKE_CONTROL_JOYSTICK_PORT_2, 1,
+                         frame_cycles / 4U + 1U, &joystick) ||
+      !run_snake_variant(directory, SNAKE_CONTROL_JOYSTICK_PORT_2, 0,
+                         frame_cycles, &joystick_control) ||
+      !run_snake_variant(directory, SNAKE_CONTROL_JOYSTICK_PORT_2, 1,
+                         frame_cycles, &joystick_replay)) {
+    return 0;
+  }
+  if (!require_condition(keyboard.head_x == 20U && keyboard.head_y == 12U &&
+                             keyboard_control.head_x == 21U &&
+                             keyboard_control.head_y == 13U,
+                         "W changes the pinned Snake path against an aligned neutral run") ||
+      !require_condition(joystick.head_x == 20U && joystick.head_y == 12U &&
+                             joystick_control.head_x == 21U &&
+                             joystick_control.head_y == 13U,
+                         "port 2 up changes the pinned Snake path against an aligned neutral run") ||
+      !require_condition(snake_observations_equal(&keyboard,
+                                                   &keyboard_replay),
+                         "keyboard Snake reset and partition replay are identical") ||
+      !require_condition(snake_observations_equal(&joystick,
+                                                   &joystick_replay),
+                         "port 2 Snake reset and partition replay are identical")) {
+    return 0;
+  }
+  (void)printf("open_firmware_play: source=snake.prg menu_run=real-basic keyboard_head=(%u,%u) joystick_port2_head=(%u,%u) frames=%" PRIu64 " samples=%zu\n",
+               keyboard.head_x, keyboard.head_y, joystick.head_x,
+               joystick.head_y, keyboard.frame_count,
+               keyboard.audio_samples);
+  return 1;
+}
+
 static int frame_pixel_is(const uint8_t *frame, uint32_t x, uint32_t y,
                           uint8_t red, uint8_t green, uint8_t blue) {
   const size_t offset = ((size_t)y * (size_t)A64_FRAME_WIDTH + x) * 3U;
@@ -6220,6 +6689,13 @@ int main(int argc, char **argv) {
     }
     return passed != 0 ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--and-zp") == 0) {
+    const int passed = test_and_zero_page();
+    if (passed != 0) {
+      (void)puts("open_firmware_and_zp: zero-page AND witness passed");
+    }
+    return passed != 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--ora-abs-y") == 0) {
     const int passed = test_ora_absolute_y();
     if (passed != 0) {
@@ -6492,8 +6968,11 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--typing") == 0) {
     return test_typing(argv[2]) != 0 ? 0 : 1;
   }
+  if (argc == 3 && strcmp(argv[1], "--play") == 0) {
+    return test_play(argv[2]) != 0 ? 0 : 1;
+  }
   (void)fprintf(stderr,
-                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY\n",
+                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY | --play ROM_DIRECTORY\n",
                 argv[0]);
   return 2;
 }
