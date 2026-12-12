@@ -127,6 +127,9 @@ if(BUILD_TESTING)
   add_test(NAME open_firmware_shift_a
     COMMAND open_firmware_test --accumulator-shift)
   set_tests_properties(open_firmware_shift_a PROPERTIES TIMEOUT 5)
+  add_test(NAME open_firmware_accumulator_rotates
+    COMMAND open_firmware_test --accumulator-rotate)
+  set_tests_properties(open_firmware_accumulator_rotates PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_inczp COMMAND open_firmware_test --inc-zp)
   set_tests_properties(open_firmware_inczp PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_deczp COMMAND open_firmware_test --dec-zp)
