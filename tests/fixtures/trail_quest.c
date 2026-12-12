@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT */
+
 #include <stdint.h>
 
 #define SCREEN ((volatile uint8_t *)UINT16_C(0x0400))

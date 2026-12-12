@@ -141,7 +141,9 @@ The native qualification uses two distinct game fixtures:
 | Christopher G. Chandler's independently published **Snake** | External behavioral comparison through real Open ROMs and the public PRG loader | Keyboard and joystick title choices; a legal up input changes the aligned path from rightward `(21,13)` to upward `(20,12)` |
 | Project-authored **Trail Quest** (`tests/fixtures/trail_quest.c`) | Opt-in `cl65 -t c64 -Oirs` build in the temporary directory used by `--play` | Real BASIC `RUN`, character-mode title, port 2 fire start, Right press and release, neutral comparison, visible goal, and full/quarter-frame replay |
 
-Trail Quest is 1,117 bytes with SHA-256
+The original Trail Quest fixture source is available under the
+[MIT License](../tests/fixtures/LICENSE-trail-quest.txt). The generated PRG is
+1,117 bytes with SHA-256
 `e1f25854cb9d04115c7e9421799597214c32c1ac35b48cc0d49e11f91a0dc531` when
 compiled with cc65 `cl65 V2.18 - N/A`. The open-input script checks this
 artifact before running the game test. Port 2 fire starts the game; Right
