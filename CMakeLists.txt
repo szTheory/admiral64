@@ -9,12 +9,28 @@ include(CTest)
 
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
   "External pinned firmware directory for opt-in Open ROM tests")
+option(A64_BUILD_SDL3 "Build the optional SDL3 desktop player" OFF)
 
 add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
+
+if(A64_BUILD_SDL3)
+  find_package(SDL3 3.2 CONFIG REQUIRED)
+  add_library(admiral64_sdl3_frontend STATIC
+    integrations/sdl3/frontend.c
+  )
+  target_include_directories(admiral64_sdl3_frontend PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/integrations/sdl3"
+  )
+  target_link_libraries(admiral64_sdl3_frontend
+    PUBLIC admiral64::machine SDL3::SDL3
+  )
+  add_executable(admiral64-play integrations/sdl3/main.c)
+  target_link_libraries(admiral64-play PRIVATE admiral64_sdl3_frontend)
+endif()
 
 if(BUILD_TESTING)
   add_executable(pal_diagnostic_test tests/pal_diagnostic.c)
