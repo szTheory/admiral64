@@ -160,6 +160,8 @@ if(BUILD_TESTING)
   target_link_libraries(native_prg_test PRIVATE admiral64::machine)
   add_test(NAME native_prg_refusal COMMAND native_prg_test)
   set_tests_properties(native_prg_refusal PROPERTIES TIMEOUT 10)
+  add_test(NAME native_prg_game COMMAND native_prg_test --game)
+  set_tests_properties(native_prg_game PROPERTIES TIMEOUT 10)
   if(A64_TEST_ROM_DIR)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")

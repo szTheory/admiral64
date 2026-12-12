@@ -453,7 +453,53 @@ done:
   return ok;
 }
 
-int main(void) {
+static int test_relay_game(void) {
+  static const uint8_t placeholder_code[] = {
+      UINT8_C(0x4C), UINT8_C(0x0D), UINT8_C(0x08)};
+  static const uint8_t title[] = {UINT8_C(18), UINT8_C(5), UINT8_C(12),
+                                  UINT8_C(1), UINT8_C(25)};
+  uint8_t prg[64];
+  uint16_t entry = 0U;
+  const size_t prg_size = build_prg(prg, sizeof(prg), "2061", 0U, 0U,
+                                    placeholder_code,
+                                    sizeof(placeholder_code), &entry);
+  a64_machine *machine = NULL;
+  a64_media_diagnostic diagnostic = {A64_MEDIA_ISSUE_NONE};
+  int ok = 0;
+  if (!require_condition(make_ready_machine(&machine) && prg_size != 0U,
+                         "synthetic READY session and SYS PRG exist") ||
+      !require_condition(a64_machine_load_prg(machine, prg, prg_size,
+                                               &diagnostic) == A64_OK,
+                         "public PRG loader accepts the game envelope")) {
+    goto done;
+  }
+  machine->cpu.pc = entry;
+  machine->cpu.state = (uint8_t)A64_CPU_FETCH;
+  if (!require_condition(a64_machine_advance_cycles(
+                             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                             A64_OK,
+                         "game advances through one bounded PAL frame")) {
+    goto done;
+  }
+  if (!require_condition(memcmp(machine->bus.ram + UINT16_C(0x0400), title,
+                                sizeof(title)) == 0,
+                         "authored relay game draws its title before start")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "--game") == 0) {
+    if (!test_relay_game()) {
+      return 1;
+    }
+    (void)puts("native_prg_game: relay title passed");
+    return 0;
+  }
   if (!test_envelope_refusals() || !test_success_and_ceiling() ||
       !test_active_session_continuation()) {
     return 1;
