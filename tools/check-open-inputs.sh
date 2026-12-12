@@ -170,5 +170,5 @@ ctest --test-dir "$BUILD_DIR" --verbose --output-on-failure \
 if [ "$MODE" = '--desktop' ]; then
   SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure \
-      --timeout 45 -R '^desktop_play(_[[:alnum:]_]+)?$'
+      --timeout 45 -R '^desktop_play($|_)'
 fi
