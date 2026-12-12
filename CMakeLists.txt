@@ -224,6 +224,45 @@ if(BUILD_TESTING)
         COMMAND open_firmware_test --play "${A64_TEST_ROM_DIR}"
           "${A64_TRAIL_QUEST_PRG}")
       set_tests_properties(open_firmware_play PROPERTIES TIMEOUT 180)
+
+      if(A64_BUILD_SDL3)
+        add_executable(desktop_play_test tests/desktop_play.c)
+        target_link_libraries(desktop_play_test
+          PRIVATE admiral64_sdl3_frontend
+        )
+        add_dependencies(desktop_play_test trail_quest_prg)
+        add_test(NAME desktop_play
+          COMMAND desktop_play_test "${A64_TEST_ROM_DIR}"
+            "${A64_TRAIL_QUEST_PRG}")
+        set_tests_properties(desktop_play PROPERTIES
+          ENVIRONMENT
+            "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+          TIMEOUT 60
+        )
+
+        set(A64_DESKTOP_BAD_PRG
+          "${A64_TRAIL_QUEST_DIR}/malformed.prg")
+        file(WRITE "${A64_DESKTOP_BAD_PRG}" "bad")
+        add_test(NAME desktop_play_cli_missing_firmware
+          COMMAND "${CMAKE_COMMAND}"
+            "-DPLAYER=$<TARGET_FILE:admiral64-play>"
+            "-DFIRMWARE_DIR=${A64_TEST_ROM_DIR}/missing-firmware"
+            "-DPRG_PATH=${A64_TRAIL_QUEST_PRG}"
+            "-DEXPECTED_TEXT=BASIC ROM file"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_play_cli.cmake"
+        )
+        set_tests_properties(desktop_play_cli_missing_firmware PROPERTIES
+          TIMEOUT 20)
+        add_test(NAME desktop_play_cli_bad_prg
+          COMMAND "${CMAKE_COMMAND}"
+            "-DPLAYER=$<TARGET_FILE:admiral64-play>"
+            "-DFIRMWARE_DIR=${A64_TEST_ROM_DIR}"
+            "-DPRG_PATH=${A64_DESKTOP_BAD_PRG}"
+            "-DEXPECTED_TEXT=was refused"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_play_cli.cmake"
+        )
+        set_tests_properties(desktop_play_cli_bad_prg PROPERTIES TIMEOUT 20)
+      endif()
     endif()
   endif()
 endif()
