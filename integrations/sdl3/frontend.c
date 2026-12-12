@@ -95,15 +95,38 @@ static bool build_path(char *path, size_t path_capacity,
   return true;
 }
 
+static FILE *open_media_file(const char *path, const char *role,
+                             char *error, size_t error_capacity) {
+  SDL_PathInfo info;
+  FILE *file;
+  if (!SDL_GetPathInfo(path, &info)) {
+    (void)set_error(error, error_capacity,
+                    "%s file '%s' could not be opened: %s",
+                    role, path, SDL_GetError());
+    return NULL;
+  }
+  if (info.type != SDL_PATHTYPE_FILE) {
+    (void)set_error(error, error_capacity,
+                    "%s path '%s' must point to a regular file", role, path);
+    return NULL;
+  }
+  file = fopen(path, "rb");
+  if (file == NULL) {
+    (void)set_error(error, error_capacity,
+                    "%s file '%s' could not be opened: %s",
+                    role, path, strerror(errno));
+  }
+  return file;
+}
+
 static bool read_exact_file(const char *path, uint8_t *destination,
                             size_t expected_size, const char *role,
                             char *error, size_t error_capacity) {
-  FILE *file = fopen(path, "rb");
+  FILE *file = open_media_file(path, role, error, error_capacity);
   long file_size;
   size_t bytes_read;
   if (file == NULL) {
-    return set_error(error, error_capacity, "%s file '%s' could not be opened: %s",
-                     role, path, strerror(errno));
+    return false;
   }
   if (fseek(file, 0L, SEEK_END) != 0 || (file_size = ftell(file)) < 0L ||
       fseek(file, 0L, SEEK_SET) != 0) {
@@ -166,10 +189,9 @@ static bool read_prg_file(a64_sdl3_app *app, const char *prg_path,
   if (prg_path == NULL || prg_path[0] == '\0') {
     return set_error(error, error_capacity, "a PRG path is required");
   }
-  file = fopen(prg_path, "rb");
+  file = open_media_file(prg_path, "PRG", error, error_capacity);
   if (file == NULL) {
-    return set_error(error, error_capacity, "PRG file '%s' could not be opened: %s",
-                     prg_path, strerror(errno));
+    return false;
   }
   if (fseek(file, 0L, SEEK_END) != 0 || (file_size = ftell(file)) < 0L ||
       fseek(file, 0L, SEEK_SET) != 0) {
