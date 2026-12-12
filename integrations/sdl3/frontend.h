@@ -28,6 +28,8 @@ typedef struct a64_sdl3_app {
 
   a64_machine *machine;
   a64_input_state held_input;
+  uint8_t keyboard_joystick;
+  uint8_t gamepad_joystick;
   uint64_t run_release_cycle;
   uint64_t frames_rendered;
   uint64_t audio_samples_produced;
@@ -44,12 +46,15 @@ typedef struct a64_sdl3_app {
   SDL_Renderer *renderer;
   SDL_Texture *texture;
   SDL_AudioStream *audio_stream;
+  SDL_Gamepad *gamepad;
+  SDL_JoystickID gamepad_id;
   SDL_WindowID window_id;
 
   uint8_t frame_rgb24[A64_SDL3_FRAME_BYTES];
   bool sdl_initialized;
   bool running;
   bool input_dirty;
+  bool gamepad_focused;
   bool capture_rendered_pixels;
 } a64_sdl3_app;
 

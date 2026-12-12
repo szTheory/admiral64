@@ -335,6 +335,12 @@ static bool initialize_sdl(a64_sdl3_app *app, bool hidden_window,
     return set_error(error, error_capacity,
                      "SDL audio playback could not start: %s", SDL_GetError());
   }
+  app->gamepad_focused = (SDL_GetWindowFlags(app->window) &
+                          SDL_WINDOW_INPUT_FOCUS) != 0U;
+  if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Gamepad support unavailable: %s",
+                SDL_GetError());
+  }
   return true;
 }
 
@@ -382,6 +388,9 @@ void a64_sdl3_app_close(a64_sdl3_app *app) {
   if (app == NULL) {
     return;
   }
+  if (app->gamepad != NULL) {
+    SDL_CloseGamepad(app->gamepad);
+  }
   if (app->audio_stream != NULL) {
     SDL_DestroyAudioStream(app->audio_stream);
   }
@@ -414,6 +423,8 @@ bool a64_sdl3_app_restart(a64_sdl3_app *app, char *error,
                      SDL_GetError());
   }
   app->held_input = (a64_input_state){0};
+  app->keyboard_joystick = 0U;
+  app->gamepad_joystick = 0U;
   app->input_dirty = false;
   app->run_release_cycle = 0U;
   if (!boot_and_load(app, error, error_capacity)) {
@@ -432,9 +443,81 @@ static bool change_bit(uint8_t *value, uint8_t bit, bool down) {
   return *value != before;
 }
 
+static void combine_joystick(a64_sdl3_app *app) {
+  const uint8_t combined = (uint8_t)(app->keyboard_joystick |
+                                     app->gamepad_joystick);
+  if (app->held_input.joystick_port2 != combined) {
+    app->held_input.joystick_port2 = combined;
+    app->input_dirty = true;
+  }
+}
+
+static void open_gamepad(a64_sdl3_app *app, SDL_JoystickID id) {
+  if (app->gamepad == NULL) {
+    app->gamepad = SDL_OpenGamepad(id);
+    if (app->gamepad != NULL) {
+      app->gamepad_id = id;
+    }
+  }
+}
+
+static void remove_gamepad(a64_sdl3_app *app, SDL_JoystickID id) {
+  SDL_JoystickID *devices;
+  int count = 0;
+  int i;
+  if (app->gamepad == NULL || app->gamepad_id != id) {
+    return;
+  }
+  SDL_CloseGamepad(app->gamepad);
+  app->gamepad = NULL;
+  app->gamepad_id = 0U;
+  app->gamepad_joystick = 0U;
+  combine_joystick(app);
+  devices = SDL_GetGamepads(&count);
+  for (i = 0; devices != NULL && i < count && app->gamepad == NULL; ++i) {
+    if (devices[i] != id) {
+      open_gamepad(app, devices[i]);
+    }
+  }
+  SDL_free(devices);
+}
+
+static void update_gamepad_button(a64_sdl3_app *app,
+                                  const SDL_GamepadButtonEvent *button) {
+  uint8_t bit;
+  if (!app->running || !app->gamepad_focused || app->gamepad == NULL ||
+      button->which != app->gamepad_id) {
+    return;
+  }
+  switch (button->button) {
+  case SDL_GAMEPAD_BUTTON_DPAD_UP:
+    bit = UINT8_C(0x01);
+    break;
+  case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+    bit = UINT8_C(0x02);
+    break;
+  case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+    bit = UINT8_C(0x04);
+    break;
+  case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+    bit = UINT8_C(0x08);
+    break;
+  case SDL_GAMEPAD_BUTTON_SOUTH:
+    bit = UINT8_C(0x10);
+    break;
+  default:
+    return;
+  }
+  if (change_bit(&app->gamepad_joystick, bit,
+                 button->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) {
+    combine_joystick(app);
+  }
+}
+
 static void update_key(a64_sdl3_app *app, SDL_Scancode scancode, bool down) {
   a64_input_state next = app->held_input;
   bool changed = false;
+  next.joystick_port2 = app->keyboard_joystick;
   switch (scancode) {
   case SDL_SCANCODE_UP:
     changed = change_bit(&next.joystick_port2, UINT8_C(0x01), down);
@@ -473,13 +556,20 @@ static void update_key(a64_sdl3_app *app, SDL_Scancode scancode, bool down) {
     break;
   }
   if (changed) {
-    app->held_input = next;
-    app->input_dirty = true;
+    app->keyboard_joystick = next.joystick_port2;
+    next.joystick_port2 = (uint8_t)(app->keyboard_joystick |
+                                    app->gamepad_joystick);
+    if (memcmp(&app->held_input, &next, sizeof(next)) != 0) {
+      app->held_input = next;
+      app->input_dirty = true;
+    }
   }
 }
 
 static void release_all_input(a64_sdl3_app *app) {
   const a64_input_state neutral = {0};
+  app->keyboard_joystick = 0U;
+  app->gamepad_joystick = 0U;
   if (memcmp(&app->held_input, &neutral, sizeof(neutral)) != 0) {
     app->held_input = neutral;
     app->input_dirty = true;
@@ -505,9 +595,25 @@ bool a64_sdl3_app_poll_events(a64_sdl3_app *app, char *error,
       }
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
       if (event.window.windowID == 0U || event.window.windowID == app->window_id) {
-        release_all_input(app);
+        app->gamepad_focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        if (!app->gamepad_focused) {
+          release_all_input(app);
+        }
       }
+      break;
+    case SDL_EVENT_GAMEPAD_ADDED:
+      if (app->running) {
+        open_gamepad(app, event.gdevice.which);
+      }
+      break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+      remove_gamepad(app, event.gdevice.which);
+      break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+      update_gamepad_button(app, &event.gbutton);
       break;
     case SDL_EVENT_KEY_DOWN:
       if (event.key.windowID != 0U && event.key.windowID != app->window_id) {
