@@ -239,6 +239,14 @@ if(BUILD_TESTING)
             "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
           TIMEOUT 60
         )
+        add_test(NAME desktop_play_gamepad
+          COMMAND desktop_play_test "${A64_TEST_ROM_DIR}"
+            "${A64_TRAIL_QUEST_PRG}" --gamepad)
+        set_tests_properties(desktop_play_gamepad PROPERTIES
+          ENVIRONMENT
+            "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+          TIMEOUT 60
+        )
 
         set(A64_DESKTOP_BAD_PRG
           "${A64_TRAIL_QUEST_DIR}/malformed.prg")

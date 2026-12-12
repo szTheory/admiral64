@@ -24,6 +24,11 @@ static const uint8_t trail_win_codes[] = {
 static unsigned checks;
 static unsigned failures;
 
+typedef struct virtual_gamepad {
+  SDL_JoystickID id;
+  SDL_Joystick *joystick;
+} virtual_gamepad;
+
 static void check(bool condition, const char *description) {
   ++checks;
   (void)printf("%s: %s\n", condition ? "PASS" : "FAIL", description);
@@ -31,6 +36,9 @@ static void check(bool condition, const char *description) {
     ++failures;
   }
 }
+
+static bool process_frame(a64_sdl3_app *app, char *error,
+                          size_t error_capacity);
 
 static bool push_key(a64_sdl3_app *app, SDL_EventType type,
                      SDL_Scancode scancode) {
@@ -46,14 +54,234 @@ static bool push_key(a64_sdl3_app *app, SDL_EventType type,
   return SDL_PushEvent(&event);
 }
 
-static bool push_focus_lost(a64_sdl3_app *app) {
+static bool push_focus_event(a64_sdl3_app *app, SDL_EventType type) {
   SDL_Event event;
   SDL_zero(event);
-  event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
-  event.window.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+  event.type = type;
+  event.window.type = type;
   event.window.timestamp = SDL_GetTicksNS();
   event.window.windowID = app->window_id;
   return SDL_PushEvent(&event);
+}
+
+static bool attach_virtual_gamepad(virtual_gamepad *pad, const char *name,
+                                   char *error, size_t error_capacity) {
+  SDL_VirtualJoystickDesc description;
+  SDL_INIT_INTERFACE(&description);
+  description.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  description.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  description.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  description.axis_mask =
+      (Uint32)((UINT32_C(1) << (unsigned)SDL_GAMEPAD_AXIS_COUNT) -
+               UINT32_C(1));
+  description.button_mask =
+      (Uint32)((UINT32_C(1) << (unsigned)SDL_GAMEPAD_BUTTON_COUNT) -
+               UINT32_C(1));
+  description.name = name;
+  pad->id = SDL_AttachVirtualJoystick(&description);
+  if (pad->id == 0U) {
+    (void)snprintf(error, error_capacity,
+                   "virtual SDL gamepad attach failed: %s", SDL_GetError());
+    return false;
+  }
+  pad->joystick = SDL_OpenJoystick(pad->id);
+  if (pad->joystick == NULL) {
+    (void)snprintf(error, error_capacity,
+                   "virtual SDL joystick open failed: %s", SDL_GetError());
+    (void)SDL_DetachVirtualJoystick(pad->id);
+    pad->id = 0U;
+    return false;
+  }
+  return true;
+}
+
+static void close_virtual_gamepad(virtual_gamepad *pad) {
+  if (pad->joystick != NULL) {
+    SDL_CloseJoystick(pad->joystick);
+    pad->joystick = NULL;
+  }
+  if (pad->id != 0U) {
+    (void)SDL_DetachVirtualJoystick(pad->id);
+    pad->id = 0U;
+  }
+}
+
+static bool set_virtual_button(virtual_gamepad *pad,
+                               SDL_GamepadButton button, bool down,
+                               char *error, size_t error_capacity) {
+  if (pad->joystick == NULL ||
+      !SDL_SetJoystickVirtualButton(pad->joystick, (int)button, down)) {
+    (void)snprintf(error, error_capacity,
+                   "virtual SDL gamepad button update failed: %s",
+                   SDL_GetError());
+    return false;
+  }
+  SDL_UpdateJoysticks();
+  return true;
+}
+
+static bool update_virtual_button(virtual_gamepad *pad,
+                                 SDL_GamepadButton button, bool down,
+                                 a64_sdl3_app *app, char *error,
+                                 size_t error_capacity) {
+  return set_virtual_button(pad, button, down, error, error_capacity) &&
+         a64_sdl3_app_poll_events(app, error, error_capacity);
+}
+
+static bool update_virtual_button_and_process(
+    virtual_gamepad *pad, SDL_GamepadButton button, bool down,
+    a64_sdl3_app *app, char *error, size_t error_capacity) {
+  return set_virtual_button(pad, button, down, error, error_capacity) &&
+         process_frame(app, error, error_capacity);
+}
+
+static bool check_gamepad_mapping(a64_sdl3_app *app, virtual_gamepad *pad,
+                                  SDL_GamepadButton button, uint8_t mask,
+                                  char *error, size_t error_capacity) {
+  bool pressed;
+  bool released;
+  if (!update_virtual_button(pad, button, true, app, error, error_capacity)) {
+    return false;
+  }
+  pressed = (app->held_input.joystick_port2 & mask) != 0U;
+  if (!update_virtual_button(pad, button, false, app, error, error_capacity)) {
+    return false;
+  }
+  released = (app->held_input.joystick_port2 & mask) == 0U;
+  return pressed && released;
+}
+
+static bool prepare_gamepad(a64_sdl3_app *app, virtual_gamepad *pad,
+                            char *error, size_t error_capacity) {
+  bool started;
+  if (!push_focus_event(app, SDL_EVENT_WINDOW_FOCUS_GAINED) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "window focus-gain event failed: %s\n", error);
+    return false;
+  }
+  started = attach_virtual_gamepad(pad, "Admiral64 test gamepad", error,
+                                   error_capacity);
+  if (!started) {
+    (void)fprintf(stderr, "%s\n", error);
+    return false;
+  }
+  SDL_UpdateJoysticks();
+  if (!a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "virtual gamepad add event failed: %s\n", error);
+    return false;
+  }
+  check(app->gamepad != NULL && app->gamepad_id == pad->id,
+        "SDL opened the attached mapped virtual gamepad");
+  if (app->gamepad == NULL || app->gamepad_id != pad->id) {
+    return false;
+  }
+  check(check_gamepad_mapping(app, pad, SDL_GAMEPAD_BUTTON_DPAD_UP,
+                              UINT8_C(0x01), error, error_capacity) &&
+            check_gamepad_mapping(app, pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+                                  UINT8_C(0x02), error, error_capacity) &&
+            check_gamepad_mapping(app, pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+                                  UINT8_C(0x04), error, error_capacity) &&
+            check_gamepad_mapping(app, pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+                                  UINT8_C(0x08), error, error_capacity) &&
+            check_gamepad_mapping(app, pad, SDL_GAMEPAD_BUTTON_SOUTH,
+                                  UINT8_C(0x10), error, error_capacity),
+        "virtual gamepad D-pad and south button map to port 2 bits");
+  if (failures != 0U) {
+    return false;
+  }
+
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true, app,
+                             error, error_capacity) ||
+      !push_key(app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RIGHT) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "keyboard and gamepad overlap failed: %s\n", error);
+    return false;
+  }
+  check(app->held_input.joystick_port2 == UINT8_C(0x08),
+        "keyboard and gamepad can hold the same direction together");
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false, app,
+                             error, error_capacity)) {
+    return false;
+  }
+  check(app->held_input.joystick_port2 == UINT8_C(0x08),
+        "releasing the gamepad keeps an overlapping keyboard direction held");
+  if (!push_key(app, SDL_EVENT_KEY_UP, SDL_SCANCODE_RIGHT) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "overlap keyboard release failed: %s\n", error);
+    return false;
+  }
+  check(app->held_input.joystick_port2 == 0U,
+        "releasing both overlapping sources clears the direction");
+
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true, app,
+                             error, error_capacity) ||
+      !push_key(app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_LEFT) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "held disconnect setup failed: %s\n", error);
+    return false;
+  }
+  close_virtual_gamepad(pad);
+  if (!a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "virtual gamepad removal event failed: %s\n", error);
+    return false;
+  }
+  check(app->gamepad == NULL && app->gamepad_joystick == 0U &&
+            app->held_input.joystick_port2 == UINT8_C(0x04),
+        "disconnect clears held gamepad input while preserving keyboard input");
+  if (!push_key(app, SDL_EVENT_KEY_UP, SDL_SCANCODE_LEFT) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "disconnect keyboard release failed: %s\n", error);
+    return false;
+  }
+  check(app->held_input.joystick_port2 == 0U,
+        "disconnect leaves no stale direction after keyboard release");
+
+  if (!attach_virtual_gamepad(pad, "Admiral64 replacement gamepad", error,
+                              error_capacity)) {
+    (void)fprintf(stderr, "%s\n", error);
+    return false;
+  }
+  SDL_UpdateJoysticks();
+  if (!a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "replacement gamepad add event failed: %s\n", error);
+    return false;
+  }
+  check(app->gamepad != NULL && app->gamepad_id == pad->id,
+        "SDL opens a replacement gamepad after the active device disconnects");
+  if (app->gamepad == NULL || app->gamepad_id != pad->id) {
+    return false;
+  }
+
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true, app,
+                             error, error_capacity) ||
+      !push_focus_event(app, SDL_EVENT_WINDOW_FOCUS_LOST) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "focus-loss lifecycle failed: %s\n", error);
+    return false;
+  }
+  check(app->held_input.joystick_port2 == 0U &&
+            app->gamepad_joystick == 0U,
+        "focus loss clears a held gamepad direction");
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false, app,
+                             error, error_capacity) ||
+      !push_focus_event(app, SDL_EVENT_WINDOW_FOCUS_GAINED) ||
+      !a64_sdl3_app_poll_events(app, error, error_capacity)) {
+    (void)fprintf(stderr, "focus-gain lifecycle failed: %s\n", error);
+    return false;
+  }
+  check(app->held_input.joystick_port2 == 0U,
+        "focus gain stays neutral until the gamepad sends a fresh press");
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_SOUTH, true, app,
+                             error, error_capacity)) {
+    return false;
+  }
+  check((app->held_input.joystick_port2 & UINT8_C(0x10)) != 0U,
+        "a fresh gamepad press is accepted after focus returns");
+  if (!update_virtual_button(pad, SDL_GAMEPAD_BUTTON_SOUTH, false, app,
+                             error, error_capacity)) {
+    return false;
+  }
+  return true;
 }
 
 static bool process_frame(a64_sdl3_app *app, char *error,
@@ -267,7 +495,9 @@ static bool release_and_process(a64_sdl3_app *app, SDL_Scancode scancode,
 
 int main(int argc, char **argv) {
   a64_sdl3_app app;
+  virtual_gamepad gamepad = {0U, NULL};
   char error[512] = {0};
+  bool gamepad_mode = false;
   uint64_t start_ns;
   uint64_t title_hash;
   uint64_t title_text_hash;
@@ -280,9 +510,17 @@ int main(int argc, char **argv) {
   size_t final_queue_bytes;
   unsigned wait;
 
-  if (argc != 3) {
+  if (argc == 4 && strcmp(argv[3], "--gamepad") == 0) {
+    gamepad_mode = true;
+  } else if (argc != 3) {
     (void)fprintf(stderr,
-                  "Usage: desktop_play_test FIRMWARE_DIRECTORY TRAIL_QUEST.PRG\n");
+                  "Usage: desktop_play_test FIRMWARE_DIRECTORY TRAIL_QUEST.PRG [--gamepad]\n");
+    return EXIT_FAILURE;
+  }
+  if (gamepad_mode &&
+      !SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1")) {
+    (void)fprintf(stderr, "gamepad background event hint failed: %s\n",
+                  SDL_GetError());
     return EXIT_FAILURE;
   }
   start_ns = SDL_GetTicksNS();
@@ -291,6 +529,11 @@ int main(int argc, char **argv) {
     (void)fprintf(stderr, "desktop_play_test: %s\n", error);
     a64_sdl3_app_close(&app);
     return EXIT_FAILURE;
+  }
+
+  if (gamepad_mode && !prepare_gamepad(&app, &gamepad, error, sizeof(error))) {
+    failures += 1U;
+    goto done;
   }
 
   check(check_joystick_mapping(&app, SDL_SCANCODE_UP, UINT8_C(0x01)) &&
@@ -307,15 +550,17 @@ int main(int argc, char **argv) {
             check_key_mapping(&app, SDL_SCANCODE_D, 2U, UINT8_C(0x04)),
         "SDL Return, Space and WASD map to guest keyboard matrix rows");
 
-  if (!push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RIGHT) ||
-      !a64_sdl3_app_poll_events(&app, error, sizeof(error)) ||
-      !push_focus_lost(&app) ||
-      !a64_sdl3_app_poll_events(&app, error, sizeof(error))) {
-    (void)fprintf(stderr, "focus-loss event failed: %s\n", error);
-    failures += 1U;
-  } else {
-    check(app.held_input.joystick_port2 == 0U,
-          "window focus loss releases every held host input");
+  if (!gamepad_mode) {
+    if (!push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RIGHT) ||
+        !a64_sdl3_app_poll_events(&app, error, sizeof(error)) ||
+        !push_focus_event(&app, SDL_EVENT_WINDOW_FOCUS_LOST) ||
+        !a64_sdl3_app_poll_events(&app, error, sizeof(error))) {
+      (void)fprintf(stderr, "focus-loss event failed: %s\n", error);
+      failures += 1U;
+    } else {
+      check(app.held_input.joystick_port2 == 0U,
+            "window focus loss releases every held host input");
+    }
   }
 
   if (!advance_startup(&app, error, sizeof(error)) ||
@@ -330,9 +575,19 @@ int main(int argc, char **argv) {
   check(title_text_hash != 0U,
         "SDL presentation shows the Trail Quest title after guest BASIC RUN");
 
-  if (!press_and_process(&app, SDL_SCANCODE_LCTRL, error, sizeof(error)) ||
+  if ((gamepad_mode
+           ? !update_virtual_button_and_process(
+                 &gamepad, SDL_GAMEPAD_BUTTON_SOUTH, true, &app, error,
+                 sizeof(error))
+           : !press_and_process(&app, SDL_SCANCODE_LCTRL, error,
+                                sizeof(error))) ||
       !process_frame(&app, error, sizeof(error)) ||
-      !release_and_process(&app, SDL_SCANCODE_LCTRL, error, sizeof(error)) ||
+      (gamepad_mode
+           ? !update_virtual_button_and_process(
+                 &gamepad, SDL_GAMEPAD_BUTTON_SOUTH, false, &app, error,
+                 sizeof(error))
+           : !release_and_process(&app, SDL_SCANCODE_LCTRL, error,
+                                  sizeof(error))) ||
       !wait_for_visual(&app, playfield_is_visible, 12U, error, sizeof(error))) {
     (void)fprintf(stderr, "Trail Quest fire start failed: %s\n", error);
     failures += 1U;
@@ -343,9 +598,19 @@ int main(int argc, char **argv) {
             player_visible_at(&app, 20U),
         "SDL port 2 fire press and release shows the player glyph");
 
-  if (!press_and_process(&app, SDL_SCANCODE_RIGHT, error, sizeof(error)) ||
+  if ((gamepad_mode
+           ? !update_virtual_button_and_process(
+                 &gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true, &app, error,
+                 sizeof(error))
+           : !press_and_process(&app, SDL_SCANCODE_RIGHT, error,
+                                sizeof(error))) ||
       !process_frame(&app, error, sizeof(error)) ||
-      !release_and_process(&app, SDL_SCANCODE_RIGHT, error, sizeof(error))) {
+      (gamepad_mode
+           ? !update_virtual_button_and_process(
+                 &gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false, &app, error,
+                 sizeof(error))
+           : !release_and_process(&app, SDL_SCANCODE_RIGHT, error,
+                                  sizeof(error)))) {
     (void)fprintf(stderr, "first Trail Quest move failed: %s\n", error);
     failures += 1U;
     goto done;
@@ -372,9 +637,14 @@ int main(int argc, char **argv) {
   check(player_visible_at(&app, 21U),
         "released Right leaves the player at the same rendered cell");
 
-  if (!push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RIGHT) ||
+  if ((gamepad_mode
+           ? !update_virtual_button_and_process(
+                 &gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true, &app, error,
+                 sizeof(error))
+           : !push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_RIGHT)) ||
       !process_frame(&app, error, sizeof(error)) ||
-      !process_frame(&app, error, sizeof(error)) || !push_focus_lost(&app) ||
+      !process_frame(&app, error, sizeof(error)) ||
+      !push_focus_event(&app, SDL_EVENT_WINDOW_FOCUS_LOST) ||
       !process_frame(&app, error, sizeof(error))) {
     (void)fprintf(stderr, "focus-loss move failed: %s\n", error);
     failures += 1U;
@@ -406,7 +676,12 @@ int main(int argc, char **argv) {
                              (unsigned)sizeof(trail_win_codes)) == win_region,
         "released controls preserve the visible win state");
 
-  if (!push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_F5) ||
+  if ((gamepad_mode &&
+       (!push_focus_event(&app, SDL_EVENT_WINDOW_FOCUS_GAINED) ||
+        !a64_sdl3_app_poll_events(&app, error, sizeof(error)) ||
+        !update_virtual_button(&gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true,
+                               &app, error, sizeof(error)))) ||
+      !push_key(&app, SDL_EVENT_KEY_DOWN, SDL_SCANCODE_F5) ||
       !a64_sdl3_app_poll_events(&app, error, sizeof(error))) {
     (void)fprintf(stderr, "F5 restart event failed: %s\n", error);
     failures += 1U;
@@ -415,6 +690,32 @@ int main(int argc, char **argv) {
   check(SDL_GetAudioStreamQueued(app.audio_stream) == 0 &&
             app.held_input.joystick_port2 == 0U,
         "F5 clears queued PCM and held input before cold reboot");
+  if (gamepad_mode) {
+    SDL_UpdateJoysticks();
+    if (!a64_sdl3_app_poll_events(&app, error, sizeof(error))) {
+      (void)fprintf(stderr, "held gamepad update after F5 failed: %s\n", error);
+      failures += 1U;
+      goto done;
+    }
+    check(app.held_input.joystick_port2 == 0U,
+          "F5 does not restore a gamepad button that stayed physically held");
+    if (!update_virtual_button(&gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false,
+                               &app, error, sizeof(error)) ||
+        !update_virtual_button(&gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true,
+                               &app, error, sizeof(error))) {
+      (void)fprintf(stderr, "post-F5 gamepad fresh press failed: %s\n", error);
+      failures += 1U;
+      goto done;
+    }
+    check((app.held_input.joystick_port2 & UINT8_C(0x08)) != 0U,
+          "F5 accepts a fresh gamepad press after release");
+    if (!update_virtual_button(&gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false,
+                               &app, error, sizeof(error))) {
+      (void)fprintf(stderr, "post-F5 gamepad release failed: %s\n", error);
+      failures += 1U;
+      goto done;
+    }
+  }
   if (!advance_startup(&app, error, sizeof(error)) ||
       !wait_for_visual(&app, title_is_visible, 20U, error, sizeof(error))) {
     (void)fprintf(stderr, "F5 BASIC RUN title failed: %s\n", error);
@@ -444,12 +745,14 @@ done:
   final_frames = app.frames_rendered;
   final_pcm_samples = app.audio_samples_produced;
   final_queue_bytes = app.max_queued_audio_bytes;
+  close_virtual_gamepad(&gamepad);
   a64_sdl3_app_close(&app);
   check(app.machine == NULL && app.prg == NULL && app.window == NULL &&
             app.audio_stream == NULL && app.rendered_pixels == NULL,
         "SDL, machine and owned media cleanup completed");
-  (void)printf("desktop_play: checks=%u failures=%u frames=%" PRIu64
+  (void)printf("desktop_play%s: checks=%u failures=%u frames=%" PRIu64
                " pcm_samples=%" PRIu64 " max_queue_bytes=%zu\n",
+               gamepad_mode ? "_gamepad" : "",
                checks, failures, final_frames, final_pcm_samples,
                final_queue_bytes);
   return failures == 0U ? EXIT_SUCCESS : EXIT_FAILURE;
