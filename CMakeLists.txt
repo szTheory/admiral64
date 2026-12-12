@@ -9,12 +9,52 @@ include(CTest)
 
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
   "External pinned firmware directory for opt-in Open ROM tests")
+option(A64_BUILD_LIBRETRO "Build the opt-in Linux x86_64 libretro core" OFF)
 
 add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
+
+if(A64_BUILD_LIBRETRO)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+     NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    message(FATAL_ERROR "A64_BUILD_LIBRETRO requires Linux x86_64")
+  endif()
+
+  set_target_properties(admiral64_machine PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
+  add_library(admiral64_libretro MODULE
+    integrations/libretro/admiral64_adapter.c)
+  target_include_directories(admiral64_libretro PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro")
+  target_link_libraries(admiral64_libretro PRIVATE admiral64::machine)
+  target_compile_definitions(admiral64_libretro PRIVATE _POSIX_C_SOURCE=200809L)
+  target_compile_options(admiral64_libretro PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_options(admiral64_libretro PRIVATE
+    "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro/libretro.exports")
+  set_target_properties(admiral64_libretro PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "admiral64_libretro"
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES)
+
+  if(BUILD_TESTING)
+    add_executable(libretro_abi_test tests/libretro_abi.c)
+    target_include_directories(libretro_abi_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(libretro_abi_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(libretro_abi_test PRIVATE "${CMAKE_DL_LIBS}")
+    if(A64_TEST_ROM_DIR)
+      add_test(NAME libretro_abi_tracer
+        COMMAND libretro_abi_test tracer
+          "$<TARGET_FILE:admiral64_libretro>" "${A64_TEST_ROM_DIR}")
+      set_tests_properties(libretro_abi_tracer PROPERTIES TIMEOUT 45)
+    endif()
+  endif()
+endif()
 
 if(BUILD_TESTING)
   add_executable(pal_diagnostic_test tests/pal_diagnostic.c)

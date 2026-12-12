@@ -3,15 +3,18 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
-TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-open-inputs.XXXXXX")
+TASK_ROOT=
+CLEAN_TASK_ROOT=1
 
 cleanup() {
   result=$?
-  rm -rf "$TASK_ROOT"
-  if [ -e "$TASK_ROOT" ]; then
-    printf 'check-open-inputs: failed to remove task root %s\n' \
-      "$TASK_ROOT" >&2
-    exit 1
+  if [ "$CLEAN_TASK_ROOT" -eq 1 ]; then
+    rm -rf "$TASK_ROOT"
+    if [ -e "$TASK_ROOT" ]; then
+      printf 'check-open-inputs: failed to remove task root %s\n' \
+        "$TASK_ROOT" >&2
+      exit 1
+    fi
   fi
   exit "$result"
 }
@@ -23,11 +26,24 @@ fail() {
   exit 1
 }
 
-[ "$#" -eq 1 ] || fail 'usage: tools/check-open-inputs.sh --boot|--play'
+[ "$#" -ge 1 ] || fail 'usage: tools/check-open-inputs.sh --boot|--play|--stage DIR'
 MODE=$1
 case "$MODE" in
-  --boot|--play) ;;
-  *) fail 'usage: tools/check-open-inputs.sh --boot|--play' ;;
+  --boot|--play)
+    [ "$#" -eq 1 ] || fail 'usage: tools/check-open-inputs.sh --boot|--play'
+    TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-open-inputs.XXXXXX")
+    ;;
+  --stage)
+    [ "$#" -eq 2 ] || fail 'usage: tools/check-open-inputs.sh --stage DIR'
+    TASK_ROOT=$2
+    [ -n "$TASK_ROOT" ] || fail 'stage directory must not be empty'
+    mkdir -p "$TASK_ROOT"
+    if [ -n "$(find "$TASK_ROOT" -mindepth 1 -print -quit)" ]; then
+      fail "stage directory must be empty: $TASK_ROOT"
+    fi
+    CLEAN_TASK_ROOT=0
+    ;;
+  *) fail 'usage: tools/check-open-inputs.sh --boot|--play|--stage DIR' ;;
 esac
 
 OPEN_ROMS_COMMIT=ad178dbe4d48cd6a317737a8e0e7e662f7e33d32
@@ -81,6 +97,20 @@ if [ "$MODE" = '--play' ]; then
   fetch_asset snake.prg 4512 \
     f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
     https://www.cehost.com/snake/snake.prg
+fi
+
+if [ "$MODE" = '--stage' ]; then
+  fetch_asset snake.prg 4512 \
+    f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
+    https://www.cehost.com/snake/snake.prg
+  actual_files=$(find "$TASK_ROOT" -mindepth 1 -maxdepth 1 -type f \
+    -print | sed "s|^$TASK_ROOT/||" | LC_ALL=C sort)
+  expected_files=$(printf '%s\n' basic_generic.rom chargen_openroms.rom \
+    kernal_generic.rom snake.prg | LC_ALL=C sort)
+  [ "$actual_files" = "$expected_files" ] || \
+    fail 'staged directory does not contain exactly the four pinned input files'
+  printf 'check-open-inputs: staged verified inputs in %s\n' "$TASK_ROOT"
+  exit 0
 fi
 
 BUILD_DIR="$TASK_ROOT/build"
