@@ -3,12 +3,23 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
-TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-open-inputs.XXXXXX")
+TASK_ROOT=
+STAGE_IN_PROGRESS=
+
+remove_incomplete_stage() {
+  for asset in basic_generic.rom kernal_generic.rom chargen_openroms.rom snake.prg; do
+    rm -f "$STAGE_IN_PROGRESS/$asset"
+  done
+  rmdir "$STAGE_IN_PROGRESS" || :
+}
 
 cleanup() {
   result=$?
-  rm -rf "$TASK_ROOT"
-  if [ -e "$TASK_ROOT" ]; then
+  [ -z "$STAGE_IN_PROGRESS" ] || remove_incomplete_stage
+  if [ -n "$TASK_ROOT" ]; then
+    rm -rf "$TASK_ROOT"
+  fi
+  if [ -n "$TASK_ROOT" ] && [ -e "$TASK_ROOT" ]; then
     printf 'check-open-inputs: failed to remove task root %s\n' \
       "$TASK_ROOT" >&2
     exit 1
@@ -23,12 +34,23 @@ fail() {
   exit 1
 }
 
-[ "$#" -eq 1 ] || fail 'usage: tools/check-open-inputs.sh --boot|--play'
-MODE=$1
+USAGE='usage: tools/check-open-inputs.sh --boot|--play|--desktop|--stage NEW_DIR'
+MODE=${1:-}
 case "$MODE" in
-  --boot|--play) ;;
-  *) fail 'usage: tools/check-open-inputs.sh --boot|--play' ;;
+  --boot|--play|--desktop) [ "$#" -eq 1 ] || fail "$USAGE" ;;
+  --stage)
+    [ "$#" -eq 2 ] && [ -n "$2" ] || fail "$USAGE"
+    case "$2" in
+      /*) STAGE_DIR=$2 ;;
+      *) STAGE_DIR="./$2" ;;
+    esac
+    if [ -e "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ]; then
+      fail "stage directory already exists: $STAGE_DIR"
+    fi
+    ;;
+  *) fail "$USAGE" ;;
 esac
+TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-open-inputs.XXXXXX")
 
 OPEN_ROMS_COMMIT=ad178dbe4d48cd6a317737a8e0e7e662f7e33d32
 ASSET_URL=https://raw.githubusercontent.com/MEGA65/open-roms/$OPEN_ROMS_COMMIT/bin
@@ -77,23 +99,37 @@ fetch_asset chargen_openroms.rom 4096 \
   5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7 \
   "$ASSET_URL/chargen_openroms.rom"
 
-if [ "$MODE" = '--play' ]; then
+if [ "$MODE" != '--boot' ]; then
   fetch_asset snake.prg 4512 \
     f1900d0ba2999c5b643654d3de4fcbbf3e6e8c66c10a8b9737d244870de6d3a9 \
     https://www.cehost.com/snake/snake.prg
 fi
 
+if [ "$MODE" = '--stage' ]; then
+  mkdir -m 700 "$STAGE_DIR" || fail "could not create stage directory: $STAGE_DIR"
+  STAGE_IN_PROGRESS=$STAGE_DIR
+  cp "$TASK_ROOT/basic_generic.rom" "$TASK_ROOT/kernal_generic.rom" \
+    "$TASK_ROOT/chargen_openroms.rom" "$TASK_ROOT/snake.prg" "$STAGE_DIR/"
+  STAGE_IN_PROGRESS=
+  printf 'check-open-inputs: staged pinned inputs in %s\n' "$STAGE_DIR"
+  exit 0
+fi
+
 CALLER_SENTINEL='preserve caller-owned trail_quest.c'
-if [ "$MODE" = '--play' ]; then
+if [ "$MODE" != '--boot' ]; then
   printf '%s\n' "$CALLER_SENTINEL" > "$TASK_ROOT/trail_quest.c"
 fi
 
 BUILD_DIR="$TASK_ROOT/build"
+set --
+if [ "$MODE" = '--desktop' ]; then
+  set -- -DA64_BUILD_SDL3=ON
+fi
 cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" \
-  -DCMAKE_BUILD_TYPE=Debug -DA64_TEST_ROM_DIR="$TASK_ROOT"
+  -DCMAKE_BUILD_TYPE=Debug -DA64_TEST_ROM_DIR="$TASK_ROOT" "$@"
 cmake --build "$BUILD_DIR" --parallel 2
 
-if [ "$MODE" = '--play' ]; then
+if [ "$MODE" != '--boot' ]; then
   [ "$(cat "$TASK_ROOT/trail_quest.c")" = "$CALLER_SENTINEL" ] || \
     fail 'CMake changed the caller-owned trail_quest.c in the ROM directory'
   CL65_EXECUTABLE=$(sed -n \
@@ -130,3 +166,9 @@ TOTAL=$(printf '%s\n' "$SELECTED" | \
 
 ctest --test-dir "$BUILD_DIR" --verbose --output-on-failure \
   --timeout 180 -R "$TEST_REGEX"
+
+if [ "$MODE" = '--desktop' ]; then
+  SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure \
+      --timeout 45 -R '^desktop_play(_[[:alnum:]_]+)?$'
+fi
