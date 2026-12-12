@@ -5478,24 +5478,17 @@ static int read_exact_file(const char *directory, const char *name,
   return 1;
 }
 
-static int read_bounded_file(const char *directory, const char *name,
-                             uint8_t *destination, size_t capacity,
-                             size_t *out_size) {
-  char path[4096];
+static int read_bounded_path(const char *path, uint8_t *destination,
+                             size_t capacity, size_t *out_size) {
   FILE *file;
   size_t bytes;
-  int path_length;
   int extra;
   if (out_size == NULL) {
     return 0;
   }
-  path_length = snprintf(path, sizeof(path), "%s/%s", directory, name);
-  if (path_length < 0 || (size_t)path_length >= sizeof(path)) {
-    return 0;
-  }
   file = fopen(path, "rb");
   if (file == NULL) {
-    (void)fprintf(stderr, "FAIL: cannot open fixture file %s\n", name);
+    (void)fprintf(stderr, "FAIL: cannot open fixture file %s\n", path);
     return 0;
   }
   bytes = fread(destination, 1U, capacity, file);
@@ -5507,7 +5500,7 @@ static int read_bounded_file(const char *directory, const char *name,
         extra != EOF) {
       (void)fprintf(stderr,
                     "FAIL: fixture file %s is empty or exceeds %zu bytes\n",
-                    name, capacity);
+                    path, capacity);
       return 0;
     }
   }
@@ -6582,7 +6575,8 @@ static int trail_observations_equal(const trail_observation *left,
          left->win_visible == right->win_visible;
 }
 
-static int run_trail_variant(const char *directory, int directed,
+static int run_trail_variant(const char *directory,
+                             const char *trail_prg_path, int directed,
                              uint64_t partition_cycles,
                              trail_observation *out_first_move,
                              trail_observation *out_goal) {
@@ -6609,8 +6603,8 @@ static int run_trail_variant(const char *directory, int directed,
                        sizeof(kernal)) ||
       !read_exact_file(directory, "chargen_openroms.rom", character,
                        sizeof(character)) ||
-      !read_bounded_file(directory, "trail_quest.prg", trail_prg,
-                         sizeof(trail_prg), &trail_prg_size)) {
+      !read_bounded_path(trail_prg_path, trail_prg, sizeof(trail_prg),
+                         &trail_prg_size)) {
     return 0;
   }
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
@@ -6720,7 +6714,8 @@ done:
   return ok;
 }
 
-static int test_trail_quest(const char *directory) {
+static int test_trail_quest(const char *directory,
+                            const char *trail_prg_path) {
   trail_observation neutral_first;
   trail_observation neutral_goal;
   trail_observation directed_first;
@@ -6728,11 +6723,12 @@ static int test_trail_quest(const char *directory) {
   trail_observation replay_first;
   trail_observation replay_goal;
   const uint64_t frame_cycles = (uint64_t)A64_PAL_CYCLES_PER_FRAME;
-  if (!run_trail_variant(directory, 0, frame_cycles, &neutral_first,
-                         &neutral_goal) ||
-      !run_trail_variant(directory, 1, frame_cycles, &directed_first,
-                         &directed_goal) ||
-      !run_trail_variant(directory, 1, frame_cycles / 4U + 1U, &replay_first,
+  if (!run_trail_variant(directory, trail_prg_path, 0, frame_cycles,
+                         &neutral_first, &neutral_goal) ||
+      !run_trail_variant(directory, trail_prg_path, 1, frame_cycles,
+                         &directed_first, &directed_goal) ||
+      !run_trail_variant(directory, trail_prg_path, 1,
+                         frame_cycles / 4U + 1U, &replay_first,
                          &replay_goal)) {
     return 0;
   }
@@ -6765,7 +6761,7 @@ static int test_trail_quest(const char *directory) {
   return 1;
 }
 
-static int test_play(const char *directory) {
+static int test_play(const char *directory, const char *trail_prg_path) {
   snake_observation keyboard;
   snake_observation keyboard_control;
   snake_observation keyboard_replay;
@@ -6809,7 +6805,7 @@ static int test_play(const char *directory) {
                keyboard.head_x, keyboard.head_y, joystick.head_x,
                joystick.head_y, keyboard.frame_count,
                keyboard.audio_samples);
-  return test_trail_quest(directory);
+  return test_trail_quest(directory, trail_prg_path);
 }
 
 static int frame_pixel_is(const uint8_t *frame, uint32_t x, uint32_t y,
@@ -7954,11 +7950,11 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--typing") == 0) {
     return test_typing(argv[2]) != 0 ? 0 : 1;
   }
-  if (argc == 3 && strcmp(argv[1], "--play") == 0) {
-    return test_play(argv[2]) != 0 ? 0 : 1;
+  if (argc == 4 && strcmp(argv[1], "--play") == 0) {
+    return test_play(argv[2], argv[3]) != 0 ? 0 : 1;
   }
   (void)fprintf(stderr,
-                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY | --play ROM_DIRECTORY\n",
+                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY | --play ROM_DIRECTORY TRAIL_QUEST_PRG\n",
                 argv[0]);
   return 2;
 }

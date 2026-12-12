@@ -178,17 +178,20 @@ if(BUILD_TESTING)
   if(A64_TEST_ROM_DIR)
     find_program(A64_CL65_EXECUTABLE NAMES cl65)
     if(A64_CL65_EXECUTABLE)
-      set(A64_TRAIL_QUEST_PRG "${A64_TEST_ROM_DIR}/trail_quest.prg")
+      set(A64_TRAIL_QUEST_DIR "${CMAKE_CURRENT_BINARY_DIR}/trail_quest_fixture")
+      set(A64_TRAIL_QUEST_SOURCE "${A64_TRAIL_QUEST_DIR}/trail_quest.c")
+      set(A64_TRAIL_QUEST_PRG "${A64_TRAIL_QUEST_DIR}/trail_quest.prg")
+      file(MAKE_DIRECTORY "${A64_TRAIL_QUEST_DIR}")
       add_custom_command(
         OUTPUT "${A64_TRAIL_QUEST_PRG}"
-        COMMAND "${CMAKE_COMMAND}" -E copy
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trail_quest.c"
-          "${A64_TEST_ROM_DIR}/trail_quest.c"
+          "${A64_TRAIL_QUEST_SOURCE}"
         COMMAND "${A64_CL65_EXECUTABLE}" -t c64 -Oirs
           -o "${A64_TRAIL_QUEST_PRG}"
           trail_quest.c
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trail_quest.c"
-        WORKING_DIRECTORY "${A64_TEST_ROM_DIR}"
+        WORKING_DIRECTORY "${A64_TRAIL_QUEST_DIR}"
         VERBATIM
       )
       add_custom_target(trail_quest_prg DEPENDS "${A64_TRAIL_QUEST_PRG}")
@@ -202,7 +205,8 @@ if(BUILD_TESTING)
     set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)
     if(A64_CL65_EXECUTABLE)
       add_test(NAME open_firmware_play
-        COMMAND open_firmware_test --play "${A64_TEST_ROM_DIR}")
+        COMMAND open_firmware_test --play "${A64_TEST_ROM_DIR}"
+          "${A64_TRAIL_QUEST_PRG}")
       set_tests_properties(open_firmware_play PROPERTIES TIMEOUT 180)
     endif()
   endif()

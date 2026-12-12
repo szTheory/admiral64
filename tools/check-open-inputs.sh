@@ -83,12 +83,19 @@ if [ "$MODE" = '--play' ]; then
     https://www.cehost.com/snake/snake.prg
 fi
 
+CALLER_SENTINEL='preserve caller-owned trail_quest.c'
+if [ "$MODE" = '--play' ]; then
+  printf '%s\n' "$CALLER_SENTINEL" > "$TASK_ROOT/trail_quest.c"
+fi
+
 BUILD_DIR="$TASK_ROOT/build"
 cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Debug -DA64_TEST_ROM_DIR="$TASK_ROOT"
 cmake --build "$BUILD_DIR" --parallel 2
 
 if [ "$MODE" = '--play' ]; then
+  [ "$(cat "$TASK_ROOT/trail_quest.c")" = "$CALLER_SENTINEL" ] || \
+    fail 'CMake changed the caller-owned trail_quest.c in the ROM directory'
   CL65_EXECUTABLE=$(sed -n \
     's/^A64_CL65_EXECUTABLE:FILEPATH=//p' "$BUILD_DIR/CMakeCache.txt" |
       sed -n '1p')
@@ -96,7 +103,7 @@ if [ "$MODE" = '--play' ]; then
     fail 'cc65 cl65 is required to compile the Trail Quest play fixture'
   CL65_VERSION=$("$CL65_EXECUTABLE" --version 2>&1 | sed -n '1p')
   [ -n "$CL65_VERSION" ] || fail 'could not read cc65 cl65 version'
-  TRAIL_QUEST_PRG="$TASK_ROOT/trail_quest.prg"
+  TRAIL_QUEST_PRG="$BUILD_DIR/trail_quest_fixture/trail_quest.prg"
   [ -f "$TRAIL_QUEST_PRG" ] || \
     fail 'CMake did not produce the Trail Quest PRG'
   TRAIL_QUEST_BYTES=$(wc -c < "$TRAIL_QUEST_PRG" | tr -d '[:space:]')
