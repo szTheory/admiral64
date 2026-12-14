@@ -55,7 +55,7 @@ Flatpak, choose a directory already accessible to
    new directory path on the build host. Copy the three verified firmware
    files into `play_dir/system` and `snake.prg` into `play_dir`. Verify every
    copied input against the digests in `BUILD.txt`.
-3. Create `play_dir/data` and `play_dir/logs`. Save this configuration as
+3. Create `play_dir/data`, `play_dir/logs`, and `play_dir/playlists`. Save this configuration as
    `play_dir/retroarch.cfg`, substituting the absolute test path for
    `/path/to/test`:
 
@@ -64,6 +64,16 @@ Flatpak, choose a directory already accessible to
    savefile_directory = "/path/to/test/data"
    savestate_directory = "/path/to/test/data"
    log_dir = "/path/to/test/logs"
+   playlist_directory = "/path/to/test/playlists"
+   content_history_path = "/path/to/test/playlists/content_history.lpl"
+   content_favorites_path = "/path/to/test/playlists/content_favorites.lpl"
+   content_image_history_path = "/path/to/test/playlists/content_image_history.lpl"
+   content_music_history_path = "/path/to/test/playlists/content_music_history.lpl"
+   content_video_history_path = "/path/to/test/playlists/content_video_history.lpl"
+   history_list_enable = "false"
+   core_options_path = "/path/to/test/data/retroarch-core-options.cfg"
+   auto_overrides_enable = "false"
+   auto_remaps_enable = "false"
    config_save_on_exit = "false"
    ```
 

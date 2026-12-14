@@ -51,8 +51,9 @@ the supplied core directly. The firmware remains in the private profile.
 Use a new `play_dir` visible to both frontends. Put the verified CRT,
 host-compatible core, and firmware in that profile. Set RetroArch's
 `system_directory` to `play_dir/system` in a dedicated `retroarch.cfg`.
-Use the save and log isolation settings in the
-[direct test setup](retroarch-play.md#run-a-scoped-direct-test).
+Apply the save, log and playlist paths from the
+[direct test setup](retroarch-play.md#run-a-scoped-direct-test) before launch.
+On macOS, check the verbose log for the configured profile paths.
 
 1. Create a launcher `play-es-de.sh` in the profile, mark it executable,
    and substitute the installed binary and host-compatible core file.
