@@ -267,6 +267,10 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   if (address == UINT16_C(0x0001)) {
     return port;
   }
+  if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
+      loram != 0U && hiram != 0U && machine->bus.roml != NULL) {
+    return machine->bus.roml[address - UINT16_C(0x8000)];
+  }
   if (address >= UINT16_C(0xE000) && hiram != 0U &&
       machine->bus.kernal_rom != NULL) {
     return machine->bus.kernal_rom[(size_t)(address - UINT16_C(0xE000))];
@@ -660,6 +664,9 @@ void a64_machine_destroy(a64_machine **owned_machine) {
   if (machine->bus.character_rom != NULL) {
     machine->deallocate(machine->allocator_context, machine->bus.character_rom);
   }
+  if (machine->bus.roml != NULL) {
+    machine->deallocate(machine->allocator_context, machine->bus.roml);
+  }
   machine->deallocate(machine->allocator_context, machine);
   *owned_machine = NULL;
 }
@@ -669,16 +676,16 @@ a64_status a64_machine_load_firmware(a64_machine *machine,
   return load_firmware_internal(machine, firmware, NULL);
 }
 
-a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
-                                     const a64_firmware_set *firmware,
-                                     a64_firmware_diagnostic *out_diagnostic) {
+static a64_status create_boot_candidate(
+    a64_machine **owned_machine, const a64_firmware_set *firmware,
+    const uint8_t *roml, a64_machine **out_candidate,
+    a64_firmware_diagnostic *out_diagnostic) {
   a64_firmware_role failed_role = A64_FIRMWARE_ROLE_NONE;
   a64_machine *candidate = NULL;
   a64_machine *previous;
   a64_allocator allocator;
   const a64_allocator *allocator_pointer = NULL;
   a64_status status;
-  unsigned frame;
   set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
                           A64_FIRMWARE_ISSUE_NONE);
   if (owned_machine == NULL) {
@@ -734,11 +741,36 @@ a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
                             A64_FIRMWARE_ISSUE_ALLOCATION);
     return status;
   }
+  if (roml != NULL) {
+    candidate->bus.roml = candidate->allocate(candidate->allocator_context,
+                                              A64_ROML_ROM_BYTES);
+    if (candidate->bus.roml == NULL) {
+      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                              A64_FIRMWARE_ISSUE_ALLOCATION);
+      a64_machine_destroy(&candidate);
+      return A64_RESOURCE_EXHAUSTED;
+    }
+    memcpy(candidate->bus.roml, roml, A64_ROML_ROM_BYTES);
+  }
   status = load_firmware_internal(candidate, firmware, &failed_role);
   if (status != A64_OK) {
     set_firmware_diagnostic(out_diagnostic, failed_role,
                             A64_FIRMWARE_ISSUE_ALLOCATION);
     a64_machine_destroy(&candidate);
+    return status;
+  }
+  *out_candidate = candidate;
+  return A64_OK;
+}
+
+a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
+                                     const a64_firmware_set *firmware,
+                                     a64_firmware_diagnostic *out_diagnostic) {
+  a64_machine *candidate = NULL;
+  unsigned frame;
+  a64_status status = create_boot_candidate(owned_machine, firmware, NULL,
+                                            &candidate, out_diagnostic);
+  if (status != A64_OK) {
     return status;
   }
   for (frame = 0U; frame < A64_FIRMWARE_BOOT_MAX_PAL_FRAMES; ++frame) {
@@ -798,10 +830,9 @@ a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
         return A64_NOT_LOADED;
       }
       if (ready_glyphs_are_visible(candidate, ready_row, ready_column)) {
+        a64_machine *previous = *owned_machine;
         *owned_machine = candidate;
-        if (previous != NULL) {
-          a64_machine_destroy(&previous);
-        }
+        a64_machine_destroy(&previous);
         set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
                                 A64_FIRMWARE_ISSUE_NONE);
         return A64_OK;
@@ -817,6 +848,83 @@ a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
 static uint16_t read_le16(const uint8_t *bytes) {
   return (uint16_t)((uint16_t)bytes[0] |
                     ((uint16_t)bytes[1] << 8U));
+}
+
+static int is_cartridge_entry(uint16_t address) {
+  return address >= UINT16_C(0x8009) && address < UINT16_C(0xA000);
+}
+
+a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
+                                      const a64_firmware_set *firmware,
+                                      const uint8_t *roml, size_t roml_size,
+                                      a64_firmware_diagnostic *out_diagnostic) {
+  static const uint8_t signature[] = {0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U};
+  const uint64_t cycle_limit =
+      (uint64_t)A64_FIRMWARE_BOOT_MAX_PAL_FRAMES * A64_PAL_CYCLES_PER_FRAME;
+  a64_machine *candidate = NULL;
+  a64_firmware_issue issue = A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT;
+  uint16_t cold_entry;
+  unsigned vector_bytes = 0U;
+  a64_status status;
+  if (roml == NULL || roml_size != A64_ROML_ROM_BYTES ||
+      memcmp(roml + 4U, signature, sizeof(signature)) != 0 ||
+      !is_cartridge_entry(read_le16(roml))) {
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    return A64_INVALID_ARGUMENT;
+  }
+  status = create_boot_candidate(owned_machine, firmware, roml, &candidate,
+                                 out_diagnostic);
+  if (status != A64_OK) {
+    return status;
+  }
+  if (read_le16(candidate->bus.kernal_rom + 0x1FFCU) < UINT16_C(0xE000)) {
+    a64_machine_destroy(&candidate);
+    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);
+    return A64_NOT_LOADED;
+  }
+  cold_entry = read_le16(roml);
+  while (candidate->guest_cycles < cycle_limit) {
+    const a64_trace_event *event = &candidate->current_trace;
+    (void)a64_machine_advance_cycles(candidate, 1U);
+    if (candidate->cpu.halted != 0U) {
+      issue = A64_FIRMWARE_ISSUE_HALTED;
+      break;
+    }
+    if (event->owner != A64_BUS_OWNER_CPU ||
+        (cpu_port_pins(&candidate->bus) & 3U) != 3U) {
+      continue;
+    }
+    if (event->requested_phase == A64_CPU_PHASE_DATA_READ) {
+      if (event->address == UINT16_C(0x8000)) {
+        vector_bytes = 1U;
+      } else if (vector_bytes == 1U && event->address == UINT16_C(0x8001)) {
+        vector_bytes = 2U;
+      }
+    }
+    if (event->requested_phase == A64_CPU_PHASE_OPCODE_FETCH) {
+      if (vector_bytes == 2U && event->address == cold_entry) {
+        /* Frontends advance complete PAL frames. Finish this frame so the
+         * next advance leaves a completed raster in the output buffer. */
+        if (candidate->frame_cycle != 0U) {
+          (void)a64_machine_advance_cycles(
+              candidate, A64_PAL_CYCLES_PER_FRAME - candidate->frame_cycle);
+        }
+        if (candidate->cpu.halted != 0U) {
+          issue = A64_FIRMWARE_ISSUE_HALTED;
+          break;
+        }
+        a64_machine *previous = *owned_machine;
+        *owned_machine = candidate;
+        a64_machine_destroy(&previous);
+        return A64_OK;
+      }
+      vector_bytes = 0U;
+    }
+  }
+  a64_machine_destroy(&candidate);
+  set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);
+  return A64_NOT_LOADED;
 }
 
 static uint16_t read_ram_word(const a64_machine *machine, uint16_t address) {
@@ -837,6 +945,7 @@ static int machine_is_fresh_basic_session(a64_machine *machine) {
   unsigned row;
   if (machine == NULL || machine->bus.basic_rom == NULL ||
       machine->bus.kernal_rom == NULL || machine->bus.character_rom == NULL ||
+      machine->bus.roml != NULL ||
       machine->cpu.halted != 0U || machine->prg_loaded != 0U ||
       machine->input_event_count != 0U ||
       machine->next_input_event != 0U ||

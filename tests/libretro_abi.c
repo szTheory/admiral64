@@ -1,16 +1,19 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "integrations/libretro/libretro.h"
+#include "tests/fixtures/cartridge_kernal.h"
 #include "tests/fixtures/relay_game.h"
 
 #include <admiral64/machine.h>
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define FRAME_WIDTH 384U
@@ -20,6 +23,7 @@
 #define DISPLAY_Y 36U
 #define MAX_RELAY_BYTES 512U
 #define KEY_CAPACITY 512U
+#define BEACON_CRT_BYTES (80U + A64_ROML_ROM_BYTES)
 
 typedef struct abi_api {
   unsigned (*api_version)(void);
@@ -65,11 +69,13 @@ static uint64_t total_scalar_audio_frames;
 static uint64_t nonzero_audio_samples;
 static int batch_audio_active = 1;
 static int16_t keyboard[KEY_CAPACITY];
+static unsigned keyboard_queries;
 static int16_t joypad[2][16];
 static uint32_t last_frame[FRAME_PIXELS];
 static uint8_t character_rom[A64_CHARACTER_ROM_BYTES];
 static size_t assertions;
 static char scratch_directory[4096];
+static char last_core_error[256];
 
 static int check(int condition, const char *description) {
   ++assertions;
@@ -89,8 +95,12 @@ static int check(int condition, const char *description) {
   } while (0)
 
 static void log_callback(enum retro_log_level level, const char *format, ...) {
-  (void)level;
-  (void)format;
+  if (level == RETRO_LOG_ERROR) {
+    va_list arguments;
+    va_start(arguments, format);
+    (void)vsnprintf(last_core_error, sizeof(last_core_error), format, arguments);
+    va_end(arguments);
+  }
 }
 
 static bool environment_callback(unsigned command, void *data) {
@@ -162,6 +172,9 @@ static void input_poll_callback(void) { ++poll_count; }
 
 static int16_t input_state_callback(unsigned port, unsigned device,
                                     unsigned index, unsigned id) {
+  if (device == RETRO_DEVICE_KEYBOARD) {
+    ++keyboard_queries;
+  }
   if (device == RETRO_DEVICE_KEYBOARD && port == 0U && index == 0U &&
       id < KEY_CAPACITY) {
     return keyboard[id];
@@ -710,9 +723,9 @@ static int verify_av_contract(void) {
   CHECK(api.api_version() == RETRO_API_VERSION,
         "standard libretro API version is available");
   CHECK(system_info.valid_extensions != NULL &&
-            strcmp(system_info.valid_extensions, "prg") == 0 &&
+            strcmp(system_info.valid_extensions, "prg|crt") == 0 &&
             system_info.need_fullpath == false,
-        "core requests bounded frontend PRG bytes and advertises prg only");
+        "core requests bounded frontend bytes and advertises PRG and CRT");
   CHECK(system_info.block_extract == true,
         "archive extraction is not part of the PRG contract");
   CHECK(av_info.geometry.base_width == FRAME_WIDTH &&
@@ -1012,8 +1025,199 @@ static int test_lifecycle(const char *core_path, const char *input_directory) {
   return 1;
 }
 
+static int write_new_file(const char *path, const uint8_t *bytes, size_t size) {
+  FILE *file = fopen(path, "wbx");
+  if (file == NULL) {
+    return 0;
+  }
+  const size_t written = fwrite(bytes, 1U, size, file);
+  const int closed = fclose(file);
+  if (written != size || closed != 0) {
+    (void)unlink(path);
+    return 0;
+  }
+  return 1;
+}
+
+static int write_cartridge_firmware(const char *directory) {
+  char subdir[4096];
+  char system_path[4096];
+  char character_path[4096];
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const int subdir_length = snprintf(subdir, sizeof(subdir), "%s/c64gs", directory);
+  const int system_length =
+      snprintf(system_path, sizeof(system_path), "%s/390852-01.u4", subdir);
+  const int character_length =
+      snprintf(character_path, sizeof(character_path), "%s/901225-01.u5", subdir);
+  if (subdir_length <= 0 || (size_t)subdir_length >= sizeof(subdir) ||
+      system_length <= 0 || (size_t)system_length >= sizeof(system_path) ||
+      character_length <= 0 || (size_t)character_length >= sizeof(character_path) ||
+      mkdir(subdir, 0700) != 0) {
+    return 0;
+  }
+  a64_cartridge_firmware_initialize(system, character);
+  if (write_new_file(system_path, system, sizeof(system)) &&
+      write_new_file(character_path, character, sizeof(character))) {
+    return 1;
+  }
+  (void)unlink(system_path);
+  (void)unlink(character_path);
+  (void)rmdir(subdir);
+  return 0;
+}
+
+static uint32_t beacon_pixel(unsigned row, unsigned column,
+                             unsigned glyph_x, unsigned glyph_y) {
+  const unsigned y = DISPLAY_Y + 3U + row * 8U + glyph_y;
+  const unsigned x = DISPLAY_X + column * 8U + glyph_x;
+  return last_frame[(size_t)y * FRAME_WIDTH + x] & UINT32_C(0xFFFFFF);
+}
+
+static int cartridge_refuses(const struct retro_game_info *game,
+                             const char *message) {
+  const uint64_t before = frame_hash();
+  last_core_error[0] = '\0';
+  return !api.load_game(game) && strstr(last_core_error, message) != NULL &&
+         run_frames(2U) && before == frame_hash();
+}
+
+static int test_cartridge(const char *core_path, const char *rom_directory,
+                          const char *crt_path) {
+  static const struct {
+    size_t offset;
+    uint8_t value;
+    const char *error;
+  } invalid[] = {
+      {0U, 'X', "header signature"},
+      {0x13U, 0x3FU, "header size"},
+      {0x15U, 1U, "version 1.0"},
+      {0x17U, 15U, "type 0"},
+      {0x19U, 0U, "GAME high"},
+      {64U, 'X', "ROM CHIP"},
+      {0x4BU, 1U, "bank 0"},
+      {0x4CU, 0xA0U, "load at"},
+      {84U, 0U, "autostart signature"},
+  };
+  static const struct {
+    unsigned direction;
+    unsigned row;
+    unsigned column;
+  } path[] = {
+      {RETRO_DEVICE_ID_JOYPAD_LEFT, 11U, 14U},
+      {RETRO_DEVICE_ID_JOYPAD_DOWN, 12U, 14U},
+      {RETRO_DEVICE_ID_JOYPAD_UP, 11U, 14U},
+      {RETRO_DEVICE_ID_JOYPAD_RIGHT, 11U, 15U},
+      {RETRO_DEVICE_ID_JOYPAD_RIGHT, 11U, 16U},
+      {RETRO_DEVICE_ID_JOYPAD_RIGHT, 11U, 17U},
+      {RETRO_DEVICE_ID_JOYPAD_RIGHT, 11U, 18U},
+      {RETRO_DEVICE_ID_JOYPAD_UP, 10U, 18U},
+      {RETRO_DEVICE_ID_JOYPAD_UP, 9U, 18U},
+      {RETRO_DEVICE_ID_JOYPAD_UP, 8U, 18U},
+  };
+  uint8_t cartridge[BEACON_CRT_BYTES];
+  uint8_t mutated[BEACON_CRT_BYTES + 1U];
+  const struct retro_game_info game = {
+      .data = cartridge, .size = sizeof(cartridge)};
+  struct retro_game_info bad = {
+      .path = "beacon.CRT", .data = mutated, .size = sizeof(cartridge)};
+  const uint32_t yellow = UINT32_C(0xEEEE77);
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  FILE *crt = fopen(crt_path, "rb");
+  CHECK(crt != NULL, "authored cartridge file is readable");
+  const size_t size = fread(cartridge, 1U, sizeof(cartridge), crt);
+  const int extra = fgetc(crt);
+  const int good_read = !ferror(crt);
+  const int closed = fclose(crt);
+  CHECK(size == sizeof(cartridge) && extra == EOF && good_read && closed == 0,
+        "Beacon is a bounded normal 8 KiB CRT");
+  CHECK(load_api(core_path) && verify_av_contract() &&
+            initialize_frontend(rom_directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game) && pixel_format_set && run_frames(6U) &&
+            beacon_pixel(2U, 17U, 2U, 0U) == yellow,
+        "raw CRT span boots through firmware to the visible title");
+  const uint64_t title = frame_hash();
+  memcpy(mutated, cartridge, sizeof(cartridge));
+  for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    mutated[invalid[i].offset] = invalid[i].value;
+    CHECK(cartridge_refuses(&bad, invalid[i].error), invalid[i].error);
+    mutated[invalid[i].offset] = cartridge[invalid[i].offset];
+  }
+  bad.size = 40U;
+  CHECK(cartridge_refuses(&bad, "header is truncated"),
+        "truncated CRT is diagnosed and the session continues");
+  mutated[sizeof(cartridge)] = 0U;
+  bad.size = sizeof(mutated);
+  CHECK(cartridge_refuses(&bad, "no trailing data"),
+        "extra CRT data is diagnosed and the session continues");
+  system_directory = NULL;
+  CHECK(cartridge_refuses(&game, "system directory"),
+        "unavailable firmware is diagnosed and the session continues");
+  system_directory = rom_directory;
+
+  joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  keyboard[RETROK_RETURN] = 1;
+  CHECK(run_frames(3U) && frame_hash() == title && keyboard_queries == 0U,
+        "player 2 and keyboard input cannot start the cartridge");
+  joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 0;
+  keyboard[RETROK_RETURN] = 0;
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  CHECK(run_frames(4U) && beacon_pixel(11U, 14U, 3U, 2U) == white &&
+            beacon_pixel(8U, 18U, 3U, 2U) == yellow,
+        "RetroPad player 1 B reaches cartridge fire on guest port 2");
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 0;
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 1;
+  CHECK(run_frames(4U) && beacon_pixel(11U, 15U, 3U, 2U) == white,
+        "held right moves exactly one cell");
+  const uint64_t moved = frame_hash();
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 0;
+  CHECK(run_frames(4U) && frame_hash() == moved && nonzero_audio_samples == 0U,
+        "released directions leave the player stationary and the cue silent");
+  for (size_t i = 0U; i < sizeof(path) / sizeof(path[0]); ++i) {
+    joypad[0][path[i].direction] = 1;
+    CHECK(run_frames(3U) &&
+              beacon_pixel(path[i].row, path[i].column, 3U, 2U) == white,
+          "controller direction moves the spark to the expected cell");
+    joypad[0][path[i].direction] = 0;
+    CHECK(run_frames(3U), "controller direction delivers release");
+  }
+  CHECK(beacon_pixel(17U, 17U, 1U, 0U) == yellow &&
+            nonzero_audio_samples > 0U && keyboard_queries == 0U,
+        "controller alone reaches a visible win with nonzero stereo PCM");
+  api.reset();
+  CHECK(run_frames(6U) && frame_hash() == title,
+        "core reset retains the cartridge and restores the title");
+  api.unload_game();
+  const int before_unloaded = video_count;
+  api.run();
+  CHECK(video_count == before_unloaded && api.load_game(&game) &&
+            run_frames(6U) && frame_hash() == title,
+        "unload stops output and reloading cold-boots the same title");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
 int main(int argc, char **argv) {
   const char *emit_path = NULL;
+  if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware") == 0) {
+    if (!write_cartridge_firmware(argv[2])) {
+      (void)fprintf(stderr, "FAIL: emit firmware into a fresh c64gs subdirectory\n");
+      return 1;
+    }
+    return 0;
+  }
+  if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
+    const int result = test_cartridge(argv[2], argv[3], argv[4]);
+    if (core_handle != NULL) {
+      api.deinit();
+      (void)dlclose(core_handle);
+    }
+    return result != 0 ? 0 : 1;
+  }
   if (argc == 6 && strcmp(argv[1], "tracer") == 0 &&
       strcmp(argv[4], "--emit-relay") == 0) {
     emit_path = argv[5];
@@ -1030,7 +1234,9 @@ int main(int argc, char **argv) {
   } else {
     (void)fprintf(stderr,
                   "usage: libretro_abi_test tracer CORE ROM_DIR [--emit-relay FILE]\n"
-                  "       libretro_abi_test lifecycle CORE ROM_DIR\n");
+                  "       libretro_abi_test lifecycle CORE ROM_DIR\n"
+                  "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
+                  "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n");
     return 2;
   }
   return test_tracer(argv[2], argv[3], emit_path) != 0 ? 0 : 1;

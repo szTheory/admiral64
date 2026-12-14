@@ -1,5 +1,7 @@
 # Play a PAL PRG in RetroArch
 
+For Beacon, see [C64GS cartridge play](c64gs-play.md).
+
 This core runs the bounded BASIC `SYS` PRG format using the separate BASIC,
 KERNAL and character firmware roles described in the [open firmware
 guide](open-firmware-play.md). The qualification inputs are the project-authored
@@ -32,8 +34,8 @@ tools/check-libretro.sh --verify-candidate "$candidate_dir"
 
 Set `candidate_dir` to the path printed by staging before running the second
 command. The directory is under `.local/retroarch-candidates/`, keyed by the
-core SHA-256. It contains the ELF, a manifest, build receipt, libretro header
-notice and the generated Relay PRG. `BUILD.txt` identifies ELF dependencies and
+manifest SHA-256. It contains the ELF, a manifest, build receipt, libretro header
+notice, generated Relay PRG and Beacon CRT. `BUILD.txt` identifies ELF dependencies and
 required libc symbol versions. The installed frontend process must provide
 these symbols and an x86_64 Linux loader. For a Flatpak build, check its
 installed runtime as well as SteamOS.

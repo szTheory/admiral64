@@ -1,0 +1,261 @@
+#include <admiral64/machine.h>
+
+#include "fixtures/cartridge_kernal.h"
+#include "../src/machine_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int require(int condition, const char *description) {
+  if (!condition) {
+    (void)fprintf(stderr, "FAIL: %s\n", description);
+  }
+  return condition;
+}
+
+static int trace_dispatch(const a64_machine *machine) {
+  static const struct {
+    uint16_t address;
+    uint8_t value;
+    uint8_t phase;
+  } path[] = {
+      {0xFFFCU, 0x00U, A64_CPU_PHASE_RESET_VECTOR},
+      {0xFFFDU, 0xE0U, A64_CPU_PHASE_RESET_VECTOR},
+      {0x8000U, 0x09U, A64_CPU_PHASE_DATA_READ},
+      {0x8001U, 0x80U, A64_CPU_PHASE_DATA_READ},
+      {0x8009U, 0x4CU, A64_CPU_PHASE_OPCODE_FETCH},
+  };
+  unsigned signature_reads = 0U;
+  size_t position = 0U;
+  for (size_t index = 0U; index < a64_machine_test_trace_count(machine);
+       ++index) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, index, &event) ||
+        event.owner != A64_BUS_OWNER_CPU) {
+      continue;
+    }
+    if (event.requested_phase == A64_CPU_PHASE_DATA_READ &&
+        event.address >= 0x8004U && event.address <= 0x8008U) {
+      signature_reads |= 1U << (event.address - 0x8004U);
+    }
+    if (event.address == path[position].address &&
+        event.value == path[position].value &&
+        event.requested_phase == path[position].phase &&
+        ++position == sizeof(path) / sizeof(path[0])) {
+      return signature_reads == 0x1FU;
+    }
+  }
+  return 0;
+}
+
+static int check_banking(a64_machine *machine) {
+  a64_bus_write_cpu(machine, 0x8009U, 0xA5U);
+  for (unsigned port = 0U; port < 8U; ++port) {
+    const uint8_t expected = (port & 3U) == 3U ? 0x4CU : 0xA5U;
+    a64_bus_write_cpu(machine, 0x0001U, (uint8_t)port);
+    if (!require(a64_bus_read_cpu(machine, 0x8009U) == expected,
+                 "LORAM and HIRAM both select ROML; writes reach RAM")) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int test_boot(void) {
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES] = {
+      0x09U, 0x80U, 0x5EU, 0xFEU, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+      0x4CU, 0x09U, 0x80U, /* JMP $8009 */
+  };
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_machine *machine = NULL;
+  a64_machine *previous;
+  uint64_t cycles;
+  int passed = 0;
+
+  a64_cartridge_firmware_initialize(system, character);
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), &diagnostic) == A64_OK,
+               "authored KERNAL cold-boots ROML") ||
+      !require(trace_dispatch(machine),
+               "reset, signature detection and indirect entry are bus events")) {
+    goto done;
+  }
+
+  system[A64_BASIC_ROM_BYTES] = 0x02U; /* JAM during candidate boot. */
+  previous = machine;
+  cycles = a64_machine_guest_cycles(machine);
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), &diagnostic) ==
+                       A64_NOT_LOADED &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_HALTED,
+               "unbootable firmware is diagnosed") ||
+      !require(machine == previous && a64_machine_guest_cycles(machine) == cycles,
+               "failed candidate preserves the active session")) {
+    goto done;
+  }
+
+  system[0x3FFCU] = 0x09U;
+  system[0x3FFDU] = 0x80U;
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), &diagnostic) ==
+                       A64_NOT_LOADED &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT &&
+                   machine == previous,
+               "a reset vector pointing directly at ROML cannot qualify")) {
+    goto done;
+  }
+
+  memset(roml, 0, sizeof(roml));
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), &diagnostic) ==
+                       A64_INVALID_ARGUMENT &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+               "invalid cold-start header is refused") ||
+      !require(machine == previous && a64_machine_guest_cycles(machine) == cycles,
+               "bad media preserves guest state") ||
+      !check_banking(machine) ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   a64_machine_advance_cycles(machine, 150U) == A64_OK &&
+                   trace_dispatch(machine),
+               "reset returns through owned KERNAL and cartridge bytes")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {
+  const a64_input_state input = {.joystick_port2 = joystick};
+  int16_t audio[1024U];
+  a64_advance_result result;
+  if (a64_machine_schedule_input(machine, a64_machine_guest_cycles(machine),
+                                 &input) != A64_OK) {
+    return 0;
+  }
+  for (unsigned frame = 0U; frame < 3U; ++frame) {
+    if (a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME, audio,
+                               sizeof(audio) / sizeof(audio[0]),
+                               &result) != A64_OK ||
+        result.frame_valid == 0U) {
+      return 0;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      *heard |= audio[sample] != 0;
+    }
+  }
+  return 1;
+}
+
+/* Beacon draws its own font in bank 0 and sets the VIC Y scroll to three. */
+static int cell_color(a64_machine *machine, unsigned row, unsigned column,
+                      unsigned x, unsigned y, const uint8_t expected[3]) {
+  const unsigned frame_y = A64_DISPLAY_Y + row * 8U + 3U + y;
+  const unsigned frame_x = A64_DISPLAY_X + column * 8U + x;
+  const size_t offset = 3U * (frame_y * A64_FRAME_WIDTH + frame_x);
+  const size_t cell = row * 40U + column;
+  const uint8_t code = machine->bus.ram[0x0400U + cell];
+  const uint8_t *actual = machine->vic.frame + offset;
+  if (memcmp(actual, expected, 3U) == 0) {
+    return 1;
+  }
+  (void)fprintf(stderr,
+                "cell %u,%u pixel %u,%u: RGB %02x,%02x,%02x, "
+                "screen code %u, color %u, font %02x, bank %u, "
+                "D011 %02x, D018 %02x, PC %04x, opcode %02x, halted %u\n",
+                row, column, x, y, actual[0], actual[1], actual[2],
+                code, machine->bus.color_ram[cell],
+                machine->bus.ram[0x2000U + code * 8U + y],
+                machine->vic.bank, machine->vic.registers[0x11U],
+                machine->vic.registers[0x18U],
+                machine->cpu.pc, machine->cpu.opcode, machine->cpu.halted);
+  return 0;
+}
+
+static int test_beacon(const char *crt_path) {
+  static const uint8_t black[] = {0x00U, 0x00U, 0x00U};
+  static const uint8_t cyan[] = {0xAAU, 0xFFU, 0xEEU};
+  static const uint8_t yellow[] = {0xEEU, 0xEEU, 0x77U};
+  static const uint8_t white[] = {0xFFU, 0xFFU, 0xFFU};
+  uint8_t container[80U + A64_ROML_ROM_BYTES];
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *machine = NULL;
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  int heard = 0;
+  int passed = 0;
+  FILE *file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "Beacon fixture opens")) {
+    return 0;
+  }
+  const size_t size = fread(container, 1U, sizeof(container), file);
+  const int eof = fgetc(file);
+  const int good_read = !ferror(file);
+  const int closed = fclose(file);
+  if (!require(size == sizeof(container) && eof == EOF && good_read &&
+                   closed == 0,
+               "Beacon fixture fits the normal CRT layout")) {
+    return 0;
+  }
+  a64_cartridge_firmware_initialize(system, character);
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, container + 80U,
+                                          A64_ROML_ROM_BYTES, NULL) == A64_OK,
+               "Beacon boots through the authored KERNAL") ||
+      !require(play_frames(machine, 0U, &heard) &&
+                   cell_color(machine, 2U, 17U, 2U, 0U, yellow) &&
+                   cell_color(machine, 21U, 22U, 2U, 0U, cyan),
+               "title paints its yellow B and the port number") ||
+      !require(play_frames(machine, 16U, &heard) &&
+                   cell_color(machine, 11U, 14U, 3U, 2U, white) &&
+                   cell_color(machine, 8U, 18U, 3U, 2U, yellow),
+               "port 2 fire paints the initial player and goal") ||
+      !require(play_frames(machine, 8U, &heard) &&
+                   cell_color(machine, 11U, 15U, 3U, 2U, white) &&
+                   play_frames(machine, 8U, &heard) &&
+                   play_frames(machine, 0U, &heard) &&
+                   cell_color(machine, 11U, 15U, 3U, 2U, white) && !heard,
+               "one right press moves one cell, then release holds position")) {
+    goto done;
+  }
+  for (unsigned move = 0U; move < 6U; ++move) {
+    const uint8_t direction = move < 3U ? 8U : 1U;
+    if (!play_frames(machine, direction, &heard) ||
+        !play_frames(machine, 0U, &heard)) {
+      goto done;
+    }
+  }
+  if (!require(cell_color(machine, 17U, 17U, 1U, 0U, yellow) &&
+                   cell_color(machine, 19U, 26U, 1U, 0U, black) && heard,
+               "goal paints YOU WIN, clears old instructions and produces PCM")) {
+    goto done;
+  }
+  heard = 0;
+  passed = require(a64_machine_reset(machine) == A64_OK &&
+                       play_frames(machine, 0U, &heard) &&
+                       cell_color(machine, 2U, 17U, 2U, 0U, yellow) && !heard,
+                   "reset restores the quiet title");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 1) {
+    return test_boot() ? 0 : 1;
+  }
+  return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
+}

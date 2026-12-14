@@ -1,0 +1,100 @@
+# Play Beacon on PAL C64GS
+
+Beacon is an original MIT-licensed game. The supported cartridge layout is
+a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
+`$8000`. The KERNAL starts from its reset vector and dispatches through the
+cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
+
+## Build and verify
+
+Build the CRT with Python 3 and cc65 (`ca65` and `ld65`).
+
+```sh
+python3 games/beacon/build.py /path/to/test/beacon.crt
+```
+
+For Linux x86_64 staging, set `A64_LIBRETRO_IMAGE` to the local builder image
+described in the [libretro build guide](retroarch-play.md#build-and-stage).
+`tools/check-libretro.sh --stage` builds from the committed source, checks
+the staged ELF with authored boot firmware and repeats the Relay and Snake
+ABI checks. The candidate contains `beacon.crt` and its license. Run
+`tools/check-libretro.sh --verify-candidate "$candidate_dir"` before use.
+
+For a Mac with matching RetroArch architecture, build a native host module
+and ABI harness. The Linux candidate remains the Deck artifact.
+
+```sh
+build_dir=/path/to/build
+cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DA64_BUILD_LIBRETRO=ON
+cmake --build "$build_dir" --target admiral64_libretro libretro_abi_test
+```
+
+## Supply stock firmware
+
+In a private test directory, put the owner-supplied system ROM
+`390852-01.u4` and character ROM `901225-01.u5` in the profile's
+`system/c64gs/` directory. Check their lengths and reference identities
+before stock qualification.
+
+```sh
+tools/check-libretro.sh --verify-firmware "$play_dir/system"
+"$build_dir/libretro_abi_test" cartridge "$core" "$play_dir/system" "$play_dir/beacon.crt"
+```
+
+Use the harness and core built for the same host architecture. On macOS
+the native core is `admiral64_libretro.dylib`. On Linux use the staged
+`admiral64_libretro.so` with a Linux x86_64 harness. The ABI check exercises
+the supplied core directly. The firmware remains in the private profile.
+
+## Launch through ES-DE
+
+Use a new `play_dir` visible to both frontends. Put the verified CRT,
+host-compatible core, and firmware in that profile. Set RetroArch's
+`system_directory` to `play_dir/system` in a dedicated `retroarch.cfg`.
+Use the save and log isolation settings in the
+[direct test setup](retroarch-play.md#run-a-scoped-direct-test).
+
+1. Create a launcher `play-es-de.sh` in the profile, mark it executable,
+   and substitute the installed binary and host-compatible core file.
+   Keep the CRT as the final argument supplied by ES-DE.
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   profile=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+   exec /absolute/path/to/retroarch --config "$profile/retroarch.cfg" \
+     --verbose -L "$profile/admiral64_libretro.dylib" "$1" \
+     >"$profile/logs/retroarch.log" 2>&1
+   ```
+
+2. Put the following system in
+   `play_dir/ES-DE/custom_systems/es_systems.xml`. Substitute the absolute
+   profile directory in both paths and XML-escape any special characters.
+   Launch ES-DE with `--home "$play_dir"`.
+   [ES-DE custom system documentation](https://gitlab.com/es-de/emulationstation-de/-/blob/master/INSTALL.md#es_systemsxml)
+
+   ```xml
+   <systemList>
+     <system>
+       <name>c64gs</name>
+       <fullname>Commodore 64 Games System</fullname>
+       <path>/path/to/test</path>
+       <extension>.crt .CRT</extension>
+       <command>"/path/to/test/play-es-de.sh" %ROM%</command>
+       <platform>c64</platform>
+       <theme>c64</theme>
+     </system>
+   </systemList>
+   ```
+
+3. Select Beacon in ES-DE using the controller. RetroPad player 1 controls
+   guest port 2. Press south B (Xbox A) to start. Use the D-pad to reach the
+   beacon. Observe a stable position after releasing a direction, the
+   on-screen win and its audible cue. Use RetroArch's Quick Menu to reset
+   and confirm the title returns. Quit to ES-DE and select the cartridge
+   again to observe a fresh boot. Use the controller throughout.
+
+Record the frontend versions, OS and architecture, SHA-256 digests of
+the core and CRT, verified ROM identities, and observations for each step.
+Quit the isolated frontend instances and remove the test profile after
+retaining the evidence needed for the host receipt.

@@ -22,6 +22,7 @@ extern "C" {
 #define A64_BASIC_ROM_BYTES ((size_t)8192U)
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
+#define A64_ROML_ROM_BYTES ((size_t)8192U)
 #define A64_BASIC_PRG_LOAD_ADDRESS UINT16_C(0x0801)
 #define A64_BASIC_PRG_RAM_END UINT16_C(0xA000)
 /* Maximum guest work for qualified boot, measured in complete PAL frames. */
@@ -68,7 +69,9 @@ typedef enum a64_firmware_issue {
   A64_FIRMWARE_ISSUE_ALLOCATION,
   A64_FIRMWARE_ISSUE_HALTED,
   A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE,
-  A64_FIRMWARE_ISSUE_READY_TIMEOUT
+  A64_FIRMWARE_ISSUE_READY_TIMEOUT,
+  A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+  A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT
 } a64_firmware_issue;
 
 typedef struct a64_firmware_diagnostic {
@@ -133,6 +136,14 @@ a64_status a64_machine_load_firmware(a64_machine *machine,
 a64_status a64_machine_boot_firmware(a64_machine **owned_machine,
                                      const a64_firmware_set *firmware,
                                      a64_firmware_diagnostic *out_diagnostic);
+/* Qualify a borrowed, decoded normal 8 KiB ROML payload by booting the
+ * KERNAL from reset and observing its dispatch via the cartridge cold vector.
+ * Success replaces the machine and retains a copy of ROML across resets.
+ * Failure leaves the previously owned machine and its state intact. */
+a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
+                                      const a64_firmware_set *firmware,
+                                      const uint8_t *roml, size_t roml_size,
+                                      a64_firmware_diagnostic *out_diagnostic);
 /* Load one linked BASIC SYS line into a fresh compatible READY session. The borrowed
  * PRG span is copied on success; execution still requires the guest to run
  * BASIC RUN. Reset clears the loaded RAM program, so callers reload it after

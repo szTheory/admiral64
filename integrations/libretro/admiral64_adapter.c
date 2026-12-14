@@ -2,10 +2,14 @@
 
 #include <admiral64/machine.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define A64_LIBRETRO_FRAME_CYCLES UINT64_C(19656)
 #define A64_LIBRETRO_RETURN_HOLD_CYCLES UINT64_C(10000)
@@ -15,6 +19,17 @@
   ((size_t)(A64_BASIC_PRG_RAM_END - A64_BASIC_PRG_LOAD_ADDRESS) + 2U)
 #define A64_LIBRETRO_SYSTEM_PATH_BYTES 4096U
 #define A64_LIBRETRO_MAX_FIRMWARE_BYTES 8192U
+#define A64_LIBRETRO_CRT_HEADER_BYTES 64U
+#define A64_LIBRETRO_CRT_CHIP_HEADER_BYTES 16U
+#define A64_LIBRETRO_MAX_CRT_BYTES \
+  (A64_LIBRETRO_CRT_HEADER_BYTES + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + \
+   A64_ROML_ROM_BYTES)
+
+typedef enum a64_libretro_media_kind {
+  A64_LIBRETRO_MEDIA_NONE = 0,
+  A64_LIBRETRO_MEDIA_PRG,
+  A64_LIBRETRO_MEDIA_CRT
+} a64_libretro_media_kind;
 
 struct a64_firmware_storage {
   uint8_t basic[A64_BASIC_ROM_BYTES];
@@ -30,6 +45,7 @@ struct a64_libretro_state {
   a64_firmware_set firmware;
   unsigned startup_runs;
   unsigned port_device[2];
+  a64_libretro_media_kind media_kind;
 };
 
 static struct a64_libretro_state a64_state;
@@ -84,6 +100,10 @@ static const char *a64_firmware_issue_name(a64_firmware_issue issue) {
     return "READY screen was not visible";
   case A64_FIRMWARE_ISSUE_READY_TIMEOUT:
     return "READY screen timed out";
+  case A64_FIRMWARE_ISSUE_BAD_CARTRIDGE:
+    return "malformed cartridge ROM";
+  case A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT:
+    return "cartridge cold-start entry timed out";
   case A64_FIRMWARE_ISSUE_NONE:
   default:
     return "unknown";
@@ -131,60 +151,110 @@ static void a64_bind_firmware(const struct a64_firmware_storage *storage,
       (a64_firmware_view){storage->character, sizeof(storage->character)};
 }
 
-static int a64_read_role(const char *directory, const char *file_name,
-                         size_t expected_size, uint8_t *destination,
+static int a64_make_path(char *path, size_t path_capacity,
+                         const char *directory, const char *file_name,
                          const char *role_name) {
-  char path[A64_LIBRETRO_SYSTEM_PATH_BYTES];
-  uint8_t probe[A64_LIBRETRO_MAX_FIRMWARE_BYTES + 1U];
-  FILE *file;
-  size_t read_size;
-  int io_error;
-  int close_error;
   const int path_size =
-      snprintf(path, sizeof(path), "%s/%s", directory, file_name);
-  if (path_size < 0 || (size_t)path_size >= sizeof(path)) {
+      snprintf(path, path_capacity, "%s/%s", directory, file_name);
+  if (path_size < 0 || (size_t)path_size >= path_capacity) {
     a64_report(RETRO_LOG_ERROR, "admiral64: %s firmware path is too long\n",
                role_name);
     return 0;
   }
-  file = fopen(path, "rb");
-  if (file == NULL) {
-    a64_report(RETRO_LOG_ERROR, "admiral64: %s firmware file is missing\n",
-               role_name);
-    return 0;
-  }
-  read_size = fread(probe, 1U, expected_size + 1U, file);
-  io_error = ferror(file);
-  close_error = fclose(file);
-  if (io_error != 0 || close_error != 0) {
-    a64_report(RETRO_LOG_ERROR, "admiral64: could not read %s firmware\n",
-               role_name);
-    return 0;
-  }
-  if (read_size != expected_size) {
-    a64_report(RETRO_LOG_ERROR,
-               "admiral64: %s firmware has %s bytes (expected %zu)\n",
-               role_name, read_size < expected_size ? "too few" : "too many",
-               expected_size);
-    return 0;
-  }
-  memcpy(destination, probe, expected_size);
   return 1;
 }
 
-static int a64_load_firmware(const struct retro_game_info *game,
-                             struct a64_firmware_storage *storage,
-                             a64_firmware_set *firmware) {
-  const char *directory = NULL;
-  if (game == NULL || game->data == NULL || game->size == 0U) {
-    a64_report(RETRO_LOG_ERROR, "admiral64: a bounded PRG data span is required\n");
+static int a64_read_file_exact(const char *path, size_t expected_size,
+                               uint8_t *destination,
+                               const char *description) {
+  int descriptor;
+  struct stat file_status;
+  size_t read_size = 0U;
+  uint8_t extra_byte;
+  ssize_t result;
+  int close_error;
+  const int open_flags = O_RDONLY | O_NONBLOCK;
+
+  if (stat(path, &file_status) != 0 || !S_ISREG(file_status.st_mode)) {
+    a64_report(RETRO_LOG_ERROR,
+               "admiral64: %s must be a regular file\n", description);
     return 0;
   }
+  descriptor = open(path, open_flags);
+  if (descriptor < 0) {
+    a64_report(RETRO_LOG_ERROR, "admiral64: %s file is missing or unreadable\n",
+               description);
+    return 0;
+  }
+  if (fstat(descriptor, &file_status) != 0 || !S_ISREG(file_status.st_mode)) {
+    a64_report(RETRO_LOG_ERROR,
+               "admiral64: %s must be a regular file\n", description);
+    (void)close(descriptor);
+    return 0;
+  }
+  if (file_status.st_size < 0 ||
+      (uintmax_t)file_status.st_size != (uintmax_t)expected_size) {
+    a64_report(RETRO_LOG_ERROR,
+               "admiral64: %s has the wrong size (expected %zu bytes)\n",
+               description, expected_size);
+    (void)close(descriptor);
+    return 0;
+  }
+  while (read_size < expected_size) {
+    result = read(descriptor, destination + read_size, expected_size - read_size);
+    if (result < 0 && errno == EINTR) {
+      continue;
+    }
+    if (result <= 0) {
+      a64_report(RETRO_LOG_ERROR, "admiral64: could not read %s\n",
+                 description);
+      (void)close(descriptor);
+      return 0;
+    }
+    read_size += (size_t)result;
+  }
+  do {
+    result = read(descriptor, &extra_byte, 1U);
+  } while (result < 0 && errno == EINTR);
+  close_error = close(descriptor);
+  if (result != 0 || close_error != 0) {
+    a64_report(RETRO_LOG_ERROR,
+               "admiral64: %s changed or could not be closed during read\n",
+               description);
+    return 0;
+  }
+  return 1;
+}
+
+static int a64_read_role(const char *directory, const char *file_name,
+                         size_t expected_size, uint8_t *destination,
+                         const char *role_name) {
+  char path[A64_LIBRETRO_SYSTEM_PATH_BYTES];
+  char description[64];
+  if (!a64_make_path(path, sizeof(path), directory, file_name, role_name)) {
+    return 0;
+  }
+  (void)snprintf(description, sizeof(description), "%s firmware", role_name);
+  return a64_read_file_exact(path, expected_size, destination, description);
+}
+
+static int a64_get_system_directory(const char **out_directory) {
+  const char *directory = NULL;
   if (a64_environment == NULL ||
       !a64_environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
       directory == NULL || directory[0] == '\0') {
     a64_report(RETRO_LOG_ERROR,
                "admiral64: the frontend system directory is unavailable\n");
+    return 0;
+  }
+  *out_directory = directory;
+  return 1;
+}
+
+static int a64_load_firmware(struct a64_firmware_storage *storage,
+                             a64_firmware_set *firmware) {
+  const char *directory = NULL;
+  if (!a64_get_system_directory(&directory)) {
     return 0;
   }
   if (!a64_read_role(directory, "basic_generic.rom", A64_BASIC_ROM_BYTES,
@@ -198,6 +268,147 @@ static int a64_load_firmware(const struct retro_game_info *game,
   }
   a64_bind_firmware(storage, firmware);
   return 1;
+}
+
+static int a64_load_cartridge_firmware(
+    struct a64_firmware_storage *storage, a64_firmware_set *firmware) {
+  const char *directory = NULL;
+  char c64gs_directory[A64_LIBRETRO_SYSTEM_PATH_BYTES];
+  char path[A64_LIBRETRO_SYSTEM_PATH_BYTES];
+  uint8_t system_rom[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  if (!a64_get_system_directory(&directory)) {
+    return 0;
+  }
+  if (!a64_make_path(c64gs_directory, sizeof(c64gs_directory), directory,
+                     "c64gs", "C64GS") ||
+      !a64_make_path(path, sizeof(path), c64gs_directory, "390852-01.u4",
+                     "C64GS system ROM")) {
+    return 0;
+  }
+  if (!a64_read_file_exact(path, sizeof(system_rom), system_rom,
+                           "C64GS system ROM")) {
+    return 0;
+  }
+  if (!a64_make_path(path, sizeof(path), c64gs_directory, "901225-01.u5",
+                     "C64GS character ROM") ||
+      !a64_read_file_exact(path, A64_CHARACTER_ROM_BYTES,
+                           storage->character, "C64GS character ROM")) {
+    return 0;
+  }
+  memcpy(storage->basic, system_rom, sizeof(storage->basic));
+  memcpy(storage->kernal, system_rom + sizeof(storage->basic),
+         sizeof(storage->kernal));
+  a64_bind_firmware(storage, firmware);
+  return 1;
+}
+
+static uint16_t a64_read_be16(const uint8_t *bytes) {
+  return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
+}
+
+static uint32_t a64_read_be32(const uint8_t *bytes) {
+  return ((uint32_t)bytes[0] << 24U) | ((uint32_t)bytes[1] << 16U) |
+         ((uint32_t)bytes[2] << 8U) | (uint32_t)bytes[3];
+}
+
+static int a64_bytes_are_zero(const uint8_t *bytes, size_t size) {
+  size_t index;
+  for (index = 0U; index < size; ++index) {
+    if (bytes[index] != 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static const char *a64_parse_crt(const uint8_t *data, size_t size,
+                                 const uint8_t **out_roml) {
+  static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
+      'C', '6', '4', ' ', 'C', 'A', 'R', 'T', 'R', 'I', 'D', 'G', 'E', ' ',
+      ' ', ' '};
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  uint32_t chip_packet_size;
+  uint16_t rom_size;
+  if (data == NULL || size < A64_LIBRETRO_CRT_HEADER_BYTES) {
+    return "header is truncated";
+  }
+  if (memcmp(data, signature, sizeof(signature)) != 0) {
+    return "header signature is invalid";
+  }
+  if (a64_read_be32(data + 0x10U) != A64_LIBRETRO_CRT_HEADER_BYTES) {
+    return "header size must be 64 bytes";
+  }
+  if (a64_read_be16(data + 0x14U) != UINT16_C(0x0100)) {
+    return "only CRT version 1.0 is supported";
+  }
+  if (a64_read_be16(data + 0x16U) != 0U) {
+    return "only normal hardware type 0 is supported";
+  }
+  if (data[0x18U] != 0U || data[0x19U] != 1U) {
+    return "normal 8 KiB mode requires EXROM low and GAME high";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "reserved header bytes must be zero";
+  }
+  if (size < A64_LIBRETRO_CRT_HEADER_BYTES +
+                 A64_LIBRETRO_CRT_CHIP_HEADER_BYTES) {
+    return "ROM CHIP header is truncated";
+  }
+  if (memcmp(data + A64_LIBRETRO_CRT_HEADER_BYTES, chip_signature,
+             sizeof(chip_signature)) != 0) {
+    return "single ROM CHIP packet is missing";
+  }
+  chip_packet_size =
+      a64_read_be32(data + A64_LIBRETRO_CRT_HEADER_BYTES + 4U);
+  if (chip_packet_size != A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                              A64_ROML_ROM_BYTES) {
+    return "ROM CHIP packet must contain exactly 8192 bytes";
+  }
+  if (a64_read_be16(data + A64_LIBRETRO_CRT_HEADER_BYTES + 8U) != 0U) {
+    return "ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + A64_LIBRETRO_CRT_HEADER_BYTES + 10U) != 0U) {
+    return "only ROM bank 0 is supported";
+  }
+  if (a64_read_be16(data + A64_LIBRETRO_CRT_HEADER_BYTES + 12U) !=
+      UINT16_C(0x8000)) {
+    return "ROM CHIP packet must load at $8000";
+  }
+  rom_size = a64_read_be16(data + A64_LIBRETRO_CRT_HEADER_BYTES + 14U);
+  if ((size_t)rom_size != A64_ROML_ROM_BYTES) {
+    return "ROM CHIP image size must be 8192 bytes";
+  }
+  if (size != A64_LIBRETRO_MAX_CRT_BYTES) {
+    return "expected one ROM CHIP packet and no trailing data";
+  }
+  *out_roml = data + A64_LIBRETRO_CRT_HEADER_BYTES +
+              A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  return NULL;
+}
+
+static int a64_game_is_crt(const struct retro_game_info *game) {
+  static const char signature[] = "C64 CARTRIDGE   ";
+  const char *extension;
+  size_t path_size;
+  if (game == NULL) {
+    return 0;
+  }
+  if (game->data != NULL && game->size >= sizeof(signature) - 1U &&
+      memcmp(game->data, signature, sizeof(signature) - 1U) == 0) {
+    return 1;
+  }
+  if (game->path == NULL) {
+    return 0;
+  }
+  path_size = strlen(game->path);
+  if (path_size < 4U) {
+    return 0;
+  }
+  extension = game->path + path_size - 4U;
+  return extension[0] == '.' &&
+         (extension[1] == 'c' || extension[1] == 'C') &&
+         (extension[2] == 'r' || extension[2] == 'R') &&
+         (extension[3] == 't' || extension[3] == 'T');
 }
 
 static void a64_run_schedule(a64_input_state *input, unsigned key_index) {
@@ -268,7 +479,8 @@ static a64_machine *a64_create_session(const a64_firmware_set *firmware,
 
 static void a64_commit_session(a64_machine *machine, uint8_t *prg,
                                size_t prg_size,
-                               const struct a64_firmware_storage *storage) {
+                               const struct a64_firmware_storage *storage,
+                               a64_libretro_media_kind media_kind) {
   a64_machine_destroy(&a64_state.machine);
   free(a64_state.prg);
   a64_state.machine = machine;
@@ -276,7 +488,10 @@ static void a64_commit_session(a64_machine *machine, uint8_t *prg,
   a64_state.prg_size = prg_size;
   a64_state.firmware_storage = *storage;
   a64_bind_firmware(&a64_state.firmware_storage, &a64_state.firmware);
-  a64_state.startup_runs = A64_LIBRETRO_STARTUP_RUNS;
+  a64_state.startup_runs = media_kind == A64_LIBRETRO_MEDIA_PRG
+                               ? A64_LIBRETRO_STARTUP_RUNS
+                               : 0U;
+  a64_state.media_kind = media_kind;
 }
 
 static int16_t a64_key(unsigned key) {
@@ -300,23 +515,32 @@ static uint8_t a64_joypad(unsigned port, unsigned id) {
              : UINT8_C(0);
 }
 
+static uint8_t a64_joypad_snapshot(unsigned port) {
+  uint8_t joystick = 0U;
+  joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_UP) << 0U);
+  joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_DOWN) << 1U);
+  joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_LEFT) << 2U);
+  joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) << 3U);
+  joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_B) << 4U);
+  return joystick;
+}
+
 static a64_input_state a64_poll_snapshot(void) {
   a64_input_state input = {0};
   unsigned port;
+  if (a64_state.media_kind == A64_LIBRETRO_MEDIA_CRT) {
+    if (a64_state.port_device[0] == RETRO_DEVICE_JOYPAD) {
+      input.joystick_port2 = a64_joypad_snapshot(0U);
+    }
+    return input;
+  }
   for (port = 0U; port < 2U; ++port) {
     uint8_t *joystick = port == 0U ? &input.joystick_port1
                                    : &input.joystick_port2;
     if (a64_state.port_device[port] != RETRO_DEVICE_JOYPAD) {
       continue;
     }
-    *joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_UP) << 0U);
-    *joystick |=
-        (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_DOWN) << 1U);
-    *joystick |=
-        (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_LEFT) << 2U);
-    *joystick |=
-        (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_RIGHT) << 3U);
-    *joystick |= (uint8_t)(a64_joypad(port, RETRO_DEVICE_ID_JOYPAD_B) << 4U);
+    *joystick |= a64_joypad_snapshot(port);
   }
   a64_add_key(&input, RETROK_RETURN, 0U, UINT8_C(0x02));
   a64_add_key(&input, RETROK_SPACE, 7U, UINT8_C(0x10));
@@ -385,6 +609,7 @@ void retro_deinit(void) {
   a64_state.firmware = (a64_firmware_set){0};
   a64_state.firmware_storage = (struct a64_firmware_storage){0};
   a64_state.startup_runs = 0U;
+  a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
   a64_log = NULL;
 }
 
@@ -394,7 +619,7 @@ void retro_get_system_info(struct retro_system_info *info) {
   }
   info->library_name = "admiral64";
   info->library_version = "0.1.0";
-  info->valid_extensions = "prg";
+  info->valid_extensions = "prg|crt";
   info->need_fullpath = false;
   info->block_extract = true;
 }
@@ -423,7 +648,19 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 void retro_reset(void) {
   a64_machine *candidate;
   uint8_t *prg_copy;
-  if (a64_state.machine == NULL || a64_state.prg == NULL ||
+  if (a64_state.machine == NULL) {
+    return;
+  }
+  if (a64_state.media_kind == A64_LIBRETRO_MEDIA_CRT) {
+    if (a64_machine_reset(a64_state.machine) != A64_OK) {
+      a64_report(RETRO_LOG_ERROR,
+                 "admiral64: retained C64GS cartridge reset failed\n");
+    }
+    a64_state.startup_runs = 0U;
+    return;
+  }
+  if (a64_state.media_kind != A64_LIBRETRO_MEDIA_PRG ||
+      a64_state.prg == NULL ||
       a64_state.prg_size == 0U) {
     return;
   }
@@ -441,7 +678,7 @@ void retro_reset(void) {
     return;
   }
   a64_commit_session(candidate, prg_copy, a64_state.prg_size,
-                     &a64_state.firmware_storage);
+                     &a64_state.firmware_storage, A64_LIBRETRO_MEDIA_PRG);
 }
 
 void retro_run(void) {
@@ -525,10 +762,22 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code) {
 bool retro_load_game(const struct retro_game_info *game) {
   struct a64_firmware_storage storage = {0};
   a64_firmware_set firmware = {0};
-  a64_machine *candidate;
+  a64_machine *candidate = NULL;
   uint8_t *prg_copy;
-  if (game == NULL || game->data == NULL || game->size == 0U ||
-      game->size > A64_LIBRETRO_MAX_PRG_BYTES) {
+  const uint8_t *roml = NULL;
+  const int is_crt = a64_game_is_crt(game);
+  if (game == NULL || game->data == NULL || game->size == 0U) {
+    a64_report(RETRO_LOG_ERROR, "admiral64: bounded game data is required\n");
+    return false;
+  }
+  if (is_crt) {
+    const char *parse_error = a64_parse_crt((const uint8_t *)game->data,
+                                            game->size, &roml);
+    if (parse_error != NULL) {
+      a64_report(RETRO_LOG_ERROR, "admiral64: CRT refused: %s\n", parse_error);
+      return false;
+    }
+  } else if (game->size > A64_LIBRETRO_MAX_PRG_BYTES) {
     a64_report(RETRO_LOG_ERROR,
                "admiral64: PRG is missing, truncated, or exceeds the bounded limit\n");
     return false;
@@ -536,7 +785,32 @@ bool retro_load_game(const struct retro_game_info *game) {
   if (!a64_negotiate_pixel_format()) {
     return false;
   }
-  if (!a64_load_firmware(game, &storage, &firmware)) {
+  if (is_crt) {
+    a64_firmware_diagnostic diagnostic = {
+        A64_FIRMWARE_ROLE_NONE, A64_FIRMWARE_ISSUE_NONE};
+    const a64_status status =
+        a64_load_cartridge_firmware(&storage, &firmware)
+            ? a64_machine_boot_cartridge(&candidate, &firmware, roml,
+                                         A64_ROML_ROM_BYTES, &diagnostic)
+            : A64_INVALID_ARGUMENT;
+    if (status != A64_OK) {
+      if (diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE) {
+        a64_report(RETRO_LOG_ERROR,
+                   "admiral64: CRT refused: machine rejected ROML vector or autostart signature\n");
+      } else if (diagnostic.issue != A64_FIRMWARE_ISSUE_NONE) {
+        a64_report(RETRO_LOG_ERROR,
+                   "admiral64: CRT boot failed: %s firmware: %s\n",
+                   a64_firmware_role_name(diagnostic.role),
+                   a64_firmware_issue_name(diagnostic.issue));
+      }
+      a64_machine_destroy(&candidate);
+      return false;
+    }
+    a64_commit_session(candidate, NULL, 0U, &storage,
+                       A64_LIBRETRO_MEDIA_CRT);
+    return true;
+  }
+  if (!a64_load_firmware(&storage, &firmware)) {
     return false;
   }
   prg_copy = (uint8_t *)malloc(game->size);
@@ -550,7 +824,8 @@ bool retro_load_game(const struct retro_game_info *game) {
     free(prg_copy);
     return false;
   }
-  a64_commit_session(candidate, prg_copy, game->size, &storage);
+  a64_commit_session(candidate, prg_copy, game->size, &storage,
+                     A64_LIBRETRO_MEDIA_PRG);
   return true;
 }
 
@@ -571,6 +846,7 @@ void retro_unload_game(void) {
   a64_state.firmware = (a64_firmware_set){0};
   a64_state.firmware_storage = (struct a64_firmware_storage){0};
   a64_state.startup_runs = 0U;
+  a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }

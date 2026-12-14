@@ -166,6 +166,7 @@ typedef struct a64_bus {
   uint8_t *basic_rom;
   uint8_t *kernal_rom;
   uint8_t *character_rom;
+  uint8_t *roml;
   uint8_t ram[65536];
   uint8_t color_ram[1024];
   uint8_t cpu_port_ddr;

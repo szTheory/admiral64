@@ -32,8 +32,16 @@ sha256_file() {
 }
 
 manifest() {
-  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt; do
-    digest=$(sha256_file "$1/$entry")
+  manifest_dir=$1
+  set -- "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt
+  if [ -e "$manifest_dir/beacon.crt" ] ||
+     grep -qx 'abi_cartridge_authored=pass' "$manifest_dir/BUILD.txt"; then
+    set -- "$@" beacon.crt BEACON-LICENSE.txt
+  fi
+  for entry do
+    [ -f "$manifest_dir/$entry" ] && [ ! -L "$manifest_dir/$entry" ] &&
+      [ -s "$manifest_dir/$entry" ] || fail "candidate is missing a regular $entry"
+    digest=$(sha256_file "$manifest_dir/$entry")
     printf '%s  %s\n' "$digest" "$entry"
   done
 }
@@ -53,7 +61,36 @@ verify_candidate() {
      ! grep -qx 'abi_lifecycle=pass' "$candidate/BUILD.txt"; then
     fail 'candidate has no passing ABI receipt'
   fi
+  if [ -e "$candidate/beacon.crt" ] &&
+     ! grep -qx 'abi_cartridge_authored=pass' "$candidate/BUILD.txt"; then
+    fail 'cartridge candidate has no passing authored CRT ABI receipt'
+  fi
   printf 'check-libretro: verified candidate %s\n' "$expected_core"
+}
+
+verify_firmware() {
+  firmware_directory=$1/c64gs
+  for file_name in 390852-01.u4 901225-01.u5; do
+    firmware_path="$firmware_directory/$file_name"
+    [ -f "$firmware_path" ] || fail "supply owner firmware c64gs/$file_name"
+    case "$file_name" in
+      390852-01.u4) expected_bytes=16384
+        expected_sha1=21940ef5f1bfe67d7537164f7ca130a1095b067a ;;
+      901225-01.u5) expected_bytes=4096
+        expected_sha1=adc7c31e18c7c7413d54802ef2f4193da14711aa ;;
+    esac
+    actual_bytes=$(wc -c < "$firmware_path" | tr -d '[:space:]')
+    [ "$actual_bytes" = "$expected_bytes" ] ||
+      fail "c64gs/$file_name must contain $expected_bytes bytes"
+    if command -v sha1sum >/dev/null 2>&1; then
+      actual_sha1=$(sha1sum < "$firmware_path" | awk '{ print $1 }')
+    else
+      actual_sha1=$(shasum -a 1 < "$firmware_path" | awk '{ print $1 }')
+    fi
+    [ "$actual_sha1" = "$expected_sha1" ] ||
+      fail "c64gs/$file_name differs from the reference C64GS firmware"
+    printf 'check-libretro: verified c64gs/%s (SHA-1 %s)\n' "$file_name" "$actual_sha1"
+  done
 }
 
 case "${1:-}" in
@@ -62,13 +99,22 @@ case "${1:-}" in
     verify_candidate "$2"
     exit 0
     ;;
+  --verify-firmware)
+    [ "$#" -eq 2 ] || fail 'usage: tools/check-libretro.sh --verify-firmware SYSTEM_DIR'
+    verify_firmware "$2"
+    exit 0
+    ;;
   --stage)
     [ "$#" -eq 1 ] || fail 'usage: tools/check-libretro.sh --stage'
     ;;
-  *) fail 'usage: tools/check-libretro.sh --stage | --verify-candidate DIR' ;;
+  *) fail 'usage: tools/check-libretro.sh --stage | --verify-candidate DIR | --verify-firmware SYSTEM_DIR' ;;
 esac
 
 command -v docker >/dev/null 2>&1 || fail 'Docker is required to stage the Linux core'
+for build_tool in python3 ca65 ld65; do
+  command -v "$build_tool" >/dev/null 2>&1 ||
+    fail "install $build_tool to assemble the staged Beacon CRT"
+done
 [ -n "${A64_LIBRETRO_IMAGE:-}" ] || fail 'set A64_LIBRETRO_IMAGE to a local Linux amd64 builder'
 image=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$A64_LIBRETRO_IMAGE") ||
   fail 'could not inspect the configured local builder'
@@ -103,6 +149,11 @@ fi
 "$source/tools/check-open-inputs.sh" --stage "$TASK_ROOT/inputs"
 mkdir "$TASK_ROOT/work" "$TASK_ROOT/work/candidate"
 candidate="$TASK_ROOT/work/candidate"
+python3 "$source/games/beacon/build.py" "$candidate/beacon.crt"
+python3 "$source/games/beacon/build.py" "$TASK_ROOT/beacon-rebuild.crt"
+cmp "$candidate/beacon.crt" "$TASK_ROOT/beacon-rebuild.crt" ||
+  fail 'Beacon CRT did not reproduce byte for byte'
+cp "$source/games/beacon/LICENSE" "$candidate/BEACON-LICENSE.txt"
 
 docker run --rm --interactive --pull=never --platform linux/amd64 --network none \
   --user "$(id -u):$(id -g)" --entrypoint sh \
@@ -129,8 +180,12 @@ if grep -Eq '\(RPATH\)|\(RUNPATH\)|FLAGS_1.*PIE' /work/dynamic.txt; then
 fi
 readelf --version-info --wide "$core" > /work/versions.txt
 core_before=$(sha256sum < "$core")
+timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt"
 timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
 timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
+mkdir /work/cartridge-system
+/work/build/libretro_abi_test emit-cartridge-firmware /work/cartridge-system
+timeout 45s /work/build/libretro_abi_test cartridge "$core" /work/cartridge-system "$candidate/beacon.crt"
 [ "$core_before" = "$(sha256sum < "$core")" ]
 
 compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
@@ -149,12 +204,18 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
   cd /inputs
   sha256sum basic_generic.rom kernal_generic.rom chargen_openroms.rom snake.prg
   sha256sum "$candidate/relay.prg" | sed 's|  /work/candidate/|  |'
-  printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass'
+  (cd /work/cartridge-system && sha256sum c64gs/390852-01.u4 c64gs/901225-01.u5) |
+    sed 's|  c64gs/|  authored/c64gs/|'
+  printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass' 'abi_cartridge_authored=pass'
 } > "$candidate/BUILD.txt"
 LINUX
 
+cmp "$candidate/beacon.crt" "$TASK_ROOT/beacon-rebuild.crt" ||
+  fail 'staged Beacon CRT changed during the ABI checks'
 {
   printf 'source_revision=%s\nimage_id=%s\n' "$revision" "$image_id"
+  printf 'beacon_assembler=%s\n' "$(ca65 --version 2>&1)"
+  printf 'beacon_linker=%s\n' "$(ld65 --version 2>&1)"
   printf 'libretro_header_version=1\nlibretro_header_sha256=%s\n' "$HEADER_SHA256"
   printf 'libretro_header_source=https://github.com/libretro/RetroArch/blob/%s/libretro-common/include/libretro.h\n' "$HEADER_REVISION"
 } >> "$candidate/BUILD.txt"
@@ -166,7 +227,8 @@ manifest "$candidate" > "$candidate/SHA256SUMS"
 verify_candidate "$candidate"
 
 candidate_root="$PROJECT_ROOT/.local/retroarch-candidates"
-destination="$candidate_root/$core_digest"
+manifest_digest=$(sha256_file "$candidate/SHA256SUMS")
+destination="$candidate_root/$manifest_digest"
 mkdir -p "$candidate_root"
 if [ ! -e "$destination" ]; then
   lock="$destination.lock"
@@ -181,6 +243,6 @@ if [ ! -e "$destination" ]; then
   fi
 fi
 verify_candidate "$destination"
-[ "$(cat "$destination/CORE-SHA256")" = "$core_digest" ] ||
-  fail 'candidate directory is already occupied by a different core'
+cmp -s "$candidate/SHA256SUMS" "$destination/SHA256SUMS" ||
+  fail 'candidate directory is already occupied by a different manifest'
 printf '%s\n' "$destination"

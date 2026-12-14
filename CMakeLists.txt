@@ -10,7 +10,7 @@ include(CTest)
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
   "External pinned firmware directory for opt-in Open ROM tests")
 option(A64_BUILD_SDL3 "Build the optional SDL3 desktop player" OFF)
-option(A64_BUILD_LIBRETRO "Build the opt-in Linux x86_64 libretro core" OFF)
+option(A64_BUILD_LIBRETRO "Build the opt-in libretro core for Linux x86_64 or macOS" OFF)
 
 add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
@@ -34,9 +34,10 @@ if(A64_BUILD_SDL3)
 endif()
 
 if(A64_BUILD_LIBRETRO)
-  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
-     NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-    message(FATAL_ERROR "A64_BUILD_LIBRETRO requires Linux x86_64")
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND
+     NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+          CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"))
+    message(FATAL_ERROR "A64_BUILD_LIBRETRO requires Linux x86_64 or macOS")
   endif()
 
   set_target_properties(admiral64_machine PROPERTIES
@@ -48,8 +49,13 @@ if(A64_BUILD_LIBRETRO)
   target_link_libraries(admiral64_libretro PRIVATE admiral64::machine)
   target_compile_definitions(admiral64_libretro PRIVATE _POSIX_C_SOURCE=200809L)
   target_compile_options(admiral64_libretro PRIVATE -Wall -Wextra -Wpedantic)
-  target_link_options(admiral64_libretro PRIVATE
-    "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro/libretro.exports")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_target_properties(admiral64_machine PROPERTIES C_VISIBILITY_PRESET hidden)
+    set_target_properties(admiral64_libretro PROPERTIES SUFFIX ".dylib")
+  else()
+    target_link_options(admiral64_libretro PRIVATE
+      "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro/libretro.exports")
+  endif()
   set_target_properties(admiral64_libretro PROPERTIES
     PREFIX ""
     OUTPUT_NAME "admiral64_libretro"
@@ -62,6 +68,9 @@ if(A64_BUILD_LIBRETRO)
       "${CMAKE_CURRENT_SOURCE_DIR}"
       "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_options(libretro_abi_test PRIVATE -Wall -Wextra -Wpedantic)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+      target_compile_definitions(libretro_abi_test PRIVATE _DARWIN_C_SOURCE)
+    endif()
     target_link_libraries(libretro_abi_test PRIVATE "${CMAKE_DL_LIBS}")
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
@@ -77,6 +86,11 @@ if(A64_BUILD_LIBRETRO)
 endif()
 
 if(BUILD_TESTING)
+  add_executable(native_cartridge_test tests/native_cartridge.c)
+  target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
+  add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
+  set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
+
   add_executable(pal_diagnostic_test tests/pal_diagnostic.c)
   target_link_libraries(pal_diagnostic_test PRIVATE admiral64::machine)
   add_test(NAME pal_reset_pixel COMMAND pal_diagnostic_test)
