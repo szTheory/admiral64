@@ -1,0 +1,1037 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "integrations/libretro/libretro.h"
+#include "tests/fixtures/relay_game.h"
+
+#include <admiral64/machine.h>
+
+#include <dlfcn.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define FRAME_WIDTH 384U
+#define FRAME_HEIGHT 272U
+#define FRAME_PIXELS ((size_t)FRAME_WIDTH * FRAME_HEIGHT)
+#define DISPLAY_X 32U
+#define DISPLAY_Y 36U
+#define MAX_RELAY_BYTES 512U
+#define KEY_CAPACITY 512U
+
+typedef struct abi_api {
+  unsigned (*api_version)(void);
+  void (*set_environment)(retro_environment_t);
+  void (*set_video_refresh)(retro_video_refresh_t);
+  void (*set_audio_sample)(retro_audio_sample_t);
+  void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+  void (*set_input_poll)(retro_input_poll_t);
+  void (*set_input_state)(retro_input_state_t);
+  void (*init)(void);
+  void (*deinit)(void);
+  void (*get_system_info)(struct retro_system_info *);
+  void (*get_system_av_info)(struct retro_system_av_info *);
+  void (*set_controller_port_device)(unsigned, unsigned);
+  void (*reset)(void);
+  void (*run)(void);
+  size_t (*serialize_size)(void);
+  bool (*serialize)(void *, size_t);
+  bool (*unserialize)(const void *, size_t);
+  void (*cheat_reset)(void);
+  void (*cheat_set)(unsigned, bool, const char *);
+  bool (*load_game)(const struct retro_game_info *);
+  bool (*load_game_special)(unsigned, const struct retro_game_info *, size_t);
+  void (*unload_game)(void);
+  unsigned (*get_region)(void);
+  void *(*get_memory_data)(unsigned);
+  size_t (*get_memory_size)(unsigned);
+} abi_api;
+
+static abi_api api;
+static void *core_handle;
+static const char *system_directory;
+static int accept_pixel_format = 1;
+static int pixel_format_set;
+static int poll_count;
+static int video_count;
+static int batch_count;
+static int scalar_count;
+static int callback_error;
+static size_t last_audio_frames;
+static uint64_t total_audio_frames;
+static uint64_t total_scalar_audio_frames;
+static uint64_t nonzero_audio_samples;
+static int batch_audio_active = 1;
+static int16_t keyboard[KEY_CAPACITY];
+static int16_t joypad[2][16];
+static uint32_t last_frame[FRAME_PIXELS];
+static uint8_t character_rom[A64_CHARACTER_ROM_BYTES];
+static size_t assertions;
+static char scratch_directory[4096];
+
+static int check(int condition, const char *description) {
+  ++assertions;
+  if (condition == 0) {
+    (void)fprintf(stderr, "FAIL: %s\n", description);
+    return 0;
+  }
+  (void)fprintf(stdout, "PASS: %s\n", description);
+  return 1;
+}
+
+#define CHECK(condition, description) \
+  do {                                  \
+    if (!check((condition), (description))) { \
+      return 0;                         \
+    }                                   \
+  } while (0)
+
+static void log_callback(enum retro_log_level level, const char *format, ...) {
+  (void)level;
+  (void)format;
+}
+
+static bool environment_callback(unsigned command, void *data) {
+  switch (command) {
+  case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+    *(const char **)data = system_directory;
+    return true;
+  case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+    pixel_format_set =
+        *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
+    return accept_pixel_format != 0 && pixel_format_set != 0;
+  case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+    ((struct retro_log_callback *)data)->log = log_callback;
+    return true;
+  default:
+    return false;
+  }
+}
+
+static void video_callback(const void *data, unsigned width, unsigned height,
+                           size_t pitch) {
+  const uint8_t *bytes = (const uint8_t *)data;
+  size_t y;
+  if (data == NULL || width != FRAME_WIDTH || height != FRAME_HEIGHT ||
+      pitch != (size_t)FRAME_WIDTH * sizeof(uint32_t)) {
+    callback_error = 1;
+    ++video_count;
+    return;
+  }
+  for (y = 0U; y < FRAME_HEIGHT; ++y) {
+    memcpy(last_frame + y * FRAME_WIDTH, bytes + y * pitch, pitch);
+  }
+  ++video_count;
+}
+
+static void audio_callback(int16_t left, int16_t right) {
+  if (left != right) {
+    callback_error = 1;
+  }
+  if (left != 0 || right != 0) {
+    ++nonzero_audio_samples;
+  }
+  ++scalar_count;
+  ++total_scalar_audio_frames;
+}
+
+static size_t audio_batch_callback(const int16_t *data, size_t frames) {
+  size_t index;
+  if (data == NULL || frames < 957U || frames > 958U) {
+    callback_error = 1;
+  } else {
+    for (index = 0U; index < frames; ++index) {
+      if (data[index * 2U] != data[index * 2U + 1U]) {
+        callback_error = 1;
+        break;
+      }
+      if (data[index * 2U] != 0) {
+        ++nonzero_audio_samples;
+      }
+    }
+  }
+  ++batch_count;
+  last_audio_frames = frames;
+  total_audio_frames += frames;
+  return frames;
+}
+
+static void input_poll_callback(void) { ++poll_count; }
+
+static int16_t input_state_callback(unsigned port, unsigned device,
+                                    unsigned index, unsigned id) {
+  if (device == RETRO_DEVICE_KEYBOARD && port == 0U && index == 0U &&
+      id < KEY_CAPACITY) {
+    return keyboard[id];
+  }
+  if (device == RETRO_DEVICE_JOYPAD && port < 2U && index == 0U && id < 16U) {
+    return joypad[port][id];
+  }
+  return 0;
+}
+
+static int load_function(void *destination, size_t destination_size,
+                         const char *symbol_name) {
+  void *symbol = dlsym(core_handle, symbol_name);
+  if (symbol == NULL || destination_size != sizeof(symbol)) {
+    (void)fprintf(stderr, "FAIL: required ABI symbol %s is absent\n",
+                  symbol_name);
+    return 0;
+  }
+  memcpy(destination, &symbol, sizeof(symbol));
+  return 1;
+}
+
+#define LOAD_FUNCTION(field, name) \
+  do {                              \
+    if (!load_function(&api.field, sizeof(api.field), name)) { \
+      goto missing_symbol;          \
+    }                               \
+  } while (0)
+
+static int load_api(const char *path) {
+  core_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (core_handle == NULL) {
+    (void)fprintf(stderr, "FAIL: dlopen: %s\n", dlerror());
+    return 0;
+  }
+  LOAD_FUNCTION(api_version, "retro_api_version");
+  LOAD_FUNCTION(set_environment, "retro_set_environment");
+  LOAD_FUNCTION(set_video_refresh, "retro_set_video_refresh");
+  LOAD_FUNCTION(set_audio_sample, "retro_set_audio_sample");
+  LOAD_FUNCTION(set_audio_sample_batch, "retro_set_audio_sample_batch");
+  LOAD_FUNCTION(set_input_poll, "retro_set_input_poll");
+  LOAD_FUNCTION(set_input_state, "retro_set_input_state");
+  LOAD_FUNCTION(init, "retro_init");
+  LOAD_FUNCTION(deinit, "retro_deinit");
+  LOAD_FUNCTION(get_system_info, "retro_get_system_info");
+  LOAD_FUNCTION(get_system_av_info, "retro_get_system_av_info");
+  LOAD_FUNCTION(set_controller_port_device, "retro_set_controller_port_device");
+  LOAD_FUNCTION(reset, "retro_reset");
+  LOAD_FUNCTION(run, "retro_run");
+  LOAD_FUNCTION(serialize_size, "retro_serialize_size");
+  LOAD_FUNCTION(serialize, "retro_serialize");
+  LOAD_FUNCTION(unserialize, "retro_unserialize");
+  LOAD_FUNCTION(cheat_reset, "retro_cheat_reset");
+  LOAD_FUNCTION(cheat_set, "retro_cheat_set");
+  LOAD_FUNCTION(load_game, "retro_load_game");
+  LOAD_FUNCTION(load_game_special, "retro_load_game_special");
+  LOAD_FUNCTION(unload_game, "retro_unload_game");
+  LOAD_FUNCTION(get_region, "retro_get_region");
+  LOAD_FUNCTION(get_memory_data, "retro_get_memory_data");
+  LOAD_FUNCTION(get_memory_size, "retro_get_memory_size");
+  return 1;
+
+missing_symbol:
+  (void)dlclose(core_handle);
+  core_handle = NULL;
+  return 0;
+}
+
+static int initialize_frontend(const char *rom_directory) {
+  system_directory = rom_directory;
+  api.set_environment(environment_callback);
+  api.set_video_refresh(video_callback);
+  api.set_audio_sample(audio_callback);
+  api.set_audio_sample_batch(audio_batch_callback);
+  api.set_input_poll(input_poll_callback);
+  api.set_input_state(input_state_callback);
+  api.init();
+  return 1;
+}
+
+static int read_character_rom(const char *rom_directory) {
+  char path[4096];
+  FILE *file;
+  size_t count;
+  int extra;
+  const int path_size =
+      snprintf(path, sizeof(path), "%s/chargen_openroms.rom", rom_directory);
+  if (path_size < 0 || (size_t)path_size >= sizeof(path)) {
+    return 0;
+  }
+  file = fopen(path, "rb");
+  if (file == NULL) {
+    return 0;
+  }
+  count = fread(character_rom, 1U, sizeof(character_rom), file);
+  extra = fgetc(file);
+  if (fclose(file) != 0) {
+    return 0;
+  }
+  return count == sizeof(character_rom) && extra == EOF;
+}
+
+static int cell_has_glyph(unsigned row, unsigned column, uint8_t code) {
+  unsigned scroll;
+  if (row >= 25U || column >= 40U) {
+    return 0;
+  }
+  if (code == UINT8_C(32)) {
+    for (scroll = 0U; scroll < 8U; ++scroll) {
+      uint32_t background = UINT32_MAX;
+      unsigned glyph_y;
+      int blank = 1;
+      for (glyph_y = 0U; glyph_y < 8U && blank != 0; ++glyph_y) {
+        unsigned glyph_x;
+        for (glyph_x = 0U; glyph_x < 8U; ++glyph_x) {
+          const size_t pixel =
+              ((size_t)DISPLAY_Y + (size_t)row * 8U + scroll + glyph_y) *
+                  FRAME_WIDTH +
+              DISPLAY_X + (size_t)column * 8U + glyph_x;
+          const uint32_t value = last_frame[pixel] & UINT32_C(0x00FFFFFF);
+          if (background == UINT32_MAX) {
+            background = value;
+          } else if (background != value) {
+            blank = 0;
+            break;
+          }
+        }
+      }
+      if (blank != 0 && background != UINT32_MAX) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  for (scroll = 0U; scroll < 8U; ++scroll) {
+    uint32_t foreground = UINT32_MAX;
+    uint32_t background = UINT32_MAX;
+    unsigned glyph_y;
+    int matches = 1;
+    for (glyph_y = 0U; glyph_y < 8U && matches != 0; ++glyph_y) {
+      const uint8_t bits = character_rom[(size_t)code * 8U + glyph_y];
+      unsigned glyph_x;
+      for (glyph_x = 0U; glyph_x < 8U; ++glyph_x) {
+        const size_t pixel =
+            ((size_t)DISPLAY_Y + (size_t)row * 8U + scroll + glyph_y) *
+                FRAME_WIDTH +
+            DISPLAY_X + (size_t)column * 8U + glyph_x;
+        const uint32_t value = last_frame[pixel] & UINT32_C(0x00FFFFFF);
+        const int expected_foreground =
+            (bits & (uint8_t)(UINT8_C(0x80) >> glyph_x)) != 0U;
+        uint32_t *expected =
+            expected_foreground != 0 ? &foreground : &background;
+        if (*expected == UINT32_MAX) {
+          *expected = value;
+        } else if (*expected != value) {
+          matches = 0;
+          break;
+        }
+      }
+    }
+    if (matches != 0 && foreground != UINT32_MAX &&
+        background != UINT32_MAX && foreground != background) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int frame_has_text_at(unsigned row, unsigned column,
+                             const uint8_t *codes, size_t length) {
+  size_t index;
+  if (codes == NULL || length == 0U || column + length > 40U) {
+    return 0;
+  }
+  for (index = 0U; index < length; ++index) {
+    if (!cell_has_glyph(row, column + (unsigned)index, codes[index])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int frame_has_text(const uint8_t *codes, size_t length) {
+  unsigned row;
+  unsigned column;
+  for (row = 0U; row < 25U; ++row) {
+    for (column = 0U; column + length <= 40U; ++column) {
+      if (frame_has_text_at(row, column, codes, length)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int frame_has_text_on_row(unsigned row, const uint8_t *codes,
+                                 size_t length) {
+  unsigned column;
+  if (row >= 25U || length == 0U || length > 40U) {
+    return 0;
+  }
+  for (column = 0U; column + length <= 40U; ++column) {
+    if (frame_has_text_at(row, column, codes, length)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void dump_rendered_row(unsigned row) {
+  unsigned column;
+  (void)fprintf(stderr, "rendered row %u:", row);
+  for (column = 0U; column < 40U; ++column) {
+    unsigned code;
+    int found = 0;
+    for (code = 0U; code < 256U; ++code) {
+      if (cell_has_glyph(row, column, (uint8_t)code)) {
+        (void)fprintf(stderr, " %02X", code);
+        found = 1;
+        break;
+      }
+    }
+    if (found == 0) {
+      (void)fprintf(stderr, " ??");
+    }
+  }
+  (void)fputc('\n', stderr);
+}
+
+static int run_frames(unsigned count) {
+  unsigned frame;
+  for (frame = 0U; frame < count; ++frame) {
+    const int before_poll = poll_count;
+    const int before_video = video_count;
+    const int before_batch = batch_count;
+    const int before_scalar = scalar_count;
+    api.run();
+    if (poll_count != before_poll + 1 || video_count != before_video + 1 ||
+        (batch_audio_active != 0 && batch_count != before_batch + 1) ||
+        (batch_audio_active == 0 &&
+         (scalar_count - before_scalar < 957 ||
+          scalar_count - before_scalar > 958))) {
+      return 0;
+    }
+  }
+  return callback_error == 0;
+}
+
+static int wait_for_text(const uint8_t *codes, size_t length,
+                         unsigned maximum_frames) {
+  unsigned frame;
+  if (frame_has_text(codes, length)) {
+    return 1;
+  }
+  for (frame = 0U; frame < maximum_frames; ++frame) {
+    if (!run_frames(1U)) {
+      return 0;
+    }
+    if (frame_has_text(codes, length)) {
+      return 1;
+    }
+  }
+  dump_rendered_row(0U);
+  dump_rendered_row(1U);
+  dump_rendered_row(10U);
+  return 0;
+}
+
+static int load_relay(uint8_t relay[MAX_RELAY_BYTES], size_t *relay_size) {
+  uint16_t entry = 0U;
+  if (!a64_relay_game_generate(relay, MAX_RELAY_BYTES, relay_size, &entry) ||
+      entry != A64_RELAY_GAME_ENTRY) {
+    return 0;
+  }
+  {
+    const struct retro_game_info game = {
+        .path = NULL, .data = relay, .size = *relay_size, .meta = NULL};
+    return api.load_game(&game);
+  }
+}
+
+static int copy_file(const char *source_path, const char *destination_path) {
+  uint8_t buffer[8192];
+  FILE *source = fopen(source_path, "rb");
+  FILE *destination;
+  size_t count;
+  if (source == NULL) {
+    return 0;
+  }
+  destination = fopen(destination_path, "wb");
+  if (destination == NULL) {
+    (void)fclose(source);
+    return 0;
+  }
+  while ((count = fread(buffer, 1U, sizeof(buffer), source)) != 0U) {
+    if (fwrite(buffer, 1U, count, destination) != count) {
+      (void)fclose(source);
+      (void)fclose(destination);
+      return 0;
+    }
+  }
+  if (ferror(source) != 0) {
+    (void)fclose(source);
+    (void)fclose(destination);
+    return 0;
+  }
+  {
+    const int source_close = fclose(source);
+    const int destination_close = fclose(destination);
+    return source_close == 0 && destination_close == 0;
+  }
+}
+
+static void cleanup_scratch(void);
+
+static int prepare_scratch_directory(const char *source_directory) {
+  static const char *files[] = {"basic_generic.rom", "kernal_generic.rom",
+                                "chargen_openroms.rom", "snake.prg"};
+  char template_path[] = "/tmp/admiral64-libretro-abi.XXXXXX";
+  char *created = mkdtemp(template_path);
+  size_t index;
+  if (created == NULL || strlen(created) >= sizeof(scratch_directory)) {
+    return 0;
+  }
+  strcpy(scratch_directory, created);
+  if (atexit(cleanup_scratch) != 0) {
+    cleanup_scratch();
+    return 0;
+  }
+  for (index = 0U; index < sizeof(files) / sizeof(files[0]); ++index) {
+    char source_path[4096];
+    char destination_path[4096];
+    const int source_size = snprintf(source_path, sizeof(source_path), "%s/%s",
+                                     source_directory, files[index]);
+    const int destination_size = snprintf(destination_path,
+                                          sizeof(destination_path), "%s/%s",
+                                          scratch_directory, files[index]);
+    if (source_size < 0 || (size_t)source_size >= sizeof(source_path) ||
+        destination_size < 0 ||
+        (size_t)destination_size >= sizeof(destination_path) ||
+        !copy_file(source_path, destination_path)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void cleanup_scratch(void) {
+  static const char *files[] = {"basic_generic.rom", "kernal_generic.rom",
+                                "chargen_openroms.rom", "snake.prg"};
+  size_t index;
+  if (scratch_directory[0] == '\0') {
+    return;
+  }
+  for (index = 0U; index < sizeof(files) / sizeof(files[0]); ++index) {
+    char path[4096];
+    const int path_size = snprintf(path, sizeof(path), "%s/%s",
+                                   scratch_directory, files[index]);
+    if (path_size > 0 && (size_t)path_size < sizeof(path)) {
+      (void)unlink(path);
+    }
+  }
+  (void)rmdir(scratch_directory);
+  scratch_directory[0] = '\0';
+}
+
+static int write_asset(const char *name, const uint8_t *bytes, size_t size) {
+  char path[4096];
+  FILE *file;
+  const int path_size = snprintf(path, sizeof(path), "%s/%s", scratch_directory,
+                                 name);
+  if (path_size < 0 || (size_t)path_size >= sizeof(path)) {
+    return 0;
+  }
+  file = fopen(path, "wb");
+  if (file == NULL) {
+    return 0;
+  }
+  if (size != 0U && fwrite(bytes, 1U, size, file) != size) {
+    (void)fclose(file);
+    return 0;
+  }
+  return fclose(file) == 0;
+}
+
+static int read_exact_asset(const char *directory, const char *name,
+                            uint8_t *destination, size_t expected_size) {
+  char path[4096];
+  FILE *file;
+  size_t count;
+  int extra;
+  const int path_size = snprintf(path, sizeof(path), "%s/%s", directory, name);
+  if (path_size < 0 || (size_t)path_size >= sizeof(path)) {
+    return 0;
+  }
+  file = fopen(path, "rb");
+  if (file == NULL) {
+    return 0;
+  }
+  count = fread(destination, 1U, expected_size, file);
+  extra = fgetc(file);
+  if (fclose(file) != 0) {
+    return 0;
+  }
+  return count == expected_size && extra == EOF;
+}
+
+static uint64_t frame_hash(void) {
+  uint64_t hash = UINT64_C(1469598103934665603);
+  size_t pixel;
+  for (pixel = 0U; pixel < FRAME_PIXELS; ++pixel) {
+    unsigned byte;
+    for (byte = 0U; byte < sizeof(last_frame[pixel]); ++byte) {
+      hash ^= (uint8_t)(last_frame[pixel] >> (byte * 8U));
+      hash *= UINT64_C(1099511628211);
+    }
+  }
+  return hash;
+}
+
+static int load_game_bytes(const uint8_t *bytes, size_t size) {
+  const struct retro_game_info game = {
+      .path = NULL, .data = bytes, .size = size, .meta = NULL};
+  return api.load_game(&game);
+}
+
+static int start_relay(void) {
+  static const uint8_t playing[] = {16U, 12U, 1U, 25U};
+  memset(keyboard, 0, sizeof(keyboard));
+  memset(joypad, 0, sizeof(joypad));
+  keyboard[RETROK_RETURN] = 1;
+  if (!run_frames(2U)) {
+    return 0;
+  }
+  memset(keyboard, 0, sizeof(keyboard));
+  return run_frames(1U) && wait_for_text(playing, sizeof(playing), 10U);
+}
+
+static int failed_replacement_preserves_frame(const uint8_t *bytes,
+                                              size_t size) {
+  const uint64_t before = frame_hash();
+  if (load_game_bytes(bytes, size) != 0 || !run_frames(1U)) {
+    return 0;
+  }
+  return frame_hash() == before;
+}
+
+static int frame_has_snake_menu(void) {
+  static const uint8_t joystick_hint[] = {
+      10U, 15U, 25U, 19U, 20U, 9U, 3U, 11U, 32U, 15U,
+      14U, 32U, 16U, 15U, 18U, 20U, 32U, (uint8_t)'2'};
+  static const uint8_t keyboard_hint[] = {
+      11U, 5U, 25U, 2U, 15U, 1U, 18U, 4U, 32U, 32U, 23U, 1U, 19U, 4U};
+  static const uint8_t pause_hint[] = {
+      16U, 1U, 21U, 19U, 5U, 32U, (uint8_t)'-', 32U, 6U, 9U, 18U, 5U,
+      32U, 2U, 21U, 20U, 20U, 15U, 14U, 32U, 15U, 18U, 32U, 19U, 16U,
+      1U, 3U, 5U, 32U, 2U, 1U, 18U};
+  return frame_has_text_on_row(18U, joystick_hint, sizeof(joystick_hint)) &&
+         frame_has_text_on_row(20U, keyboard_hint, sizeof(keyboard_hint)) &&
+         frame_has_text_on_row(22U, pause_hint, sizeof(pause_hint));
+}
+
+static int wait_for_snake_menu(unsigned maximum_frames) {
+  unsigned frame;
+  for (frame = 0U; frame <= maximum_frames; ++frame) {
+    if (frame_has_snake_menu()) {
+      return 1;
+    }
+    if (frame == maximum_frames || !run_frames(1U)) {
+      break;
+    }
+  }
+  dump_rendered_row(18U);
+  dump_rendered_row(20U);
+  dump_rendered_row(22U);
+  return 0;
+}
+
+static int frame_has_snake_initial_head(void) {
+  return cell_has_glyph(13U, 20U, UINT8_C(81));
+}
+
+static int wait_for_snake_initial_head(unsigned maximum_frames) {
+  unsigned frame;
+  for (frame = 0U; frame <= maximum_frames; ++frame) {
+    if (frame_has_snake_initial_head()) {
+      return 1;
+    }
+    if (frame == maximum_frames || !run_frames(1U)) {
+      break;
+    }
+  }
+  dump_rendered_row(1U);
+  dump_rendered_row(10U);
+  dump_rendered_row(13U);
+  return 0;
+}
+
+static int snake_replay(const uint8_t *snake, size_t snake_size,
+                        unsigned controller_mode, int turn_up,
+                        uint64_t *out_frame_hash) {
+  static const unsigned aligned_tail_frames = 18U;
+  api.unload_game();
+  memset(keyboard, 0, sizeof(keyboard));
+  memset(joypad, 0, sizeof(joypad));
+  CHECK(load_game_bytes(snake, snake_size),
+        "Snake content transactionally replaces the active game");
+  CHECK(wait_for_snake_menu(300U),
+        "pinned Snake visibly reaches its keyboard and controller menu");
+  if (controller_mode == 0U) {
+    keyboard[RETROK_SPACE] = 1;
+  } else {
+    api.set_controller_port_device(1U, RETRO_DEVICE_JOYPAD);
+    joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  }
+  CHECK(run_frames(2U),
+        "Space or port 2 B selects the matching Snake control mode");
+  memset(keyboard, 0, sizeof(keyboard));
+  memset(joypad, 0, sizeof(joypad));
+  CHECK(run_frames(1U), "control selection releases all host inputs");
+  CHECK(!frame_has_snake_menu(),
+        "Snake leaves its control menu after the selected input");
+  CHECK(wait_for_snake_initial_head(40U),
+        "Snake renders its initial head and fruit within the play bound");
+  if (turn_up != 0) {
+    if (controller_mode == 0U) {
+      keyboard[RETROK_w] = 1;
+    } else {
+      joypad[1][RETRO_DEVICE_ID_JOYPAD_UP] = 1;
+    }
+  }
+  CHECK(run_frames(2U), "W or port 2 up is sampled as a complete input snapshot");
+  memset(keyboard, 0, sizeof(keyboard));
+  memset(joypad, 0, sizeof(joypad));
+  CHECK(run_frames(aligned_tail_frames),
+        "released controls continue through a fixed neutral tail");
+  *out_frame_hash = frame_hash();
+  return 1;
+}
+
+static int verify_av_contract(void) {
+  struct retro_system_info system_info = {0};
+  struct retro_system_av_info av_info = {0};
+  api.get_system_info(&system_info);
+  api.get_system_av_info(&av_info);
+  CHECK(api.api_version() == RETRO_API_VERSION,
+        "standard libretro API version is available");
+  CHECK(system_info.valid_extensions != NULL &&
+            strcmp(system_info.valid_extensions, "prg") == 0 &&
+            system_info.need_fullpath == false,
+        "core requests bounded frontend PRG bytes and advertises prg only");
+  CHECK(system_info.block_extract == true,
+        "archive extraction is not part of the PRG contract");
+  CHECK(av_info.geometry.base_width == FRAME_WIDTH &&
+            av_info.geometry.base_height == FRAME_HEIGHT &&
+            av_info.geometry.max_width == FRAME_WIDTH &&
+            av_info.geometry.max_height == FRAME_HEIGHT,
+        "system AV contract reports 384 by 272 software frames");
+  CHECK(fabs(av_info.timing.fps -
+             (double)A64_GUEST_CLOCK_HZ /
+                 (double)A64_PAL_CYCLES_PER_FRAME) < 0.000001 &&
+            av_info.timing.sample_rate == 48000.0,
+        "system AV contract reports exact PAL cadence and 48 kHz audio");
+  CHECK(api.get_region() == RETRO_REGION_PAL,
+        "system region reports PAL");
+  CHECK(api.serialize_size() == 0U &&
+            !api.serialize(NULL, 0U) && !api.unserialize(NULL, 0U) &&
+            api.get_memory_data(RETRO_MEMORY_SYSTEM_RAM) == NULL &&
+            api.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) == 0U,
+        "unsupported save state and memory operations report no support");
+  return 1;
+}
+
+static int test_tracer(const char *core_path, const char *rom_directory,
+                       const char *emit_path) {
+  static const uint8_t waiting[] = {23U, 1U, 9U, 20U};
+  static const uint8_t playing[] = {16U, 12U, 1U, 25U};
+  uint8_t relay[MAX_RELAY_BYTES] = {0};
+  size_t relay_size = 0U;
+  CHECK(read_character_rom(rom_directory),
+        "pinned character ROM is available for independent video decoding");
+  CHECK(load_api(core_path), "Linux process dynamically loads the core ABI");
+  CHECK(verify_av_contract(), "public API and AV contract are consistent");
+  CHECK(initialize_frontend(rom_directory), "fake frontend callbacks initialize");
+  CHECK(!api.load_game(NULL), "no-content load is refused");
+  CHECK(load_relay(relay, &relay_size),
+        "authored Relay PRG loads from the frontend data span");
+  if (emit_path != NULL) {
+    FILE *output = fopen(emit_path, "wb");
+    if (output == NULL) {
+      (void)fprintf(stderr, "FAIL: could not emit authored Relay PRG\n");
+      return 0;
+    }
+    if (fwrite(relay, 1U, relay_size, output) != relay_size) {
+      (void)fclose(output);
+      (void)fprintf(stderr, "FAIL: could not emit authored Relay PRG\n");
+      return 0;
+    }
+    if (fclose(output) != 0) {
+      (void)fprintf(stderr, "FAIL: could not close authored Relay PRG\n");
+      return 0;
+    }
+  }
+  CHECK(wait_for_text(waiting, sizeof(waiting), 300U),
+        "authored Relay reaches rendered WAIT through scheduled BASIC RUN");
+  CHECK(batch_count > 0 && last_audio_frames >= 957U &&
+            last_audio_frames <= 958U,
+        "each PAL frame emits paced interleaved stereo samples");
+  {
+    const size_t frame_count = (size_t)batch_count;
+    const uint64_t expected =
+        (uint64_t)frame_count * A64_AUDIO_SAMPLE_RATE_HZ *
+        A64_PAL_CYCLES_PER_FRAME / A64_GUEST_CLOCK_HZ;
+    uint64_t difference = total_audio_frames > expected
+                              ? total_audio_frames - expected
+                              : expected - total_audio_frames;
+    CHECK(difference <= 1U,
+          "cumulative audio sample pacing stays within one sample");
+  }
+  memset(keyboard, 0, sizeof(keyboard));
+  keyboard[RETROK_RETURN] = 1;
+  CHECK(run_frames(2U), "frontend keyboard RETURN is held across two PAL frames");
+  memset(keyboard, 0, sizeof(keyboard));
+  CHECK(run_frames(1U), "frontend keyboard release is polled once");
+  CHECK(wait_for_text(playing, sizeof(playing), 10U),
+        "frontend RETURN changes the rendered Relay state to PLAY");
+  CHECK(callback_error == 0 && pixel_format_set != 0,
+        "frontend negotiated XRGB8888 and received valid video and audio");
+  {
+    size_t pixel;
+    int high_byte_clear = 1;
+    for (pixel = 0U; pixel < FRAME_PIXELS; ++pixel) {
+      if ((last_frame[pixel] & UINT32_C(0xFF000000)) != 0U) {
+        high_byte_clear = 0;
+        break;
+      }
+    }
+    CHECK(high_byte_clear,
+          "XRGB8888 frame keeps the unused high byte clear");
+  }
+  api.unload_game();
+  {
+    const int polls_before = poll_count;
+    const int videos_before = video_count;
+    const int batches_before = batch_count;
+    const int scalars_before = scalar_count;
+    api.run();
+    CHECK(poll_count == polls_before && video_count == videos_before &&
+              batch_count == batches_before && scalar_count == scalars_before,
+          "unloaded retro_run returns without guest callbacks");
+  }
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "core unloads cleanly after deinit");
+  core_handle = NULL;
+  (void)fprintf(stdout, "libretro ABI tracer assertions=%zu frames=%d samples=%llu\n",
+                assertions, video_count,
+                (unsigned long long)total_audio_frames);
+  return 1;
+}
+
+static int test_lifecycle(const char *core_path, const char *input_directory) {
+  static const uint8_t waiting[] = {23U, 1U, 9U, 20U};
+  static const uint8_t winning[] = {23U, 9U, 14U};
+  uint8_t relay[MAX_RELAY_BYTES] = {0};
+  uint8_t invalid_prg[32] = {0};
+  uint8_t oversized_prg[40000] = {0};
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t snake[4512];
+  size_t relay_size = 0U;
+  uint16_t entry = 0U;
+  uint64_t keyboard_turn = 0U;
+  uint64_t keyboard_neutral = 0U;
+  uint64_t joystick_turn = 0U;
+  uint64_t joystick_neutral = 0U;
+  char missing_path[4096];
+  CHECK(read_character_rom(input_directory),
+        "lifecycle process loads the pinned charset reference");
+  CHECK(prepare_scratch_directory(input_directory),
+        "lifecycle process makes an isolated firmware and Snake copy");
+  system_directory = scratch_directory;
+  CHECK(read_exact_asset(scratch_directory, "basic_generic.rom", basic,
+                         sizeof(basic)) &&
+            read_exact_asset(scratch_directory, "kernal_generic.rom", kernal,
+                             sizeof(kernal)) &&
+            read_exact_asset(scratch_directory, "chargen_openroms.rom",
+                             character, sizeof(character)) &&
+            read_exact_asset(scratch_directory, "snake.prg", snake,
+                             sizeof(snake)),
+        "lifecycle inputs match their pinned role sizes");
+  CHECK(load_api(core_path), "lifecycle process dynamically loads the exact core");
+  CHECK(initialize_frontend(scratch_directory),
+        "lifecycle fake frontend installs all public callbacks");
+  CHECK(a64_relay_game_generate(relay, sizeof(relay), &relay_size, &entry) &&
+            entry == A64_RELAY_GAME_ENTRY,
+        "lifecycle process generates authored Relay PRG bytes");
+  CHECK(load_game_bytes(relay, relay_size),
+        "initial Relay session loads through the standard ABI");
+  CHECK(wait_for_text(waiting, sizeof(waiting), 300U),
+        "initial Relay session reaches rendered WAIT");
+  CHECK(failed_replacement_preserves_frame(invalid_prg, sizeof(invalid_prg)),
+        "unsupported media refusal leaves the active Relay frame unchanged");
+  CHECK(failed_replacement_preserves_frame(oversized_prg,
+                                            sizeof(oversized_prg)),
+        "oversized PRG refusal leaves the active Relay frame unchanged");
+  {
+    const char *old_system = system_directory;
+    system_directory = NULL;
+    CHECK(load_game_bytes(relay, relay_size) == 0,
+          "missing system directory refuses a replacement");
+    system_directory = old_system;
+    CHECK(run_frames(1U) && frame_has_text(waiting, sizeof(waiting)),
+          "system directory refusal leaves the active session playable");
+  }
+  accept_pixel_format = 0;
+  CHECK(load_game_bytes(relay, relay_size) == 0,
+        "frontend pixel negotiation refusal rejects replacement");
+  accept_pixel_format = 1;
+  CHECK(run_frames(1U) && frame_has_text(waiting, sizeof(waiting)),
+        "pixel negotiation refusal leaves the active session playable");
+  {
+    const int path_size = snprintf(missing_path, sizeof(missing_path),
+                                   "%s/kernal_generic.rom", scratch_directory);
+    CHECK(path_size > 0 && (size_t)path_size < sizeof(missing_path) &&
+              unlink(missing_path) == 0,
+          "test removes a firmware role from its isolated input copy");
+    CHECK(load_game_bytes(relay, relay_size) == 0,
+          "missing KERNAL role refuses a replacement");
+    CHECK(write_asset("kernal_generic.rom", kernal, sizeof(kernal)) &&
+              run_frames(1U) && frame_has_text(waiting, sizeof(waiting)),
+          "missing firmware role does not disturb the running Relay");
+  }
+  CHECK(write_asset("basic_generic.rom", basic, 1U),
+        "test writes a short BASIC image in the isolated directory");
+  CHECK(load_game_bytes(relay, relay_size) == 0,
+        "short BASIC role refuses a replacement");
+  CHECK(write_asset("basic_generic.rom", basic, sizeof(basic)) &&
+            run_frames(1U) && frame_has_text(waiting, sizeof(waiting)),
+        "short BASIC role does not disturb the running Relay");
+  {
+    uint8_t extra_character[A64_CHARACTER_ROM_BYTES + 1U];
+    memcpy(extra_character, character, sizeof(character));
+    extra_character[sizeof(character)] = 0U;
+    CHECK(write_asset("chargen_openroms.rom", extra_character,
+                      sizeof(extra_character)),
+          "test writes a character ROM with an extra byte");
+    CHECK(load_game_bytes(relay, relay_size) == 0,
+          "extra character ROM data refuses a replacement");
+    CHECK(write_asset("chargen_openroms.rom", character, sizeof(character)) &&
+              run_frames(1U) && frame_has_text(waiting, sizeof(waiting)),
+          "extra character ROM data does not disturb the running Relay");
+  }
+  CHECK(start_relay(), "fresh frontend Return starts Relay play");
+  memset(relay, 0xA5, relay_size);
+  CHECK(write_asset("basic_generic.rom", basic, 1U) &&
+            write_asset("kernal_generic.rom", kernal, 1U) &&
+            write_asset("chargen_openroms.rom", character, 1U),
+        "caller overwrites its PRG buffer and all frontend firmware files");
+  api.reset();
+  CHECK(wait_for_text(waiting, sizeof(waiting), 300U),
+        "reset restages owned PRG and firmware as a fresh Relay session");
+  CHECK(write_asset("basic_generic.rom", basic, sizeof(basic)) &&
+            write_asset("kernal_generic.rom", kernal, sizeof(kernal)) &&
+            write_asset("chargen_openroms.rom", character, sizeof(character)),
+        "lifecycle verifier restores its private firmware copy");
+  {
+    const int before_scalar = scalar_count;
+    api.set_audio_sample_batch(NULL);
+    batch_audio_active = 0;
+    CHECK(run_frames(1U),
+          "scalar audio fallback advances one fully presented PAL frame");
+    CHECK(scalar_count - before_scalar >= 957 &&
+              scalar_count - before_scalar <= 958,
+          "scalar audio fallback emits the paced sample count");
+    api.set_audio_sample_batch(audio_batch_callback);
+    batch_audio_active = 1;
+  }
+  CHECK(start_relay(), "reset title accepts a fresh frontend Return");
+  {
+    const uint64_t neutral_frame = frame_hash();
+    api.set_controller_port_device(0U, RETRO_DEVICE_NONE);
+    joypad[0][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 1;
+    CHECK(run_frames(1U), "disabled port 0 still advances one neutral frame");
+    CHECK(frame_hash() == neutral_frame,
+          "RETRO_DEVICE_NONE contributes neutral joystick state");
+    api.set_controller_port_device(0U, 99U);
+    CHECK(run_frames(1U), "unsupported port 0 still advances one neutral frame");
+    CHECK(frame_hash() == neutral_frame,
+          "unsupported controller device contributes neutral joystick state");
+    memset(joypad, 0, sizeof(joypad));
+  }
+  api.set_controller_port_device(0U, RETRO_DEVICE_JOYPAD);
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 1;
+  CHECK(run_frames(1U), "RetroPad port 0 right input advances the game");
+  memset(joypad, 0, sizeof(joypad));
+  CHECK(run_frames(1U) && wait_for_text(winning, sizeof(winning), 3U),
+        "port 0 right input reaches Relay WIN after release");
+  CHECK(nonzero_audio_samples > 0U,
+        "Relay WIN emits nonzero signed audio in both channels");
+  api.reset();
+  CHECK(wait_for_text(waiting, sizeof(waiting), 300U) && start_relay(),
+        "second joystick-port replay starts from a fresh title");
+  api.set_controller_port_device(1U, RETRO_DEVICE_JOYPAD);
+  joypad[1][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 1;
+  CHECK(run_frames(1U), "RetroPad port 1 right input advances the game");
+  memset(joypad, 0, sizeof(joypad));
+  CHECK(run_frames(1U) && wait_for_text(winning, sizeof(winning), 3U),
+        "port 1 maps independently to the C64 second joystick");
+  CHECK(snake_replay(snake, sizeof(snake), 0U, 1, &keyboard_turn),
+        "keyboard Space and W reach the published Snake control path");
+  CHECK(snake_replay(snake, sizeof(snake), 0U, 0, &keyboard_neutral),
+        "keyboard-neutral Snake replay is aligned to the same frame count");
+  CHECK(keyboard_turn != keyboard_neutral,
+        "released keyboard W leaves a different visible Snake path");
+  CHECK(snake_replay(snake, sizeof(snake), 1U, 1, &joystick_turn),
+        "port 2 B and up reach the published Snake control path");
+  CHECK(snake_replay(snake, sizeof(snake), 1U, 0, &joystick_neutral),
+        "port 2 neutral Snake replay is aligned to the same frame count");
+  CHECK(joystick_turn != joystick_neutral,
+        "released port 2 up leaves a different visible Snake path");
+  api.unload_game();
+  api.unload_game();
+  {
+    const int before_poll = poll_count;
+    const int before_video = video_count;
+    const int before_audio = batch_count;
+    api.run();
+    CHECK(poll_count == before_poll && video_count == before_video &&
+              batch_count == before_audio,
+          "repeated unload makes subsequent run calls inert");
+  }
+  api.deinit();
+  api.init();
+  CHECK(load_game_bytes(snake, sizeof(snake)) &&
+            wait_for_snake_menu(300U),
+        "load and run reach the Snake menu after deinit and reinitialization");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0,
+        "lifecycle process closes the exact core after teardown");
+  core_handle = NULL;
+  (void)fprintf(stdout,
+                "libretro ABI lifecycle assertions=%zu runs=%d audio=%llu\n",
+                assertions, poll_count,
+                (unsigned long long)(total_audio_frames +
+                                     total_scalar_audio_frames));
+  return 1;
+}
+
+int main(int argc, char **argv) {
+  const char *emit_path = NULL;
+  if (argc == 6 && strcmp(argv[1], "tracer") == 0 &&
+      strcmp(argv[4], "--emit-relay") == 0) {
+    emit_path = argv[5];
+  } else if (argc == 4 && strcmp(argv[1], "tracer") == 0) {
+    emit_path = NULL;
+  } else if (argc == 4 && strcmp(argv[1], "lifecycle") == 0) {
+    const int result = test_lifecycle(argv[2], argv[3]);
+    cleanup_scratch();
+    if (core_handle != NULL) {
+      api.deinit();
+      (void)dlclose(core_handle);
+    }
+    return result != 0 ? 0 : 1;
+  } else {
+    (void)fprintf(stderr,
+                  "usage: libretro_abi_test tracer CORE ROM_DIR [--emit-relay FILE]\n"
+                  "       libretro_abi_test lifecycle CORE ROM_DIR\n");
+    return 2;
+  }
+  return test_tracer(argv[2], argv[3], emit_path) != 0 ? 0 : 1;
+}
