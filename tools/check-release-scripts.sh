@@ -1318,6 +1318,7 @@ case_promotion_provenance_receipts() {
 
 RUNBOOK="$PROJECT_ROOT/docs/deck-qualification.md"
 CHECKLIST="$PROJECT_ROOT/docs/release-checklist.md"
+MAINTAINER="$PROJECT_ROOT/docs/maintainer-workflow.md"
 
 line_of() {
   grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
@@ -1360,13 +1361,21 @@ case_doc_checklist() {
   fi
 }
 
+case_doc_maintainer() {
+  [ -x "$PROJECT_ROOT/tools/check-fast.sh" ] || die 'tools/check-fast.sh is not an executable script'
+  for needle in tools/check-fast.sh --case --list --serial --shard A64_DOCKER_CACHE_DIR \
+      'docker buildx create' 'docker buildx rm' docker-container 'not a substitute'; do
+    grep -qF -- "$needle" "$MAINTAINER" || die "the maintainer workflow lacks $needle"
+  done
+}
+
 case_doc_paths() {
   [ -s "$RUNBOOK" ] && [ -s "$CHECKLIST" ] || die 'a document is missing'
-  if grep -nE '/Users/|/home/' "$RUNBOOK" "$CHECKLIST" \
+  if grep -nE '/Users/|/home/' "$RUNBOOK" "$CHECKLIST" "$MAINTAINER" \
       "$PROJECT_ROOT/tools/release/deck-receipt.txt"; then
     die 'a private path is in the public documents'
   fi
-  for doc in "$RUNBOOK" "$CHECKLIST"; do
+  for doc in "$RUNBOOK" "$CHECKLIST" "$MAINTAINER"; do
     for tool in $(grep -o 'tools/[a-z0-9-]*\.sh' "$doc" | sort -u); do
       [ -x "$PROJECT_ROOT/$tool" ] || die "$tool named in ${doc##*/} is not an executable script"
     done
@@ -1681,6 +1690,8 @@ check 'gate compares no receipt with a forged PROVENANCE.txt' case_promotion_pro
 
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
+check 'the maintainer workflow documents the fast check, --case and the Docker cache' \
+  case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
 
