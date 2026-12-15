@@ -74,8 +74,9 @@ origin is stated here, so none depends on an owner attestation.
   define a VIC-II colour, through the standard PAL YUV-to-RGB weights
   (R = Y + 1.140 V, G = Y - 0.395 U - 0.581 V, B = Y + 2.032 U) in integer
   arithmetic. The luma levels and hue steps are facts about the chip as
-  published in community hardware documentation; the single saturation value
-  (0.2) and the output bytes are the project's. The old table could not be
+  published in community hardware documentation (see "Palette provenance"
+  below); the single saturation value (0.2) and the output bytes are the
+  project's. The old table could not be
   traced to a primary source and is gone. `tests/original_material.c` checks
   the output against a floating-point reference written separately from the
   same definition. Several tests pin colours as literals and were updated to
@@ -88,3 +89,86 @@ origin is stated here, so none depends on an owner attestation.
   `tests/original_material.c`. The chip's published rate-counter periods and
   exponential decay breakpoints are not used; the envelope here is a simplified
   linear model and makes no claim to match the chip's timing.
+
+## Palette provenance
+
+Reviewed 2026-12-15. This section records what the published sources say, what
+the project's constants do, and what is still uncertain. No third-party table
+or constant was copied into the repository; the sources were read for facts
+only.
+
+**Citations** (all accessed 2026-12-15):
+
+1. Christian Bauer, "The MOS 6567/6569 video controller (VIC-II) and its
+   application in the Commodore 64", revision of 2024-09-29,
+   https://www.cebix.net/VIC-Article.txt. Section 3.3 names the 16 colours,
+   says the chip builds the colour signal from a sine and a cosine wave, and
+   says older chips (6569R1) had five luminance levels and newer ones nine. It
+   gives no numeric levels or phase angles, and cites item 2 for them.
+2. Philip Timmermann (publishes as "pepto"), "Calculating the color palette of
+   the VIC II", v1, February 2017, https://www.pepto.de/projects/colorvic/.
+   Gives per-colour luma levels on a 0 to 32 scale, hue sector indices on a
+   16-step (22.5 degree) wheel, equal saturation for all coloured entries,
+   U = cos(angle) x saturation, V = sin(angle) x saturation, and the PAL
+   YUV-to-RGB weights. Describes measurement-based reverse engineering of the
+   chip's output.
+3. pepto, Colodore palette generator, https://www.colodore.com/, which points
+   to item 2 for the maths.
+
+Not read: the MOS 6567/6569 datasheets and any oscilloscope or chip-level
+measurement data. They were not located or opened in this review.
+
+**Fact by fact.**
+
+- *Luma levels.* Item 2 lists, for the common chip revision, black 0; blue and
+  brown 8; dark grey and red 10; purple and orange 12; medium grey and light
+  blue 15; green and light red 16; light grey and cyan 20; yellow and light
+  green 24; white 32. All 16 values in `palette_luma` agree with it. Item 2
+  also lists a first-revision set (four levels) that the project does not use.
+- *Which colours have no chroma.* Black, white, dark grey, medium grey and
+  light grey. Agrees (`palette_hue` marks these).
+- *Chroma phase.* Item 2 puts coloured entries on a 22.5 degree wheel with
+  indices purple 2, red and light red 4, orange 5, brown 6, yellow 7, green and
+  light green 10, cyan 12, blue and light blue 15. Only the spacing between
+  entries is a hardware fact; where the wheel starts depends on the reference
+  phase chosen. Compared as steps relative to one another, the project's
+  `palette_hue` agrees for purple, green, light green, brown and yellow, and
+  differs by one step (22.5 degrees) for red, light red, cyan, blue, light
+  blue and orange. Because the differences are not one uniform shift, this is
+  not a rotation convention. In particular the project gives orange and brown
+  the same hue, while item 2 separates them by one step. This is a finding
+  against the published source, not yet corrected; the test in
+  `tests/original_material.c` repeats the same hue table, so it does not catch
+  it. The project's comments call the hue steps "following the published
+  description", which is accurate only for the five colours listed as agreeing.
+- *Saturation.* Item 2 uses one saturation for all coloured entries but
+  applies tool-specific brightness, contrast and gamma adjustments, so its
+  absolute value cannot be compared with the project's 0.2. The project's
+  value is its own choice, as stated above.
+- *YUV conventions.* The project uses U = cos(angle) x saturation and
+  V = sin(angle) x saturation, as in item 2. For the RGB weights, item 2 shows
+  G = Y - 0.396 U - 0.581 V and B = Y + 2.029 U. The project uses 0.395 and
+  2.032, the common PAL rounding. Both are small variants of the standard
+  matrix and are not a defect. The project applies no gamma correction;
+  item 2 converts from a 2.8 PAL gamma to 2.2 sRGB. This is a design choice,
+  not a hardware fact.
+
+**Hardware facts versus published tables.** The luma levels, hue spacing and
+the YUV-to-RGB weights describe the chip and a broadcast standard, which
+copyright does not protect as facts. The sources are specific prose, code and
+measured presentations. Neither item 1 nor item 2 carries a licence,
+copyright notice or reuse statement in the text read (item 3 permits
+downloading its PNG palette for use in pixel apps, which the project did not
+do). Absence of a licence means the prose and presentation remain the
+authors' by default, so the project cites them for facts and ships its own
+generator and its own output bytes rather than any table.
+
+**Remaining uncertainty.**
+
+- The colour wheel mismatches described above are unresolved.
+- Item 2 is the only source read that gives numbers. Item 1 defers to it, so
+  the luma and phase facts rest on one secondary source, not on a datasheet or
+  independent measurement.
+- Hardware revisions differ; the project follows the common revision's luma
+  levels only.
+- This is an engineering review, not legal advice.
