@@ -36,7 +36,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 1' HUP TERM
 
-docker build --platform linux/amd64 --iidfile "$WORK_ROOT/builder" \
+# CI sets A64_DOCKER_CACHE_DIR to reuse image layers across runs; unset means a plain build.
+cache_args=
+if [ -n "${A64_DOCKER_CACHE_DIR:-}" ]; then
+  cache_args="--load --cache-from type=local,src=$A64_DOCKER_CACHE_DIR/libretro-builder --cache-to type=local,dest=$A64_DOCKER_CACHE_DIR/libretro-builder,mode=max"
+fi
+# shellcheck disable=SC2086 # cache_args is a deliberate word list
+docker build $cache_args --platform linux/amd64 --iidfile "$WORK_ROOT/builder" \
   "$PROJECT_ROOT/tools/libretro-builder"
 builder=$(cat "$WORK_ROOT/builder")
 

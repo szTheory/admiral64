@@ -96,7 +96,13 @@ mkdir "$work/source"
 git -C "$root" archive "$revision" > "$work/source.tar"
 tar -xf "$work/source.tar" -C "$work/source"
 # The image is prepared before the offline test container sees any ROMs.
-docker build --platform linux/amd64 --iidfile "$work/image" "$root/tools/c64gs"
+# CI sets A64_DOCKER_CACHE_DIR to reuse image layers across runs; unset means a plain build.
+cache_args=
+if [ -n "${A64_DOCKER_CACHE_DIR:-}" ]; then
+  cache_args="--load --cache-from type=local,src=$A64_DOCKER_CACHE_DIR/c64gs --cache-to type=local,dest=$A64_DOCKER_CACHE_DIR/c64gs,mode=max"
+fi
+# shellcheck disable=SC2086 # cache_args is a deliberate word list
+docker build $cache_args --platform linux/amd64 --iidfile "$work/image" "$root/tools/c64gs"
 image=$(cat "$work/image")
 printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
   "$mode" "$manifest" "$revision" "$image"

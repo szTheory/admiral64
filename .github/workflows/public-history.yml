@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -29,13 +29,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: tools/prepare-release.sh
+      - name: Set up BuildKit for a layer cache
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Restore builder image layers
+        id: layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docker-layers
+          key: builder-layers-${{ hashFiles('tools/libretro-builder/Dockerfile', 'tools/c64gs/Dockerfile') }}
+      - name: Prepare the release candidate
+        shell: bash
+        env:
+          A64_DOCKER_CACHE_DIR: ${{ runner.temp }}/docker-layers
+        run: |
+          started=$(date +%s)
+          tools/prepare-release.sh | tee "$RUNNER_TEMP/prepare.log"
+          elapsed=$(( $(date +%s) - started ))
+          {
+            printf '### Beacon candidate (unqualified)\n\n'
+            printf -- '- layer cache hit: %s\n' "${{ steps.layers.outputs.cache-hit || 'false' }}"
+            printf -- '- elapsed: %ss\n' "$elapsed"
+            printf -- '- core sha256: %s\n' \
+              "$(sed -n 's/^check-beacon: core_sha256=//p' "$RUNNER_TEMP/prepare.log")"
+            printf -- '- Beacon CRT sha256: %s\n' \
+              "$(sed -n 's/^check-beacon: beacon_crt_sha256=//p' "$RUNNER_TEMP/prepare.log")"
+            printf -- '- archive sha256: %s\n' \
+              "$(sed -n 's/^prepare-release: archive_sha256=//p' "$RUNNER_TEMP/prepare.log")"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the unqualified candidate for download
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: admiral64-unqualified-candidate
           path: |
@@ -48,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
