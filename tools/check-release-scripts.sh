@@ -570,9 +570,10 @@ write_receipt() {
       printf 'rom_390852_01_u4_sha1=%s\n' "$ROM_KERNAL_SHA1"
       printf 'rom_901225_01_u5_sha1=%s\n' "$ROM_CHAR_SHA1"
     else
-      printf '%s\n' 'host=steamdeck' 'mode=gaming' 'entry=synthetic entry' \
+      printf '%s\n' 'host=steamdeck' 'mode=gaming' \
+        'entry=Commodore 64 Games System -> Beacon (Beacon.crt)' \
         'launch=pass' 'xbox_input=pass' 'win_cue=pass' \
-        'esde_version=synthetic' 'retroarch_version=synthetic' 'date=2000-01-01'
+        'esde_version=3.5.0' 'retroarch_version=1.18.0' 'date=2026-12-14'
     fi
   } > "$2"
 }
@@ -680,7 +681,7 @@ case_promotion_injection() {
   case "$1" in
     accepted-value)
       edit "$DECK" '/^entry=/d'
-      printf 'entry=%s\n' "$payload" >> "$DECK"
+      printf 'entry=Beacon.crt %s\n' "$payload" >> "$DECK"
       eligible ;;
     compared-value)
       edit "$STOCK" '/^core_sha256=/d'
@@ -864,6 +865,8 @@ SHIM
   done
   new_release
   cp "$written" "$STOCK"
+  edit "$STOCK" "s/^source_revision=.*/source_revision=$HEAD_REVISION/"
+  edit "$STOCK" "s/^candidate_manifest=.*/candidate_manifest=${MASTER_CANDIDATE##*/}/"
   if [ "$1" = stock ]; then
     eligible
   else
@@ -879,6 +882,215 @@ case_writer_keys() {
     grep -qF "printf '$key=" "$PROJECT_ROOT/tools/check-c64gs.sh" ||
       die "check-c64gs.sh does not write $key"
   done
+}
+
+
+# ---- The receipt helper and the PROVENANCE cross-checks ----
+
+# decide MODE KIND: the receipt decision for one receipt, by the archive gate
+# (which also takes the untouched receipt of the other kind) or by the helper.
+decide() {
+  case "$1" in
+    gate) promote ;;
+    helper) "$GATE" --check-receipt "$2" "$(receipt_file "$2")" "$MASTER_CANDIDATE" ;;
+  esac
+}
+
+# case_edit MODE KIND SED MESSAGE: one receipt edit gets one verdict.
+case_edit() {
+  new_release
+  edit "$(receipt_file "$2")" "$3"
+  snapshot "$PROFILE" > "$CASE/before"
+  if decide "$1" "$2" > "$CASE/out" 2>&1; then
+    cat "$CASE/out"
+    die "unexpected success, wanted: $4"
+  else
+    status=$?
+  fi
+  cat "$CASE/out"
+  [ "$status" = 1 ] || die "status $status, wanted 1"
+  grep -F -- "$4" "$CASE/out" >/dev/null || die "missing message: $4"
+  same_as "$CASE/before"
+}
+
+# Both modes name where the expected value came from and what to do.
+case_edit_advice() {
+  new_release
+  edit "$STOCK" "s/^$2=.*/$2=$3/"
+  decide "$1" stock > "$CASE/out" 2>&1 && die 'unexpected success'
+  cat "$CASE/out"
+  grep -F "$2 differs from $4" "$CASE/out" || die 'source of the expected value not named'
+  grep -F 'qualify the staged candidate again' "$CASE/out" || die 'no advice to qualify again'
+}
+
+case_decide_accepts() {
+  new_release
+  for kind in stock deck; do
+    succeeds decide "$1" "$kind"
+  done
+  if [ "$1" = helper ]; then
+    grep -F "${MASTER_CANDIDATE##*/}" "$CASE/out" || die 'the manifest is not named'
+  fi
+}
+
+HEX40=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+HEX64=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+# The receipt edits whose verdict must be the same through the helper and the
+# archive gate. $1 is a command that takes TITLE KIND SED MESSAGE.
+each_edit() {
+  for kind in stock deck; do
+    "$1" "the $kind receipt of another type" "$kind" 's/^receipt=.*/receipt=authored/' \
+      "$kind receipt needs receipt=$kind"
+    "$1" "authored firmware in the $kind receipt" "$kind" 's/^firmware=.*/firmware=authored/' \
+      "$kind receipt needs firmware=stock"
+    "$1" "a pending result in the $kind receipt" "$kind" 's/^result=.*/result=pending/' \
+      "$kind receipt needs result=pass"
+    "$1" "a changed core digest in the $kind receipt" "$kind" 's/^core_sha256=./core_sha256=x/' \
+      "$kind receipt core_sha256 differs"
+    "$1" "a changed cartridge digest in the $kind receipt" "$kind" \
+      's/^beacon_crt_sha256=./beacon_crt_sha256=x/' "$kind receipt beacon_crt_sha256 differs"
+    "$1" "a repeated key in the $kind receipt" "$kind" '/^result=pass$/p' \
+      "$kind receipt repeats key result"
+    "$1" "a missing key in the $kind receipt" "$kind" '/^source_revision=/d' \
+      "$kind receipt is missing key source_revision"
+    "$1" "another source revision in the $kind receipt" "$kind" \
+      "s/^source_revision=.*/source_revision=$HEX40/" "$kind receipt source_revision differs from"
+    "$1" "another candidate manifest in the $kind receipt" "$kind" \
+      "s/^candidate_manifest=.*/candidate_manifest=$HEX64/" \
+      "$kind receipt candidate_manifest differs from"
+    "$1" "a placeholder source revision in the $kind receipt" "$kind" \
+      's/^source_revision=.*/source_revision=TODO/' "$kind receipt source_revision holds the placeholder"
+  done
+  "$1" 'a pending frontend image' stock 's/^frontend_image=.*/frontend_image=pending/' \
+    'stock receipt frontend_image holds the placeholder'
+  "$1" 'a TODO frontend image' stock 's/^frontend_image=.*/frontend_image=TODO/' \
+    'stock receipt frontend_image holds the placeholder'
+  "$1" 'a pending entry' deck 's/^entry=.*/entry=pending/' \
+    'deck receipt entry holds the placeholder'
+  "$1" 'a TODO ES-DE version' deck 's/^esde_version=.*/esde_version=TODO/' \
+    'deck receipt esde_version holds the placeholder'
+  "$1" 'a tbd RetroArch version' deck 's/^retroarch_version=.*/retroarch_version=tbd/' \
+    'deck receipt retroarch_version holds the placeholder'
+  "$1" 'an Unknown date' deck 's/^date=.*/date=Unknown/' \
+    'deck receipt date holds the placeholder'
+  "$1" 'a None entry' deck 's/^entry=.*/entry=None/' \
+    'deck receipt entry holds the placeholder'
+  "$1" 'an N/A version' deck 's/^esde_version=.*/esde_version=N\/A/' \
+    'deck receipt esde_version holds the placeholder'
+  "$1" 'an na date' deck 's/^date=.*/date=na/' 'deck receipt date holds the placeholder'
+  "$1" 'a date written day first' deck 's/^date=.*/date=15\/12\/2026/' \
+    'deck receipt date is not YYYY-MM-DD'
+  "$1" 'a date without zero padding' deck 's/^date=.*/date=2026-1-5/' \
+    'deck receipt date is not YYYY-MM-DD'
+  "$1" 'a word for the ES-DE version' deck 's/^esde_version=.*/esde_version=latest/' \
+    'deck receipt needs a dotted version number'
+  "$1" 'a bare RetroArch version' deck 's/^retroarch_version=.*/retroarch_version=1/' \
+    'deck receipt needs a dotted version number'
+  "$1" 'an entry without the content file' deck 's/^entry=.*/entry=Games menu/' \
+    'deck receipt entry does not name Beacon.crt'
+  "$1" 'an entry that stops at the game' deck \
+    's/^entry=.*/entry=Commodore 64 Games System -> Beacon/' \
+    'deck receipt entry does not name Beacon.crt'
+}
+
+register_edit() {
+  check "gate refuses $1" case_edit gate "$2" "$3" "$4"
+  check "helper refuses $1" case_edit helper "$2" "$3" "$4"
+}
+
+case_helper_usage() {
+  new_release
+  refuses 2 'Usage:' "$GATE" --check-receipt
+  refuses 2 'Usage:' "$GATE" --check-receipt deck
+  refuses 2 'Usage:' "$GATE" --check-receipt deck "$DECK"
+  refuses 2 'Usage:' "$GATE" --check-receipt other "$DECK" "$MASTER_CANDIDATE"
+  refuses 2 'Usage:' "$GATE" --check-receipt deck "$DECK" "$MASTER_CANDIDATE" extra
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --check-receipt deck "$DECK" "$MASTER_CANDIDATE"
+}
+
+case_helper_form() {
+  new_release
+  cp "$PROJECT_ROOT/tools/release/deck-receipt.txt" "$DECK"
+  refuses 1 'deck receipt is missing key' "$GATE" --check-receipt deck "$DECK" "$MASTER_CANDIDATE"
+}
+
+case_helper_absent() {
+  new_release
+  refuses 1 'deck receipt is missing' "$GATE" --check-receipt deck "$PROFILE/absent" \
+    "$MASTER_CANDIDATE"
+  refuses 1 'candidate directory is missing' "$GATE" --check-receipt deck "$DECK" \
+    "$PROFILE/absent"
+}
+
+case_helper_swapped() {
+  new_release
+  refuses 1 'stock receipt needs receipt=stock' "$GATE" --check-receipt stock "$DECK" \
+    "$MASTER_CANDIDATE"
+  refuses 1 'deck receipt needs receipt=deck' "$GATE" --check-receipt deck "$STOCK" \
+    "$MASTER_CANDIDATE"
+}
+
+case_helper_candidate() {
+  new_release
+  cp -R "$MASTER_CANDIDATE" "$CASE/altered"
+  flip_byte "$CASE/altered/$CORE"
+  refuses 1 'the candidate does not verify' "$GATE" --check-receipt deck "$DECK" "$CASE/altered"
+}
+
+case_helper_injection() {
+  new_release
+  marker="$CASE/executed"
+  payload="\$(touch $marker)\`touch $marker\`;touch $marker"
+  edit "$DECK" '/^entry=/d'
+  printf 'entry=Beacon.crt %s\n' "$payload" >> "$DECK"
+  succeeds "$GATE" --check-receipt deck "$DECK" "$MASTER_CANDIDATE"
+  edit "$STOCK" '/^core_sha256=/d'
+  printf 'core_sha256=%s\n' "$payload" >> "$STOCK"
+  refuses 1 'stock receipt core_sha256 differs' "$GATE" --check-receipt stock "$STOCK" \
+    "$MASTER_CANDIDATE"
+  printf 'touch %s\n' "$marker" >> "$DECK"
+  refuses 1 'deck receipt has a line that is not key=value' "$GATE" --check-receipt deck \
+    "$DECK" "$MASTER_CANDIDATE"
+  [ ! -e "$marker" ] || die 'receipt content was executed'
+}
+
+# A repacked archive whose PROVENANCE.txt is edited and whose SHA256SUMS is
+# regenerated so that every file digest passes. $1 is the edit, $2 the message.
+case_promotion_provenance() {
+  new_release
+  mkdir "$CASE/tree"
+  cp -R "$MASTER_BUNDLE" "$CASE/tree/$NAME"
+  prov="$CASE/tree/$NAME/PROVENANCE.txt"
+  case "$1" in
+    candidate_manifest) edit "$prov" "s/^candidate_manifest=.*/candidate_manifest=$HEX64/" ;;
+    candidate_source_revision)
+      edit "$prov" "s/^candidate_source_revision=.*/candidate_source_revision=$HEX40/" ;;
+    core_sha256) edit "$prov" "s/^core_sha256=.*/core_sha256=$HEX64/" ;;
+    beacon_crt_sha256) edit "$prov" "s/^beacon_crt_sha256=.*/beacon_crt_sha256=$HEX64/" ;;
+    missing) edit "$prov" '/^core_sha256=/d' ;;
+    repeated) printf 'core_sha256=%s\n' "$HEX64" >> "$prov" ;;
+    empty) edit "$prov" 's/^beacon_crt_sha256=.*/beacon_crt_sha256=/' ;;
+  esac
+  edit "$CASE/tree/$NAME/SHA256SUMS" \
+    "s/^[0-9a-f]*  PROVENANCE.txt\$/$(digest "$prov")  PROVENANCE.txt/"
+  pack "$CASE/tree"
+  refuses 1 "$2" promote
+}
+
+# The receipts are right for the candidate; the archive's claim is what is wrong.
+case_promotion_provenance_receipts() {
+  new_release
+  mkdir "$CASE/tree"
+  cp -R "$MASTER_BUNDLE" "$CASE/tree/$NAME"
+  prov="$CASE/tree/$NAME/PROVENANCE.txt"
+  edit "$prov" "s/^candidate_manifest=.*/candidate_manifest=$HEX64/"
+  edit "$CASE/tree/$NAME/SHA256SUMS" \
+    "s/^[0-9a-f]*  PROVENANCE.txt\$/$(digest "$prov")  PROVENANCE.txt/"
+  pack "$CASE/tree"
+  refuses 1 'does not match its candidate: candidate_manifest' promote
+  grep -F 'differs from' "$CASE/out" && die 'a receipt was compared with a forged PROVENANCE.txt'
+  return 0
 }
 
 cases=0
@@ -1097,6 +1309,35 @@ check 'gate refuses an absolute member' \
   case_promotion_archive absolute 'archive member has an absolute name'
 check 'gate refuses a symlinked member' \
   case_promotion_archive symlink 'archive holds a link or special file'
+
+check 'gate accepts through the shared decision' case_decide_accepts gate
+check 'helper accepts a matching stock and Deck receipt' case_decide_accepts helper
+each_edit register_edit
+check 'gate names the source of the expected revision and the way forward' \
+  case_edit_advice gate source_revision "$HEX40" 'the archive PROVENANCE.txt'
+check 'helper names the source of the expected revision and the way forward' \
+  case_edit_advice helper source_revision "$HEX40" 'the candidate'
+check 'gate names the source of the expected manifest and the way forward' \
+  case_edit_advice gate candidate_manifest "$HEX64" 'the archive PROVENANCE.txt'
+check 'helper names the source of the expected manifest and the way forward' \
+  case_edit_advice helper candidate_manifest "$HEX64" 'the candidate'
+check 'helper refuses bad arguments' case_helper_usage
+check 'helper refuses the unfilled Deck form' case_helper_form
+check 'helper refuses an absent receipt and an absent candidate' case_helper_absent
+check 'helper refuses swapped receipt kinds' case_helper_swapped
+check 'helper refuses a candidate that does not verify' case_helper_candidate
+check 'helper runs nothing from a receipt' case_helper_injection
+for key in candidate_manifest candidate_source_revision core_sha256 beacon_crt_sha256; do
+  check "gate refuses a forged $key in PROVENANCE.txt" \
+    case_promotion_provenance "$key" "the archive PROVENANCE.txt does not match its candidate: $key"
+done
+check 'gate refuses a PROVENANCE.txt without a key' \
+  case_promotion_provenance missing 'PROVENANCE.txt lacks or repeats key core_sha256'
+check 'gate refuses a PROVENANCE.txt that repeats a key' \
+  case_promotion_provenance repeated 'PROVENANCE.txt lacks or repeats key core_sha256'
+check 'gate refuses a PROVENANCE.txt with an empty key' \
+  case_promotion_provenance empty 'PROVENANCE.txt lacks or repeats key beacon_crt_sha256'
+check 'gate compares no receipt with a forged PROVENANCE.txt' case_promotion_provenance_receipts
 
 check 'writer records every key the gate requires' case_writer_keys
 check 'authored run writes an authored receipt the gate refuses' case_receipt_written authored
