@@ -22,27 +22,30 @@ static const uint32_t A64_VIC_BAD_LINE_LAST = UINT32_C(54);
  * Palette provenance: generated, not transcribed. Each colour is a luma level
  * and a chroma phase, the two quantities that define a VIC-II colour, run
  * through the standard PAL YUV-to-RGB weights. The luma levels (1/32 of white)
- * and the 22.5 degree hue steps follow the published description of the
- * hardware; the saturation, the weights' fixed-point form and every output
+ * and the 22.5 degree hue steps are facts about the chip, checked against
+ * one published analysis (see the citations in RIGHTS.md); the saturation, the
+ * weights' fixed-point form and every output
  * byte are produced by this code. tools/release/RIGHTS.md has the statement.
  */
 static const uint8_t palette_luma[16] = {
     0U, 32U, 10U, 20U, 12U, 16U, 8U, 24U, 12U, 8U, 16U, 10U, 15U, 24U, 15U, 20U,
 };
-/* Hue in 22.5 degree steps, or 0xFF for the colours without chroma. */
+/* Hue sector k at 11.25 + 22.5 * k degrees, or 0xFF for the colours without chroma. */
 static const uint8_t palette_hue[16] = {
-    0xFFU, 0xFFU, 5U, 13U, 2U, 10U, 0U, 7U, 6U, 6U, 5U, 0xFFU, 0xFFU, 10U, 0U, 0xFFU,
+    0xFFU, 0xFFU, 4U, 12U, 2U, 10U, 15U, 7U, 5U, 6U, 4U, 0xFFU, 0xFFU, 10U, 15U, 0xFFU,
 };
-/* 1024 * sin(k * 22.5 degrees) for k = 0..4; the other quadrants mirror it. */
-static const int16_t palette_sine_quadrant[5] = {0, 392, 724, 946, 1024};
+/* 1024 * sin(k * 11.25 degrees) for k = 0..8; the other quadrants mirror it. */
+static const int16_t palette_sine_quadrant[9] = {0,   200, 392, 569, 724,
+                                                 851, 946, 1004, 1024};
 
-static int32_t palette_sine(unsigned step) {
-  const unsigned k = step & 15U;
-  const unsigned quadrant = k / 4U;
-  const unsigned offset = k % 4U;
+/* Sine of `unit` eighths of a quarter turn, that is of unit * 11.25 degrees. */
+static int32_t palette_sine(unsigned unit) {
+  const unsigned k = unit & 31U;
+  const unsigned quadrant = k / 8U;
+  const unsigned offset = k % 8U;
   const int32_t value = quadrant % 2U == 0U
                             ? palette_sine_quadrant[offset]
-                            : palette_sine_quadrant[4U - offset];
+                            : palette_sine_quadrant[8U - offset];
   return quadrant < 2U ? value : -value;
 }
 
@@ -54,8 +57,10 @@ void a64_palette_rgb(unsigned color, uint8_t rgb[3]) {
   int32_t v = 0;
   int32_t channel[3];
   if (palette_hue[index] != 0xFFU) {
-    u = SATURATION * palette_sine(palette_hue[index] + 4U) / 1024;
-    v = SATURATION * palette_sine(palette_hue[index]) / 1024;
+    /* Sector k sits at 11.25 + 22.5 * k degrees: 2k + 1 units of 11.25. */
+    const unsigned unit = 2U * palette_hue[index] + 1U;
+    u = SATURATION * palette_sine(unit + 8U) / 1024; /* cosine */
+    v = SATURATION * palette_sine(unit) / 1024;
   }
   /* R = Y + 1.140 V, G = Y - 0.395 U - 0.581 V, B = Y + 2.032 U */
   channel[0] = luma + (1167 * v) / 1024;

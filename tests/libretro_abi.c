@@ -1121,7 +1121,7 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
       .data = cartridge, .size = sizeof(cartridge)};
   struct retro_game_info bad = {
       .path = "beacon.CRT", .data = mutated, .size = sizeof(cartridge)};
-  const uint32_t yellow = UINT32_C(0xD5C660);
+  const uint32_t yellow = UINT32_C(0xCACD5A);
   const uint32_t white = UINT32_C(0xFFFFFF);
   FILE *crt = fopen(crt_path, "rb");
   CHECK(crt != NULL, "authored cartridge file is readable");

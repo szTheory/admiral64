@@ -23,18 +23,24 @@ static double clamp01(double value) {
 }
 
 static void reference_rgb(unsigned color, double rgb[3]) {
-  /* Luma in 1/32 of white and hue in degrees (negative: no chroma). */
+  /* Luma in 1/32 of white; hue sector below (negative: no chroma). */
   static const double luma[16] = {0, 32, 10, 20, 12, 16, 8, 24,
                                   12, 8, 16, 10, 15, 24, 15, 20};
-  static const double hue[16] = {-1, -1, 112.5, 292.5, 45,  225, 0,  157.5,
-                                 135, 135, 112.5, -1,  -1, 225, 0,  -1};
+  /* Hue sectors pinned from the cited analysis (RIGHTS.md, "Palette
+   * provenance", item 2: Timmermann, "Calculating the color palette of the VIC
+   * II"): purple 2, red and light red 4, orange 5, brown 6, yellow 7, green and
+   * light green 10, cyan 12, blue and light blue 15. Angle = 11.25 + 22.5 * k
+   * degrees. Orange and brown are one sector apart. */
+  static const int sector[16] = {-1, -1, 4, 12, 2, 10, 15, 7,
+                                 5,  6,  4, -1, -1, 10, 15, -1};
   const double pi = 3.14159265358979323846;
   const double y = luma[color] / 32.0;
   double u = 0.0;
   double v = 0.0;
-  if (hue[color] >= 0.0) {
-    u = 0.2 * cos(hue[color] * pi / 180.0);
-    v = 0.2 * sin(hue[color] * pi / 180.0);
+  if (sector[color] >= 0) {
+    const double angle = (11.25 + 22.5 * sector[color]) * pi / 180.0;
+    u = 0.2 * cos(angle);
+    v = 0.2 * sin(angle);
   }
   rgb[0] = clamp01(y + 1.140 * v);
   rgb[1] = clamp01(y - 0.395 * u - 0.581 * v);

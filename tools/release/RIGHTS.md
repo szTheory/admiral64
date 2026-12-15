@@ -127,20 +127,18 @@ measurement data. They were not located or opened in this review.
   also lists a first-revision set (four levels) that the project does not use.
 - *Which colours have no chroma.* Black, white, dark grey, medium grey and
   light grey. Agrees (`palette_hue` marks these).
-- *Chroma phase.* Item 2 puts coloured entries on a 22.5 degree wheel with
-  indices purple 2, red and light red 4, orange 5, brown 6, yellow 7, green and
-  light green 10, cyan 12, blue and light blue 15. Only the spacing between
-  entries is a hardware fact; where the wheel starts depends on the reference
-  phase chosen. Compared as steps relative to one another, the project's
-  `palette_hue` agrees for purple, green, light green, brown and yellow, and
-  differs by one step (22.5 degrees) for red, light red, cyan, blue, light
-  blue and orange. Because the differences are not one uniform shift, this is
-  not a rotation convention. In particular the project gives orange and brown
-  the same hue, while item 2 separates them by one step. This is a finding
-  against the published source, not yet corrected; the test in
-  `tests/original_material.c` repeats the same hue table, so it does not catch
-  it. The project's comments call the hue steps "following the published
-  description", which is accurate only for the five colours listed as agreeing.
+- *Chroma phase.* Item 2 puts coloured entries on a 16-sector wheel at
+  11.25 + 22.5 x k degrees, with sectors purple 2, red and light red 4, orange
+  5, brown 6, yellow 7, green and light green 10, cyan 12, blue and light blue
+  15. The first review found the project's table one sector off for six
+  colours (red, light red, cyan, blue, light blue, orange), gave orange and
+  brown the same hue, and omitted the half-sector origin. All three were
+  corrected in the commit that follows this review ("fix(palette): ..."): the
+  generator now uses the sector numbers above and the 11.25 degree origin, and
+  `tests/original_material.c` pins each colour's sector in its own reference,
+  citing item 2. The origin angle itself is taken from
+  item 2; item 2 gives no reason for it, so it is a convention of that source
+  that the project follows.
 - *Saturation.* Item 2 uses one saturation for all coloured entries but
   applies tool-specific brightness, contrast and gamma adjustments, so its
   absolute value cannot be compared with the project's 0.2. The project's
@@ -165,10 +163,12 @@ generator and its own output bytes rather than any table.
 
 **Remaining uncertainty.**
 
-- The colour wheel mismatches described above are unresolved.
-- Item 2 is the only source read that gives numbers. Item 1 defers to it, so
-  the luma and phase facts rest on one secondary source, not on a datasheet or
-  independent measurement.
+- Only item 2 was used for numbers. The MOS datasheets were not accessed.
+- The saturation (0.2) and the absence of gamma correction are project
+  choices, not facts from the sources. The 0.395 and 2.032 weights (item 2
+  shows 0.396 and 2.029) stay; both are common PAL roundings.
+- Item 1 defers to item 2, so the luma and phase facts rest on one secondary
+  source, not on a datasheet or independent measurement.
 - Hardware revisions differ; the project follows the common revision's luma
   levels only.
 - This is an engineering review, not legal advice.

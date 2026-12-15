@@ -145,8 +145,8 @@ def pixel(image, row, column, glyph_x, glyph_y):
 
 
 def is_title(image):
-    return (pixel(image, 2, 17, 2, 0) == (213, 198, 96)
-            and pixel(image, 21, 22, 2, 0) == (106, 179, 199))
+    return (pixel(image, 2, 17, 2, 0) == (202, 205, 90)
+            and pixel(image, 21, 22, 2, 0) == (103, 185, 180))
 
 
 def require(condition, description):
@@ -196,7 +196,7 @@ def exercise():
     key("z")
     image = screenshot()
     require(pixel(image, 11, 14, 3, 2) == (255, 255, 255)
-            and pixel(image, 8, 18, 3, 2) == (213, 198, 96),
+            and pixel(image, 8, 18, 3, 2) == (202, 205, 90),
             "isolated RetroPad fire displays the spark and beacon")
     key("Right", hold=350)
     moved = screenshot()
@@ -206,7 +206,7 @@ def exercise():
             "one held direction moves one cell and release holds position")
     for direction in ("Right",) * 3 + ("Up",) * 3:
         key(direction)
-    require(pixel(screenshot(), 17, 17, 1, 0) == (213, 198, 96),
+    require(pixel(screenshot(), 17, 17, 1, 0) == (202, 205, 90),
             "RetroPad directions reach the visible win")
     wait_for("RetroArch win PCM", lambda: any(PCM.read_bytes()))
     print("PASS: RetroArch delivers the win tone to a virtual audio output", flush=True)
