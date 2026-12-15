@@ -80,8 +80,10 @@ jobs:
           persist-credentials: false
       - name: Check public history
         run: tools/check-public-tree.sh --history HEAD
-      - name: Check release install, rollback and refusal cases
+      - name: Check release install, rollback and refusal cases (every shard)
         run: tools/check-release-scripts.sh
+      - name: Prove a failing, killed or missing case fails the shard run
+        run: tools/check-release-sharding.sh
       - name: Run native PAL gate with stage timings
         run: tools/check-pal.sh
       - name: Run one-cycle timing mutation with elapsed time
