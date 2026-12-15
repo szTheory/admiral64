@@ -111,10 +111,6 @@ case "${1:-}" in
 esac
 
 command -v docker >/dev/null 2>&1 || fail 'Docker is required to stage the Linux core'
-for build_tool in python3 ca65 ld65; do
-  command -v "$build_tool" >/dev/null 2>&1 ||
-    fail "install $build_tool to assemble the staged Beacon CRT"
-done
 [ -n "${A64_LIBRETRO_IMAGE:-}" ] || fail 'set A64_LIBRETRO_IMAGE to a local Linux amd64 builder'
 image=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$A64_LIBRETRO_IMAGE") ||
   fail 'could not inspect the configured local builder'
@@ -149,10 +145,6 @@ fi
 "$source/tools/check-open-inputs.sh" --stage "$TASK_ROOT/inputs"
 mkdir "$TASK_ROOT/work" "$TASK_ROOT/work/candidate"
 candidate="$TASK_ROOT/work/candidate"
-python3 "$source/games/beacon/build.py" "$candidate/beacon.crt"
-python3 "$source/games/beacon/build.py" "$TASK_ROOT/beacon-rebuild.crt"
-cmp "$candidate/beacon.crt" "$TASK_ROOT/beacon-rebuild.crt" ||
-  fail 'Beacon CRT did not reproduce byte for byte'
 cp "$source/games/beacon/LICENSE" "$candidate/BEACON-LICENSE.txt"
 
 docker run --rm --interactive --pull=never --platform linux/amd64 --network none \
@@ -180,6 +172,12 @@ if grep -Eq '\(RPATH\)|\(RUNPATH\)|FLAGS_1.*PIE' /work/dynamic.txt; then
 fi
 readelf --version-info --wide "$core" > /work/versions.txt
 core_before=$(sha256sum < "$core")
+python3 /src/games/beacon/build.py "$candidate/beacon.crt"
+python3 /src/games/beacon/build.py /work/beacon-rebuild.crt
+cmp "$candidate/beacon.crt" /work/beacon-rebuild.crt || {
+  printf '%s\n' 'check-libretro: Beacon CRT did not reproduce byte for byte' >&2
+  exit 1
+}
 timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt"
 timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
 timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
@@ -194,6 +192,8 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
   cmake --version | sed -n '1p'
   printf 'compiler='
   "$compiler" --version | sed -n '1p'
+  printf 'beacon_assembler=%s\n' "$(ca65 --version 2>&1)"
+  printf 'beacon_linker=%s\n' "$(ld65 --version 2>&1)"
   sed -n '/^ID=/p; /^VERSION_ID=/p' /etc/os-release
   sed -n '/^CMAKE_BUILD_TYPE:/p; /^CMAKE_C_FLAGS:/p; /^CMAKE_C_FLAGS_RELEASE:/p' \
     /work/build/CMakeCache.txt
@@ -210,12 +210,10 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
 } > "$candidate/BUILD.txt"
 LINUX
 
-cmp "$candidate/beacon.crt" "$TASK_ROOT/beacon-rebuild.crt" ||
+cmp "$candidate/beacon.crt" "$TASK_ROOT/work/beacon-rebuild.crt" ||
   fail 'staged Beacon CRT changed during the ABI checks'
 {
   printf 'source_revision=%s\nimage_id=%s\n' "$revision" "$image_id"
-  printf 'beacon_assembler=%s\n' "$(ca65 --version 2>&1)"
-  printf 'beacon_linker=%s\n' "$(ld65 --version 2>&1)"
   printf 'libretro_header_version=1\nlibretro_header_sha256=%s\n' "$HEADER_SHA256"
   printf 'libretro_header_source=https://github.com/libretro/RetroArch/blob/%s/libretro-common/include/libretro.h\n' "$HEADER_REVISION"
 } >> "$candidate/BUILD.txt"
