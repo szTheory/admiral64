@@ -5,16 +5,32 @@ a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
 `$8000`. The KERNAL starts from its reset vector and dispatches through the
 cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
 
+## Check Beacon with authored firmware
+
+From a committed, clean checkout, run:
+
+```sh
+tools/check-beacon.sh
+```
+
+The host needs Git, curl and Docker with a local Unix-socket engine. The
+command builds Beacon and the Linux x86_64 core in Docker, checks the core ABI
+and runs the isolated ES-DE to RetroArch smoke test with project-authored
+firmware. It fetches the pinned open inputs and packages over the network,
+while the tests run offline. A pass is development evidence only.
+Stock-firmware and physical-controller qualification remain pending.
+
 ## Build and verify
 
-Build the CRT with Python 3 and cc65 (`ca65` and `ld65`).
+To build only the CRT, use Python 3 and cc65 (`ca65` and `ld65`).
 
 ```sh
 python3 games/beacon/build.py /path/to/test/beacon.crt
 ```
 
-For Linux x86_64 staging, set `A64_LIBRETRO_IMAGE` to the local builder image
-described in the [libretro build guide](retroarch-play.md#build-and-stage).
+For Linux x86_64 staging, set `A64_LIBRETRO_IMAGE` to the ID of a builder
+image as described in the
+[libretro build guide](retroarch-play.md#build-and-stage).
 `tools/check-libretro.sh --stage` builds from the committed source, checks
 the staged ELF with authored boot firmware and repeats the Relay and Snake
 ABI checks. The candidate contains `beacon.crt` and its license. Run

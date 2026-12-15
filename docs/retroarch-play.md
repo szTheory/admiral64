@@ -21,13 +21,15 @@ cmake --build build-libretro --target admiral64_libretro
 ```
 
 For a qualification candidate, set `A64_LIBRETRO_IMAGE` to the ID of a
-locally installed Linux amd64 Docker image with Git, a C17 compiler, CMake,
-and binutils. The staging script fetches and verifies the open inputs on the
-host. In a network-disabled container it builds a clean committed source
-snapshot, inspects the ELF and runs the synthetic frontend against the exact
-copied core. The final line is the candidate directory.
+locally installed Linux amd64 Docker image with a C17 compiler, CMake,
+binutils, Python 3 and cc65. `tools/libretro-builder/Dockerfile` provides it.
+The staging script fetches and verifies the open inputs on the host. In a
+network-disabled container it builds a clean committed source snapshot and
+the Beacon CRT, inspects the ELF and runs the synthetic frontend against the
+exact copied core. The final line is the candidate directory.
 
 ```sh
+export A64_LIBRETRO_IMAGE="$(docker build --quiet --platform linux/amd64 tools/libretro-builder)"
 tools/check-libretro.sh --stage
 tools/check-libretro.sh --verify-candidate "$candidate_dir"
 ```
