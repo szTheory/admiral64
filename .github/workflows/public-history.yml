@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: public-history-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -29,6 +34,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/prepare-release.sh
+      - name: Keep the unqualified candidate for download
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: admiral64-unqualified-candidate
+          path: |
+            dist/admiral64-v0.1.0-linux-x86_64.tar.gz
+            dist/admiral64-v0.1.0-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
 
   pal-native:
     runs-on: ubuntu-latest
