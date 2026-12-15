@@ -23,8 +23,13 @@ for tool in docker git curl; do
 done
 
 # The gate builds committed HEAD but reads the smoke scripts from the working tree.
-changes=$(git -C "$PROJECT_ROOT" status --porcelain) || fail 'could not read Git status'
-[ -z "$changes" ] || fail 'commit or stash local changes before running the gate'
+require_clean_tree() {
+  changes=$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=normal) ||
+    fail 'could not read Git status'
+  [ -z "$changes" ] || fail 'commit or stash local changes before running the gate'
+}
+require_clean_tree
+started_at=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 
 WORK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-beacon.XXXXXX")
 trap cleanup EXIT
@@ -35,18 +40,22 @@ docker build --platform linux/amd64 --iidfile "$WORK_ROOT/builder" \
   "$PROJECT_ROOT/tools/libretro-builder"
 builder=$(cat "$WORK_ROOT/builder")
 
-# Capture staging output in a file so that its exit status is not lost.
-status=0
-A64_LIBRETRO_IMAGE=$builder "$PROJECT_ROOT/tools/check-libretro.sh" --stage \
-  > "$WORK_ROOT/stage.log" || status=$?
-cat "$WORK_ROOT/stage.log"
-[ "$status" -eq 0 ] || fail 'candidate staging failed'
+# Stream staging output. A marker file keeps the exit status across the pipe.
+{
+  A64_LIBRETRO_IMAGE=$builder "$PROJECT_ROOT/tools/check-libretro.sh" --stage ||
+    : > "$WORK_ROOT/stage.failed"
+} | tee "$WORK_ROOT/stage.log"
+[ ! -e "$WORK_ROOT/stage.failed" ] || fail 'candidate staging failed'
 candidate=$(tail -n 1 "$WORK_ROOT/stage.log")
 [ -d "$candidate" ] || fail 'staging printed no candidate directory'
 
 "$PROJECT_ROOT/tools/check-c64gs.sh" --authored "$candidate"
 
+require_clean_tree
 revision=$(sed -n 's/^source_revision=//p' "$candidate/BUILD.txt")
+[ "$revision" = "$started_at" ] &&
+  [ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" = "$started_at" ] ||
+  fail 'HEAD moved while the gate was running'
 core_digest=$(awk '$2 == "admiral64_libretro.so" { print $1 }' "$candidate/SHA256SUMS")
 crt_digest=$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")
 printf 'check-beacon: source_revision=%s\n' "$revision"

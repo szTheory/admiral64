@@ -16,6 +16,9 @@ fail() {
 }
 
 cleanup() {
+  if [ -n "$TASK_ROOT" ] && [ -s "$TASK_ROOT/container" ]; then
+    docker rm -f "$(cat "$TASK_ROOT/container")" >/dev/null 2>&1 || :
+  fi
   [ -z "$PUBLICATION_DIR" ] || rm -rf "$PUBLICATION_DIR"
   [ -z "$DIGEST_LOCK" ] || rmdir "$DIGEST_LOCK"
   [ -z "$TASK_ROOT" ] || rm -rf "$TASK_ROOT"
@@ -147,7 +150,8 @@ mkdir "$TASK_ROOT/work" "$TASK_ROOT/work/candidate"
 candidate="$TASK_ROOT/work/candidate"
 cp "$source/games/beacon/LICENSE" "$candidate/BEACON-LICENSE.txt"
 
-docker run --rm --interactive --pull=never --platform linux/amd64 --network none \
+docker run --rm --init --cidfile "$TASK_ROOT/container" --interactive --pull=never \
+  --platform linux/amd64 --network none \
   --user "$(id -u):$(id -g)" --entrypoint sh \
   -v "$source:/src:ro" -v "$TASK_ROOT/inputs:/inputs:ro" \
   -v "$TASK_ROOT/work:/work" "$image_id" -seu <<'LINUX'
@@ -178,6 +182,7 @@ cmp "$candidate/beacon.crt" /work/beacon-rebuild.crt || {
   printf '%s\n' 'check-libretro: Beacon CRT did not reproduce byte for byte' >&2
   exit 1
 }
+crt_before=$(sha256sum < "$candidate/beacon.crt")
 timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt"
 timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
 timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
@@ -185,6 +190,10 @@ mkdir /work/cartridge-system
 /work/build/libretro_abi_test emit-cartridge-firmware /work/cartridge-system
 timeout 45s /work/build/libretro_abi_test cartridge "$core" /work/cartridge-system "$candidate/beacon.crt"
 [ "$core_before" = "$(sha256sum < "$core")" ]
+[ "$crt_before" = "$(sha256sum < "$candidate/beacon.crt")" ] || {
+  printf '%s\n' 'check-libretro: Beacon CRT changed during the ABI checks' >&2
+  exit 1
+}
 
 compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
 {
@@ -210,8 +219,6 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
 } > "$candidate/BUILD.txt"
 LINUX
 
-cmp "$candidate/beacon.crt" "$TASK_ROOT/work/beacon-rebuild.crt" ||
-  fail 'staged Beacon CRT changed during the ABI checks'
 {
   printf 'source_revision=%s\nimage_id=%s\n' "$revision" "$image_id"
   printf 'libretro_header_version=1\nlibretro_header_sha256=%s\n' "$HEADER_SHA256"
