@@ -24,6 +24,63 @@ with synthetic or rights-cleared inputs. An owner-local gameplay run is a
 separate manual check and can yield a minimized public regression without
 publishing the original content or log.
 
+## Inner loop and CI
+
+Run the fast check while you work, and the full suite before you push:
+
+```sh
+tools/check-fast.sh
+```
+
+It takes about 10 seconds and runs four steps, cheapest first: the public-tree
+check of the index, `shellcheck -S warning` over `tools/*.sh`, the PAL gate and
+the timing mutation. It stops at the first failing step and refuses to run
+without `shellcheck` rather than skip the lint. It is not a substitute for
+`tools/check-release-scripts.sh` or the hosted run.
+
+`tools/check-release-scripts.sh` runs its hermetic cases as parallel shards by
+default, each with its own scratch directory, and fails if any shard fails, is
+killed, or if the cases that ran differ from `--list`. It ends with
+`check-release-scripts: passed N cases`.
+
+- `--list` prints `NUMBER`, a tab and the title of every case, and runs nothing.
+- `--case PATTERN` runs only the cases whose title matches the extended regular
+  expression. It exits 2 when none does, and it works with every other option.
+- `--serial` runs one process in registration order. To reproduce a failure, take
+  the number or title from the `not ok N` line and run
+  `tools/check-release-scripts.sh --serial --case 'part of the title'`.
+- `--jobs N` sets the number of shards, and `--shard I/N` runs one slice.
+
+CI runs every shard with no subset. `tools/check-release-sharding.sh` proves that
+the driver catches a failing, killed or missing case, and CI runs it too.
+
+### Reusing Docker layers locally
+
+`A64_DOCKER_CACHE_DIR` makes `tools/check-beacon.sh` and `tools/check-c64gs.sh`
+(and so `tools/prepare-release.sh`) pass `--cache-from` and `--cache-to
+type=local` with `mode=max` under `$A64_DOCKER_CACHE_DIR/libretro-builder` and
+`$A64_DOCKER_CACHE_DIR/c64gs`. A Dockerfile edit then rebuilds only the changed
+layers, and a cold apt download is not repeated. Unset, the builds are plain.
+CI sets it to the Actions cache path.
+
+Exporting a local cache needs a builder with the `docker-container` driver. The
+default `docker` driver refuses with `Cache export is not supported for the
+docker driver`. Create one, select it for the shell, run the script, and remove
+both when you are done:
+
+```sh
+docker buildx create --name a64-cache --driver docker-container
+export BUILDX_BUILDER=a64-cache
+export A64_DOCKER_CACHE_DIR="$PWD/.local/docker-cache"
+tools/check-beacon.sh
+docker buildx rm a64-cache
+rm -rf "$A64_DOCKER_CACHE_DIR"
+```
+
+Select the builder with `BUILDX_BUILDER`: the scripts run `docker build`, which
+honors the variable but not `docker buildx use`. Keep the directory outside the
+tracked tree, as `.local/` is.
+
 ## Release candidate and promotion
 
 Build and check a candidate from a committed, clean, public-only checkout:
