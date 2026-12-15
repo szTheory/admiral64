@@ -513,40 +513,42 @@ WinSubheading:   .asciiz "BEACON LIT"
 ClearLine:       .asciiz "                                        "
 
 FontData:
-    ; Glyph 0 is blank; glyphs 1-26 are authored uppercase A-Z. The game
-    ; copies all 32 glyphs into RAM before selecting the custom VIC charset.
+    ; Glyph 0 is blank; glyphs 1-26 are uppercase A-Z, drawn from scratch on a
+    ; 5x7 grid (columns 1-5, rows 0-6) with one-pixel strokes. No existing font
+    ; was used as a reference. The game copies all 32 glyphs into RAM before
+    ; selecting the custom VIC charset.
     .byte $00,$00,$00,$00,$00,$00,$00,$00 ; space
-    .byte $18,$24,$42,$42,$7E,$42,$42,$00 ; A
-    .byte $7C,$42,$42,$7C,$42,$42,$7C,$00 ; B
-    .byte $3C,$42,$40,$40,$40,$42,$3C,$00 ; C
-    .byte $78,$44,$42,$42,$42,$44,$78,$00 ; D
-    .byte $7E,$40,$40,$7C,$40,$40,$7E,$00 ; E
-    .byte $7E,$40,$40,$7C,$40,$40,$40,$00 ; F
-    .byte $3C,$42,$40,$4E,$42,$42,$3C,$00 ; G
-    .byte $42,$42,$42,$7E,$42,$42,$42,$00 ; H
-    .byte $3E,$08,$08,$08,$08,$08,$3E,$00 ; I
-    .byte $1E,$04,$04,$04,$44,$44,$38,$00 ; J
-    .byte $42,$44,$48,$70,$48,$44,$42,$00 ; K
-    .byte $40,$40,$40,$40,$40,$40,$7E,$00 ; L
-    .byte $42,$66,$5A,$5A,$42,$42,$42,$00 ; M
-    .byte $42,$62,$52,$4A,$46,$42,$42,$00 ; N
-    .byte $3C,$42,$42,$42,$42,$42,$3C,$00 ; O
-    .byte $7C,$42,$42,$7C,$40,$40,$40,$00 ; P
-    .byte $3C,$42,$42,$42,$4A,$44,$3A,$00 ; Q
-    .byte $7C,$42,$42,$7C,$48,$44,$42,$00 ; R
-    .byte $3C,$42,$40,$3C,$02,$42,$3C,$00 ; S
-    .byte $7F,$08,$08,$08,$08,$08,$08,$00 ; T
-    .byte $42,$42,$42,$42,$42,$42,$3C,$00 ; U
-    .byte $42,$42,$42,$42,$42,$24,$18,$00 ; V
-    .byte $42,$42,$42,$5A,$5A,$66,$42,$00 ; W
-    .byte $42,$42,$24,$18,$24,$42,$42,$00 ; X
-    .byte $41,$41,$22,$14,$08,$08,$08,$00 ; Y
-    .byte $7E,$02,$04,$18,$20,$40,$7E,$00 ; Z
-    ; A bright diamond-shaped player, a beacon flare, and a gridded floor tile.
-    .byte $18,$3C,$7E,$7E,$7E,$3C,$18,$00 ; player
-    .byte $18,$5A,$3C,$7E,$3C,$5A,$18,$00 ; beacon
-    .byte $FF,$81,$99,$81,$81,$99,$81,$FF ; floor
-    .byte $3C,$42,$02,$0C,$30,$40,$7E,$00 ; 2
-    .byte $18,$18,$7E,$18,$18,$00,$18,$00 ; flare
+    .byte $10,$28,$44,$44,$7C,$44,$44,$00 ; A
+    .byte $78,$44,$44,$78,$44,$44,$78,$00 ; B
+    .byte $38,$44,$40,$40,$40,$44,$38,$00 ; C
+    .byte $70,$48,$44,$44,$44,$48,$70,$00 ; D
+    .byte $7C,$40,$40,$78,$40,$40,$7C,$00 ; E
+    .byte $7C,$40,$40,$78,$40,$40,$40,$00 ; F
+    .byte $38,$44,$40,$4C,$44,$44,$3C,$00 ; G
+    .byte $44,$44,$44,$7C,$44,$44,$44,$00 ; H
+    .byte $7C,$10,$10,$10,$10,$10,$7C,$00 ; I
+    .byte $1C,$08,$08,$08,$08,$48,$30,$00 ; J
+    .byte $44,$48,$50,$60,$50,$48,$44,$00 ; K
+    .byte $40,$40,$40,$40,$40,$40,$7C,$00 ; L
+    .byte $44,$6C,$54,$54,$44,$44,$44,$00 ; M
+    .byte $44,$64,$54,$4C,$44,$44,$44,$00 ; N
+    .byte $38,$44,$44,$44,$44,$44,$38,$00 ; O
+    .byte $78,$44,$44,$78,$40,$40,$40,$00 ; P
+    .byte $38,$44,$44,$44,$54,$48,$34,$00 ; Q
+    .byte $78,$44,$44,$78,$50,$48,$44,$00 ; R
+    .byte $3C,$40,$40,$38,$04,$04,$78,$00 ; S
+    .byte $7C,$10,$10,$10,$10,$10,$10,$00 ; T
+    .byte $44,$44,$44,$44,$44,$44,$38,$00 ; U
+    .byte $44,$44,$44,$44,$28,$28,$10,$00 ; V
+    .byte $44,$44,$44,$54,$54,$6C,$44,$00 ; W
+    .byte $44,$28,$10,$10,$10,$28,$44,$00 ; X
+    .byte $44,$44,$28,$10,$10,$10,$10,$00 ; Y
+    .byte $7C,$04,$08,$10,$20,$40,$7C,$00 ; Z
+    ; Spark player, lamp-on-tower beacon, rounded floor cell, digit 2, flare.
+    .byte $18,$99,$5A,$3C,$3C,$5A,$99,$18 ; player
+    .byte $18,$5A,$3C,$18,$18,$3C,$3C,$7E ; beacon
+    .byte $7E,$81,$81,$81,$81,$81,$81,$7E ; floor
+    .byte $38,$44,$04,$18,$20,$40,$7C,$00 ; 2
+    .byte $00,$42,$24,$18,$18,$24,$42,$00 ; flare
 FontDataEnd:
 .assert (FontDataEnd - FontData) = 256, error, "Beacon charset must be 256 bytes"

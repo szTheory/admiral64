@@ -1,7 +1,7 @@
 # Beacon
 
 Beacon is an original C64 Games System homebrew by the admiral64 project. Its
-8 KiB ROML image and its authored uppercase character set are assembled from
+8 KiB ROML image and its hand-drawn uppercase character set are assembled from
 the source in this directory. It includes no stock firmware, third-party code,
 or third-party game assets.
 
