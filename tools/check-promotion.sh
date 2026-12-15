@@ -170,6 +170,9 @@ done < "$bundle/SHA256SUMS"
 (cd "$bundle" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | sort) > "$WORK_ROOT/present"
 sort "$WORK_ROOT/listed" | cmp -s - "$WORK_ROOT/present" ||
   fail 'bundle SHA256SUMS does not list exactly the bundle files'
+# The file set is fixed. A listed extra file is as unwelcome as an unlisted one.
+sed '/^SHA256SUMS$/d' "$SCRIPT_DIR/release/members.txt" | sort |
+  cmp -s - "$WORK_ROOT/present" || fail 'bundle is not exactly the expected file set'
 
 "$SCRIPT_DIR/check-libretro.sh" --verify-candidate "$bundle/candidate" ||
   fail 'the candidate inside the archive does not verify'

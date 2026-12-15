@@ -86,16 +86,12 @@ tar -xzf "/dist/$name.tar.gz" -C /tmp/extract
 bundle="/tmp/extract/$name"
 (cd "$bundle" && sha256sum -c SHA256SUMS)
 
-# The complete member set of the archive.
+# The complete member set of the archive, from the one shared list.
 {
   printf '%s\n' "$name/" "$name/candidate/"
-  for member in LICENSE NOTICE README.md RIGHTS.md PROVENANCE.txt SHA256SUMS \
-      install.sh rollback.sh \
-      candidate/BEACON-LICENSE.txt candidate/BUILD.txt candidate/CORE-SHA256 \
-      candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS candidate/admiral64_libretro.so \
-      candidate/beacon.crt candidate/relay.prg; do
+  while IFS= read -r member; do
     printf '%s/%s\n' "$name" "$member"
-  done
+  done < /src/tools/release/members.txt
 } | sort > /tmp/expected-members
 tar -tzf "/dist/$name.tar.gz" | sort > /tmp/members
 diff /tmp/expected-members /tmp/members || fail 'the archive member set differs'
