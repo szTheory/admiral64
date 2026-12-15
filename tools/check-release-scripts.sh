@@ -504,13 +504,31 @@ case_rollback_refuses() {
   no_leftovers
 }
 
+# Sets UNLICENSED_REVISION to a commit with an empty tree, so it has no LICENSE
+# whatever the shape of the real history. The object is written to a scratch store that reads the
+# real one through an alternate, so the checkout's repository is left alone.
+# The environment stays set for the case, which runs in its own shell.
+unlicensed_revision() {
+  scratch="$CASE/objects"
+  mkdir -p "$scratch"
+  real=$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-path objects)
+  GIT_ALTERNATE_OBJECT_DIRECTORIES=$real
+  GIT_OBJECT_DIRECTORY=$scratch
+  export GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_DIRECTORY
+  empty=$(git -C "$PROJECT_ROOT" mktree < /dev/null)
+  UNLICENSED_REVISION=$(GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid \
+    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid \
+    git -C "$PROJECT_ROOT" commit-tree -m synthetic "$empty")
+}
+
 # $1 is the flaw, $2 the expected message.
 case_package_refuses() {
   PROFILE="$CASE/profile"
   mkdir -p "$PROFILE"
   case "$1" in
     no-receipt) make_candidate "$PROFILE" "$HEAD_REVISION" uncartridged ;;
-    unlicensed) make_candidate "$PROFILE" "$FIRST_REVISION" ;;
+    unlicensed) unlicensed_revision
+      make_candidate "$PROFILE" "$UNLICENSED_REVISION" ;;
     *) make_candidate "$PROFILE" "$HEAD_REVISION" ;;
   esac
   case "$1" in
@@ -888,7 +906,6 @@ check() {
 
 printf 'TAP version 13\n'
 HEAD_REVISION=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
-FIRST_REVISION=$(git -C "$PROJECT_ROOT" rev-list --max-parents=0 HEAD | tail -n 1)
 mkdir "$ROOT/master"
 make_candidate "$ROOT/master" "$HEAD_REVISION"
 MASTER_CANDIDATE=$CANDIDATE
