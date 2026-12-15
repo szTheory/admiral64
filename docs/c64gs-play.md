@@ -29,7 +29,31 @@ cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DA64_BUILD_LIBRETRO=ON
 cmake --build "$build_dir" --target admiral64_libretro libretro_abi_test
 ```
 
-## Supply stock firmware
+## Run the local qualification command
+
+Place the owner-supplied `390852-01.u4` and `901225-01.u5` in
+`.local/firmware/c64gs/`. Pass the manifest-named directory printed by the
+staging command.
+
+```sh
+tools/check-c64gs.sh --stock "$candidate_dir"
+```
+
+This verifies the candidate and firmware identities, builds the ABI harness
+from the candidate's source revision, and runs it against the existing Linux
+x86_64 core. It then launches Beacon from the **Commodore 64 Games System**
+entry in ES-DE 3.5.0, using RetroArch 1.18.0 on a private X display. The
+script drives the isolated RetroPad bindings and checks title, fire,
+movement and release, win, reset, and clean quit and relaunch. It also
+checks RetroArch's win cue on a virtual audio output. Physical Xbox input,
+speaker playback and Steam Deck Gaming Mode remain part of the later host check.
+
+Docker prepares the frontend image using public inputs. The actual test
+runs offline and keeps playlists, saves, logs and mappings inside the
+disposable container. Use `--authored` in place of `--stock` to exercise
+the same candidate and frontend sequence with project-authored firmware.
+
+## Run the stock ABI check directly
 
 In a private test directory, put the owner-supplied system ROM
 `390852-01.u4` and character ROM `901225-01.u5` in the profile's
@@ -48,8 +72,9 @@ the supplied core directly. The firmware remains in the private profile.
 
 ## Launch through ES-DE
 
-Use a new `play_dir` visible to both frontends. Put the verified CRT,
-host-compatible core, and firmware in that profile. Set RetroArch's
+Use a new `play_dir` visible to both frontends. Put the verified CRT at
+`play_dir/ROMs/c64gs/Beacon.crt` and keep the host-compatible core and
+firmware in the same profile. Set RetroArch's
 `system_directory` to `play_dir/system` in a dedicated `retroarch.cfg`.
 Apply the save, log and playlist paths from the
 [direct test setup](retroarch-play.md#run-a-scoped-direct-test) before launch.
@@ -79,7 +104,7 @@ On macOS, check the verbose log for the configured profile paths.
      <system>
        <name>c64gs</name>
        <fullname>Commodore 64 Games System</fullname>
-       <path>/path/to/test</path>
+       <path>/path/to/test/ROMs/c64gs</path>
        <extension>.crt .CRT</extension>
        <command>"/path/to/test/play-es-de.sh" %ROM%</command>
        <platform>c64</platform>

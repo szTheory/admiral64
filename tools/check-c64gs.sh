@@ -1,0 +1,85 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+check="$root/tools/check-libretro.sh"
+case "${1:-}" in
+  --authored|--stock) mode=${1#--} ;;
+  *) mode= ;;
+esac
+if [ "$#" -ne 2 ] || [ -z "$mode" ]; then
+  printf '%s\n' 'Usage: tools/check-c64gs.sh --authored|--stock CANDIDATE_DIR' >&2
+  exit 2
+fi
+
+fail() {
+  printf 'check-c64gs: %s\n' "$*" >&2
+  exit 1
+}
+
+candidate=$(CDPATH='' cd -- "$2" && pwd -P) || fail 'candidate directory is unavailable'
+"$check" --verify-candidate "$candidate"
+if command -v sha256sum >/dev/null 2>&1; then
+  manifest=$(sha256sum < "$candidate/SHA256SUMS" | awk '{ print $1 }')
+else
+  manifest=$(shasum -a 256 < "$candidate/SHA256SUMS" | awk '{ print $1 }')
+fi
+[ "${candidate##*/}" = "$manifest" ] || fail 'candidate directory must match its manifest digest'
+grep -qx 'abi_cartridge_authored=pass' "$candidate/BUILD.txt" ||
+  fail 'candidate has no cartridge ABI receipt'
+revision=$(sed -n 's/^source_revision=//p' "$candidate/BUILD.txt")
+case "$revision" in
+  ''|*[!0-9a-f]*) fail 'candidate has no valid source revision' ;;
+esac
+[ "${#revision}" -eq 40 ] || fail 'candidate source revision must be a full Git commit ID'
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-c64gs.XXXXXX")
+work=$(CDPATH='' cd -- "$work" && pwd -P)
+cleanup() {
+  if [ -s "$work/container" ]; then
+    docker rm -f "$(cat "$work/container")" >/dev/null 2>&1 || :
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 1' HUP TERM
+
+mkdir "$work/system"
+if [ "$mode" = stock ]; then
+  "$check" --verify-firmware "$root/.local/firmware"
+  mkdir "$work/system/c64gs"
+  for rom in 390852-01.u4 901225-01.u5; do
+    cp "$root/.local/firmware/c64gs/$rom" "$work/system/c64gs/$rom"
+  done
+  "$check" --verify-firmware "$work/system"
+fi
+
+if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "${DOCKER_HOST:-}" ]; then
+  docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+else
+  docker_host=$DOCKER_HOST
+fi
+case "$docker_host" in
+  unix:///*) ;;
+  *) fail 'select a local Docker engine with a Unix socket for the private profile' ;;
+esac
+
+mkdir "$work/source"
+git -C "$root" archive "$revision" > "$work/source.tar"
+tar -xf "$work/source.tar" -C "$work/source"
+# The image is prepared before the offline test container sees any ROMs.
+docker build --platform linux/amd64 --iidfile "$work/image" "$root/tools/c64gs"
+image=$(cat "$work/image")
+printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
+  "$mode" "$manifest" "$revision" "$image"
+docker run --rm --init --cidfile "$work/container" --pull never --platform linux/amd64 \
+  --network none --read-only --tmpfs /tmp:exec,size=768m \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$work/source,target=/src,readonly" \
+  --mount "type=bind,source=$work/system,target=/firmware,readonly" \
+  --mount "type=bind,source=$candidate,target=/candidate,readonly" \
+  --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
+  "$image" timeout -k 5s 240s /smoke/run.sh "$mode"
+"$check" --verify-candidate "$candidate"
+printf 'check-c64gs: %s ABI and isolated ES-DE → RetroArch smoke passed\n' "$mode"
