@@ -59,6 +59,7 @@ revision=$(sed -n 's/^source_revision=//p' "$candidate/BUILD.txt")
 core_digest=$(awk '$2 == "admiral64_libretro.so" { print $1 }' "$candidate/SHA256SUMS")
 crt_digest=$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")
 printf 'check-beacon: source_revision=%s\n' "$revision"
+printf 'check-beacon: candidate=%s\n' "$candidate"
 printf 'check-beacon: core_sha256=%s\n' "$core_digest"
 printf 'check-beacon: beacon_crt_sha256=%s\n' "$crt_digest"
 printf 'check-beacon: builder_image=%s\n' "$builder"
