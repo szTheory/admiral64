@@ -23,3 +23,41 @@ Full development and release checks should run from a public-only checkout
 with synthetic or rights-cleared inputs. An owner-local gameplay run is a
 separate manual check and can yield a minimized public regression without
 publishing the original content or log.
+
+## Release candidate and promotion
+
+Build and check a candidate from a committed, clean, public-only checkout:
+
+```sh
+tools/prepare-release.sh
+```
+
+The command leaves the candidate under `.local/retroarch-candidates/` and the
+archive and its `.sha256` under `dist/`. The bytes that ship are the stored
+candidate's; promotion never rebuilds them.
+
+Promotion needs two receipts, kept under `.local/receipts/` and outside Git
+until sanitized:
+
+- **Stock.** `tools/check-c64gs.sh --stock CANDIDATE_DIR` writes
+  `c64gs-stock-MANIFEST.txt` after it passes. An `--authored` run writes its own
+  receipt, which the gate refuses. A run removes the earlier receipt for its
+  mode and candidate before it checks anything.
+- **Deck.** Copy `tools/release/deck-receipt.txt`, run the Gaming Mode check
+  with the candidate's files and fill the copy with what you observed.
+
+Then ask the gate:
+
+```sh
+tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
+  --stock .local/receipts/c64gs-stock-MANIFEST.txt \
+  --deck .local/receipts/deck-MANIFEST.txt
+```
+
+It refuses unless both receipts say `result=pass` with `firmware=stock` and
+name the core and cartridge digests inside that archive. Receipts are
+self-attested: the gate prevents mistakes, not forgery. A passing gate
+publishes nothing, and publication needs separate authorization. Any change to
+the core or cartridge bytes requires qualification again. Before publication,
+the owner attests to the items listed as open in
+[`tools/release/RIGHTS.md`](../tools/release/RIGHTS.md).

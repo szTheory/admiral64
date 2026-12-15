@@ -89,7 +89,8 @@ bundle="/tmp/extract/$name"
 # The complete member set of the archive.
 {
   printf '%s\n' "$name/" "$name/candidate/"
-  for member in LICENSE NOTICE PROVENANCE.txt SHA256SUMS install.sh rollback.sh \
+  for member in LICENSE NOTICE README.md RIGHTS.md PROVENANCE.txt SHA256SUMS \
+      install.sh rollback.sh \
       candidate/BEACON-LICENSE.txt candidate/BUILD.txt candidate/CORE-SHA256 \
       candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS candidate/admiral64_libretro.so \
       candidate/beacon.crt candidate/relay.prg; do
@@ -98,6 +99,10 @@ bundle="/tmp/extract/$name"
 } | sort > /tmp/expected-members
 tar -tzf "/dist/$name.tar.gz" | sort > /tmp/members
 diff /tmp/expected-members /tmp/members || fail 'the archive member set differs'
+# Every file that ships has a row in the rights review that ships with it.
+sed -n "s|^$name/||; /[^/]$/p" /tmp/members | while IFS= read -r member; do
+  grep -qF "\`$member\`" "$bundle/RIGHTS.md" || fail "RIGHTS.md omits $member"
+done
 for file in admiral64_libretro.so relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS \
     CORE-SHA256 beacon.crt BEACON-LICENSE.txt; do
   cmp "/candidate/$file" "$bundle/candidate/$file" ||

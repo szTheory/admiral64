@@ -214,13 +214,14 @@ round_trip() {
 case_bundle_layout() {
   PROFILE=$MASTER_BUNDLE
   (cd "$PROFILE" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$CASE/members"
-  for member in LICENSE NOTICE PROVENANCE.txt SHA256SUMS install.sh rollback.sh \
+  for member in LICENSE NOTICE README.md RIGHTS.md PROVENANCE.txt SHA256SUMS \
+      install.sh rollback.sh \
       candidate/BEACON-LICENSE.txt candidate/BUILD.txt candidate/CORE-SHA256 \
       candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS "candidate/$CORE" \
       candidate/beacon.crt candidate/relay.prg; do
     grep -qx -- "$member" "$CASE/members" || die "missing member $member"
   done
-  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 14 ] || die 'unexpected members'
+  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 16 ] || die 'unexpected members'
   diff -r "$MASTER_CANDIDATE" "$PROFILE/candidate" || die 'candidate/ differs'
   for key in packaging_revision candidate_manifest candidate_source_revision \
       core_sha256 beacon_crt_sha256; do
@@ -229,6 +230,14 @@ case_bundle_layout() {
   listed=$(awk '{ print $2 }' "$PROFILE/SHA256SUMS")
   [ "$listed" = "$(grep -vx SHA256SUMS "$CASE/members")" ] || die 'SHA256SUMS order or set'
   [ -x "$PROFILE/install.sh" ] && [ -x "$PROFILE/rollback.sh" ] || die 'scripts not executable'
+}
+
+# Every file that ships has a row in the rights review that ships with it.
+case_rights_coverage() {
+  (cd "$MASTER_BUNDLE" && find . -type f | sed 's|^\./||') > "$CASE/members"
+  while IFS= read -r member; do
+    grep -qF "\`$member\`" "$MASTER_BUNDLE/RIGHTS.md" || die "RIGHTS.md omits $member"
+  done < "$CASE/members"
 }
 
 case_round_trip_present() {
@@ -881,6 +890,7 @@ MASTER_CANDIDATE=$CANDIDATE
 MASTER_BUNDLE="$ROOT/master/stage/$NAME"
 
 check 'staged bundle holds exactly the named files' case_bundle_layout
+check 'rights review names every bundle file' case_rights_coverage
 check 'round trip over previous files' case_round_trip_present
 check 'round trip from empty directories' case_round_trip_absent
 check 'round trip with only a previous core' case_round_trip_core_only
