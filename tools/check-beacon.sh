@@ -22,6 +22,10 @@ for tool in docker git curl; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
 
+# The gate builds committed HEAD but reads the smoke scripts from the working tree.
+changes=$(git -C "$PROJECT_ROOT" status --porcelain) || fail 'could not read Git status'
+[ -z "$changes" ] || fail 'commit or stash local changes before running the gate'
+
 WORK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-beacon.XXXXXX")
 trap cleanup EXIT
 trap 'exit 130' INT
