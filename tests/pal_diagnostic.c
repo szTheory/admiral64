@@ -88,8 +88,8 @@ static int run_independent_machine(uint8_t *observed_frame) {
           "completed frame is readable")) {
     goto done;
   }
-  if (!require_condition(frame[0] == 0x88U && frame[1] == 0x00U &&
-                             frame[2] == 0x00U,
+  if (!require_condition(frame[0] == 0x85U && frame[1] == 0x3CU &&
+                             frame[2] == 0x28U,
                          "reset code writes the literal expected red pixel")) {
     goto done;
   }
@@ -492,9 +492,9 @@ static int check_pressed_and_released_border(const uint8_t *frame) {
   const size_t while_pressed = 16U * FRAME_STRIDE + 16U * 3U;
   const size_t after_release = 30U * FRAME_STRIDE + 16U * 3U;
   const int match =
-      frame[while_pressed] == 0x00U && frame[while_pressed + 1U] == 0xCCU &&
-      frame[while_pressed + 2U] == 0x55U && frame[after_release] == 0x88U &&
-      frame[after_release + 1U] == 0x00U && frame[after_release + 2U] == 0x00U;
+      frame[while_pressed] == 0x57U && frame[while_pressed + 1U] == 0xA2U &&
+      frame[while_pressed + 2U] == 0x37U && frame[after_release] == 0x85U &&
+      frame[after_release + 1U] == 0x3CU && frame[after_release + 2U] == 0x28U;
   if (!match) {
     (void)fprintf(stderr, "border while pressed: %02x,%02x,%02x after release: %02x,%02x,%02x\n",
                   frame[while_pressed], frame[while_pressed + 1U],
@@ -781,8 +781,8 @@ static int run_cia_sid_test(void) {
   {
     const size_t pixel =
         ((size_t)(A64_DISPLAY_Y) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
-    if (!require_condition(frame[pixel] == 0x00U && frame[pixel + 1U] == 0xCCU &&
-                               frame[pixel + 2U] == 0x55U &&
+    if (!require_condition(frame[pixel] == 0x57U && frame[pixel + 1U] == 0xA2U &&
+                               frame[pixel + 2U] == 0x37U &&
                                check_pressed_and_released_border(frame),
                            "glyph color and both raster border bands match")) {
       goto done;
@@ -887,9 +887,9 @@ static int check_known_frame(const uint8_t *frame, const char *message) {
   const size_t display_pixel =
       ((size_t)A64_DISPLAY_Y * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
   return require_condition(check_pressed_and_released_border(frame) &&
-                               frame[display_pixel] == 0U &&
-                               frame[display_pixel + 1U] == 0xCCU &&
-                               frame[display_pixel + 2U] == 0x55U,
+                               frame[display_pixel] == 0x57U &&
+                               frame[display_pixel + 1U] == 0xA2U &&
+                               frame[display_pixel + 2U] == 0x37U,
                            message);
 }
 

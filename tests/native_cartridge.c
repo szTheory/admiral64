@@ -182,10 +182,10 @@ static int cell_color(a64_machine *machine, unsigned row, unsigned column,
 }
 
 static int test_beacon(const char *crt_path) {
-  static const uint8_t black[] = {0x00U, 0x00U, 0x00U};
-  static const uint8_t cyan[] = {0xAAU, 0xFFU, 0xEEU};
-  static const uint8_t yellow[] = {0xEEU, 0xEEU, 0x77U};
-  static const uint8_t white[] = {0xFFU, 0xFFU, 0xFFU};
+  uint8_t black[3];
+  uint8_t cyan[3];
+  uint8_t yellow[3];
+  uint8_t white[3];
   uint8_t container[80U + A64_ROML_ROM_BYTES];
   uint8_t system[16384];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -197,7 +197,12 @@ static int test_beacon(const char *crt_path) {
   };
   int heard = 0;
   int passed = 0;
-  FILE *file = fopen(crt_path, "rb");
+  FILE *file;
+  a64_palette_rgb(0U, black);
+  a64_palette_rgb(3U, cyan);
+  a64_palette_rgb(7U, yellow);
+  a64_palette_rgb(1U, white);
+  file = fopen(crt_path, "rb");
   if (!require(file != NULL, "Beacon fixture opens")) {
     return 0;
   }

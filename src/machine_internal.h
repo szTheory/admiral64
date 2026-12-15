@@ -194,6 +194,7 @@ struct a64_machine {
   a64_cpu cpu;
   a64_cia cia1;
   a64_cia cia2;
+  uint8_t palette[16][3];
   a64_sid sid;
   uint64_t guest_cycles;
   uint32_t frame_cycle;
@@ -221,6 +222,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                        uint8_t aec_low);
 void a64_cpu6510_reset(a64_machine *machine);
 void a64_cia_tick(a64_machine *machine);
+void a64_palette_rgb(unsigned color, uint8_t rgb[3]);
+uint16_t a64_sid_attack_step(unsigned rate);
+uint16_t a64_sid_decay_step(unsigned rate);
 void a64_sid_tick(a64_machine *machine);
 int16_t a64_sid_sample(const a64_machine *machine);
 void a64_machine_trace_commit(a64_machine *machine);

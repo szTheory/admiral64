@@ -18,14 +18,55 @@ static const uint32_t A64_VIC_BAD_LINE_LAST = UINT32_C(54);
 #define CIA_ICR_TIMER_B UINT8_C(0x02)
 #define VIC_IRQ_RASTER UINT8_C(0x01)
 
-static const uint8_t c64_palette[16][3] = {
-    {0x00U, 0x00U, 0x00U}, {0xFFU, 0xFFU, 0xFFU}, {0x88U, 0x00U, 0x00U},
-    {0xAAU, 0xFFU, 0xEEU}, {0xCCU, 0x44U, 0xCCU}, {0x00U, 0xCCU, 0x55U},
-    {0x00U, 0x00U, 0xAAU}, {0xEEU, 0xEEU, 0x77U}, {0xDDU, 0x88U, 0x55U},
-    {0x66U, 0x44U, 0x00U}, {0xFFU, 0x77U, 0x77U}, {0x33U, 0x33U, 0x33U},
-    {0x77U, 0x77U, 0x77U}, {0xAAU, 0xFFU, 0x66U}, {0x00U, 0x88U, 0xFFU},
-    {0xBBU, 0xBBU, 0xBBU},
+/*
+ * Palette provenance: generated, not transcribed. Each colour is a luma level
+ * and a chroma phase, the two quantities that define a VIC-II colour, run
+ * through the standard PAL YUV-to-RGB weights. The luma levels (1/32 of white)
+ * and the 22.5 degree hue steps follow the published description of the
+ * hardware; the saturation, the weights' fixed-point form and every output
+ * byte are produced by this code. tools/release/RIGHTS.md has the statement.
+ */
+static const uint8_t palette_luma[16] = {
+    0U, 32U, 10U, 20U, 12U, 16U, 8U, 24U, 12U, 8U, 16U, 10U, 15U, 24U, 15U, 20U,
 };
+/* Hue in 22.5 degree steps, or 0xFF for the colours without chroma. */
+static const uint8_t palette_hue[16] = {
+    0xFFU, 0xFFU, 5U, 13U, 2U, 10U, 0U, 7U, 6U, 6U, 5U, 0xFFU, 0xFFU, 10U, 0U, 0xFFU,
+};
+/* 1024 * sin(k * 22.5 degrees) for k = 0..4; the other quadrants mirror it. */
+static const int16_t palette_sine_quadrant[5] = {0, 392, 724, 946, 1024};
+
+static int32_t palette_sine(unsigned step) {
+  const unsigned k = step & 15U;
+  const unsigned quadrant = k / 4U;
+  const unsigned offset = k % 4U;
+  const int32_t value = quadrant % 2U == 0U
+                            ? palette_sine_quadrant[offset]
+                            : palette_sine_quadrant[4U - offset];
+  return quadrant < 2U ? value : -value;
+}
+
+void a64_palette_rgb(unsigned color, uint8_t rgb[3]) {
+  enum { SATURATION = 205 }; /* chroma amplitude, 0.2 of full scale, over 1024 */
+  const unsigned index = color & 15U;
+  const int32_t luma = (int32_t)palette_luma[index] * 32; /* 0..1024 */
+  int32_t u = 0;
+  int32_t v = 0;
+  int32_t channel[3];
+  if (palette_hue[index] != 0xFFU) {
+    u = SATURATION * palette_sine(palette_hue[index] + 4U) / 1024;
+    v = SATURATION * palette_sine(palette_hue[index]) / 1024;
+  }
+  /* R = Y + 1.140 V, G = Y - 0.395 U - 0.581 V, B = Y + 2.032 U */
+  channel[0] = luma + (1167 * v) / 1024;
+  channel[1] = luma - (404 * u) / 1024 - (595 * v) / 1024;
+  channel[2] = luma + (2081 * u) / 1024;
+  for (unsigned i = 0U; i < 3U; ++i) {
+    const int32_t clamped =
+        channel[i] < 0 ? 0 : (channel[i] > 1024 ? 1024 : channel[i]);
+    rgb[i] = (uint8_t)((clamped * 255 + 512) / 1024);
+  }
+}
 
 static void *default_allocate(void *context, size_t bytes) {
   (void)context;
@@ -45,7 +86,7 @@ static void put_pixel(a64_machine *machine, uint32_t x, uint32_t y,
                       uint8_t color) {
   const size_t offset =
       ((size_t)y * (size_t)A64_FRAME_WIDTH + (size_t)x) * 3U;
-  const uint8_t *rgb = c64_palette[color & UINT8_C(0x0F)];
+  const uint8_t *rgb = machine->palette[color & UINT8_C(0x0F)];
   if (x < A64_FRAME_WIDTH && y < A64_FRAME_HEIGHT) {
     machine->vic.frame[offset] = rgb[0];
     machine->vic.frame[offset + 1U] = rgb[1];
@@ -597,7 +638,7 @@ static int ready_glyphs_are_visible(a64_machine *machine, uint16_t row,
                            glyph_y;
         const size_t pixel =
             ((size_t)y * (size_t)A64_FRAME_WIDTH + (size_t)x) * 3U;
-        const uint8_t *expected = c64_palette[color];
+        const uint8_t *expected = machine->palette[color];
         if ((bits & (uint8_t)(UINT8_C(0x80) >> glyph_x)) != 0U &&
             x < A64_FRAME_WIDTH && y < A64_FRAME_HEIGHT &&
             memcmp(machine->vic.frame + pixel, expected, 3U) == 0) {
@@ -641,6 +682,9 @@ a64_status a64_machine_create(const a64_allocator *allocator,
     return A64_RESOURCE_EXHAUSTED;
   }
   memset(machine, 0, sizeof(*machine));
+  for (unsigned color = 0U; color < 16U; ++color) {
+    a64_palette_rgb(color, machine->palette[color]);
+  }
   machine->allocate = allocate;
   machine->deallocate = deallocate;
   machine->allocator_context = context;
@@ -1434,22 +1478,30 @@ void a64_cia_tick(a64_machine *machine) {
   recompute_irq(machine);
 }
 
+/*
+ * Envelope steps are original and deliberately simple: each rate setting
+ * halves the step of the one before it, from 2048 (attack) or 1024 (decay and
+ * release) per tick down to a floor of one. They are not the chip's
+ * rate-counter periods and are not taken from another emulator.
+ */
+uint16_t a64_sid_attack_step(unsigned rate) {
+  const unsigned shifted = 2048U >> (rate & 15U);
+  return (uint16_t)(shifted > 1U ? shifted : 1U);
+}
+
+uint16_t a64_sid_decay_step(unsigned rate) {
+  const unsigned shifted = 1024U >> (rate & 15U);
+  return (uint16_t)(shifted > 1U ? shifted : 1U);
+}
+
 void a64_sid_tick(a64_machine *machine) {
-  static const uint16_t attack_step[16] = {
-      2048U, 1024U, 512U, 256U, 128U, 64U, 32U, 16U,
-      8U,    4U,    2U,   1U,   1U,   1U,  1U,  1U,
-  };
-  static const uint16_t decay_step[16] = {
-      1024U, 512U, 256U, 128U, 64U, 32U, 16U, 8U,
-      4U,    2U,   1U,   1U,   1U,  1U,   1U, 1U,
-  };
   a64_sid *sid = &machine->sid;
   const uint8_t decay = (uint8_t)(sid->registers[5U] & UINT8_C(0x0F));
   const uint8_t sustain = (uint8_t)(sid->registers[6U] >> 4U);
   const uint16_t sustain_level = (uint16_t)((uint16_t)sustain * UINT16_C(4369));
   sid->phase = (sid->phase + sid->frequency) & UINT32_C(0x00FFFFFF);
   if (sid->envelope_stage == 1U) {
-    const uint32_t next = (uint32_t)sid->envelope + attack_step[sid->attack];
+    const uint32_t next = (uint32_t)sid->envelope + a64_sid_attack_step(sid->attack);
     if (next >= UINT16_MAX) {
       sid->envelope = UINT16_MAX;
       sid->envelope_stage = 2U;
@@ -1458,7 +1510,7 @@ void a64_sid_tick(a64_machine *machine) {
     }
   } else if (sid->envelope_stage == 2U) {
     if (sid->envelope > sustain_level) {
-      const uint16_t step = decay_step[decay];
+      const uint16_t step = a64_sid_decay_step(decay);
       sid->envelope = sid->envelope - sustain_level < step
                           ? sustain_level
                           : (uint16_t)(sid->envelope - step);
@@ -1466,7 +1518,7 @@ void a64_sid_tick(a64_machine *machine) {
       sid->envelope_stage = 3U;
     }
   } else if (sid->envelope_stage == 4U) {
-    const uint16_t step = decay_step[sid->release];
+    const uint16_t step = a64_sid_decay_step(sid->release);
     sid->envelope = sid->envelope < step
                         ? 0U
                         : (uint16_t)(sid->envelope - step);
