@@ -58,6 +58,6 @@ It refuses unless both receipts say `result=pass` with `firmware=stock` and
 name the core and cartridge digests inside that archive. Receipts are
 self-attested: the gate prevents mistakes, not forgery. A passing gate
 publishes nothing, and publication needs separate authorization. Any change to
-the core or cartridge bytes requires qualification again. Before publication,
-the owner attests to the items listed as open in
+the core or cartridge bytes requires qualification again. The provenance of the
+bundled material is recorded in
 [`tools/release/RIGHTS.md`](../tools/release/RIGHTS.md).
