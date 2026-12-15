@@ -696,6 +696,15 @@ case_promotion_archive() {
     unlisted)
       printf 'extra\n' > "$CASE/tree/$NAME/candidate/firmware.rom"
       pack "$CASE/tree" ;;
+    listed)
+      printf 'extra\n' > "$CASE/tree/$NAME/firmware.rom"
+      printf '%s  %s\n' "$(digest "$CASE/tree/$NAME/firmware.rom")" firmware.rom \
+        >> "$CASE/tree/$NAME/SHA256SUMS"
+      pack "$CASE/tree" ;;
+    dropped)
+      rm "$CASE/tree/$NAME/README.md"
+      edit "$CASE/tree/$NAME/SHA256SUMS" '/  README.md$/d'
+      pack "$CASE/tree" ;;
     outside) pack "$CASE/tree" stray ;;
     climbing) pack "$CASE/tree" "$NAME/../stray" ;;
     absolute) pack "$CASE/tree" "$CASE/tree/stray" ;;
@@ -1059,6 +1068,10 @@ check 'gate refuses an altered inner file' \
   case_promotion_archive altered 'bundle file digest differs: candidate/beacon.crt'
 check 'gate refuses an unlisted inner file' \
   case_promotion_archive unlisted 'SHA256SUMS does not list exactly the bundle files'
+check 'gate refuses an extra file that the bundle lists' \
+  case_promotion_archive listed 'bundle is not exactly the expected file set'
+check 'gate refuses a bundle missing a listed expected file' \
+  case_promotion_archive dropped 'bundle is not exactly the expected file set'
 check 'gate refuses a member outside the bundle' \
   case_promotion_archive outside 'archive member is outside'
 check 'gate refuses a member that climbs out' \
