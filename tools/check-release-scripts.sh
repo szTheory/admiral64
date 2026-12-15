@@ -2,10 +2,44 @@
 # Hermetic success, refusal and recovery cases for packaging, install,
 # rollback, the qualification receipts and the promotion gate. No Docker and no
 # network. Output is TAP.
+#
+# Usage: tools/check-release-scripts.sh [--list] [--case PATTERN]
+#          [--serial | [--jobs N] [--shard I/N]]
+#
+#   (no option)     run every case as parallel shards and fail if any shard
+#                   fails, is killed, or if the cases that ran differ from --list
+#   --serial        one process, the order and output of the earlier single run
+#   --list          print NUMBER<TAB>TITLE for each case, run nothing
+#   --case PATTERN  only cases whose title matches the extended regular expression
+#                   (exit 2 when none does); composes with every other option
+#   --shard I/N     run slice I of N of the selected cases (selected position k
+#                   belongs to slice I when (k-1) mod N = I-1)
+#   --jobs N        the number of parallel shards (default: online CPUs, at most 8)
+#
+# Shared-state audit for sharding. Every case and the scripts they drive
+# (package-release.sh, check-promotion.sh, check-c64gs.sh) were read for state
+# outside the process's own scratch root: fixed /tmp names, $HOME, writes under
+# the checkout, git commands that write to the real repository, lock files,
+# ports and exported environment. None shares a writable resource. Each process
+# makes its own mktemp root with its own candidate and stage, and each case runs
+# in its own subshell under $ROOT/case-N. The case that needs git objects
+# writes them to a scratch store under its case directory through an alternate
+# object directory, and the receipt writer runs on a copy of the scripts inside
+# the case directory. The packager runs with --stage-only, which never refreshes
+# the real index. So no case has to share a shard with another, and any partition
+# is safe.
+#
+# Test hook, used only by tools/check-release-sharding.sh:
+#   A64_RELEASE_SCRIPTS_FAULT=fail:N | kill:N | drop:N
+# acts on global case number N when that case is selected in the process. fail
+# makes the case fail, kill sends SIGKILL to the process itself, and drop makes
+# the case vanish without a line and without counting it as run. A fault can only
+# turn a pass into a failure, never the reverse: every effect fails the run.
 set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
+SELF="$SCRIPT_DIR/check-release-scripts.sh"
 PACKAGE="$PROJECT_ROOT/tools/package-release.sh"
 GATE="$PROJECT_ROOT/tools/check-promotion.sh"
 ROM_KERNAL_SHA1=21940ef5f1bfe67d7537164f7ca130a1095b067a
@@ -20,16 +54,203 @@ fail() {
   exit 1
 }
 
-if [ "$#" -ne 0 ]; then
-  printf '%s\n' 'Usage: tools/check-release-scripts.sh' >&2
+usage() {
+  printf '%s\n' 'Usage: tools/check-release-scripts.sh [--list] [--case PATTERN] [--serial | [--jobs N] [--shard I/N]]' >&2
   exit 2
+}
+
+# A positive decimal number without a leading zero.
+is_count() {
+  case "$1" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+}
+
+LIST=0
+SERIAL=0
+HAVE_CASE=0
+PATTERN=
+SHARD=
+SHARD_I=
+SHARD_N=
+JOBS=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --list) LIST=1; shift ;;
+    --serial) SERIAL=1; shift ;;
+    --case)
+      [ "$#" -ge 2 ] || usage
+      HAVE_CASE=1
+      PATTERN=$2
+      shift 2
+      ;;
+    --shard)
+      [ "$#" -ge 2 ] || usage
+      SHARD=$2
+      shift 2
+      case "$SHARD" in
+        */*/*) usage ;;
+        */*) ;;
+        *) usage ;;
+      esac
+      SHARD_I=${SHARD%/*}
+      SHARD_N=${SHARD#*/}
+      is_count "$SHARD_I" || usage
+      is_count "$SHARD_N" || usage
+      [ "$SHARD_I" -le "$SHARD_N" ] || usage
+      ;;
+    --jobs)
+      [ "$#" -ge 2 ] || usage
+      JOBS=$2
+      shift 2
+      is_count "$JOBS" || usage
+      ;;
+    *) usage ;;
+  esac
+done
+if [ "$SERIAL" -eq 1 ] && { [ -n "$SHARD" ] || [ -n "$JOBS" ]; }; then
+  usage
+fi
+if [ "$HAVE_CASE" -eq 1 ]; then
+  # An invalid expression is a usage error, not a case that matches nothing.
+  set +e
+  printf '' | grep -E -e "$PATTERN" > /dev/null 2>&1
+  pattern_status=$?
+  set -e
+  [ "$pattern_status" -le 1 ] || usage
 fi
 
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-release-test.XXXXXX")
-ROOT=$(CDPATH='' cd -- "$ROOT" && pwd -P)
+FAULT_KIND=
+FAULT_NUM=
+if [ -n "${A64_RELEASE_SCRIPTS_FAULT:-}" ]; then
+  FAULT_KIND=${A64_RELEASE_SCRIPTS_FAULT%%:*}
+  FAULT_NUM=${A64_RELEASE_SCRIPTS_FAULT#*:}
+  case "$FAULT_KIND" in
+    fail|kill|drop) ;;
+    *) printf 'check-release-scripts: bad A64_RELEASE_SCRIPTS_FAULT\n' >&2; exit 2 ;;
+  esac
+  if [ "$FAULT_NUM" = "$A64_RELEASE_SCRIPTS_FAULT" ] || ! is_count "$FAULT_NUM"; then
+    printf 'check-release-scripts: bad A64_RELEASE_SCRIPTS_FAULT\n' >&2
+    exit 2
+  fi
+fi
+
+# The parallel driver: one worker process per shard, each with its own scratch
+# root, and a check that the cases that ran are exactly the cases that --list names.
+if [ "$LIST" -eq 0 ] && [ "$SERIAL" -eq 0 ] && [ -z "$SHARD" ]; then
+  if [ -z "$JOBS" ]; then
+    JOBS=$(getconf _NPROCESSORS_ONLN 2> /dev/null) || JOBS=1
+    is_count "$JOBS" || JOBS=1
+    [ "$JOBS" -le 8 ] || JOBS=8
+  fi
+  DRV=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-release-driver.XXXXXX")
+  DRV=$(CDPATH='' cd -- "$DRV" && pwd -P)
+  PIDS=
+  drv_stop() {
+    for pid in $PIDS; do
+      kill -TERM "$pid" 2> /dev/null || :
+    done
+    for pid in $PIDS; do
+      wait "$pid" 2> /dev/null || :
+    done
+    PIDS=
+  }
+  drv_cleanup() {
+    chmod -R u+w "$DRV" 2> /dev/null || :
+    rm -rf "$DRV"
+  }
+  trap drv_cleanup EXIT
+  trap 'drv_stop; exit 130' INT
+  trap 'drv_stop; exit 1' HUP TERM
+
+  if [ "$HAVE_CASE" -eq 1 ]; then
+    set +e; "$SELF" --list --case "$PATTERN" > "$DRV/list" 2> "$DRV/list.err"; list_status=$?; set -e
+  else
+    set +e; "$SELF" --list > "$DRV/list" 2> "$DRV/list.err"; list_status=$?; set -e
+  fi
+  if [ "$list_status" -ne 0 ]; then
+    cat "$DRV/list.err" >&2
+    exit "$list_status"
+  fi
+  total=$(wc -l < "$DRV/list" | tr -d ' ')
+  [ "$total" -gt 0 ] || fail 'the case list is empty'
+  [ "$JOBS" -le "$total" ] || JOBS=$total
+  if [ "$JOBS" -le 1 ]; then
+    drv_cleanup
+    trap - EXIT
+    if [ "$HAVE_CASE" -eq 1 ]; then exec "$SELF" --serial --case "$PATTERN"; fi
+    exec "$SELF" --serial
+  fi
+
+  # Shards put their roots under the driver's scratch, so a killed shard leaves nothing behind.
+  mkdir "$DRV/tmp"
+  shard_tmp="$DRV/tmp"
+  i=1
+  while [ "$i" -le "$JOBS" ]; do
+    if [ "$HAVE_CASE" -eq 1 ]; then
+      TMPDIR=$shard_tmp "$SELF" --shard "$i/$JOBS" --case "$PATTERN" > "$DRV/shard-$i.out" 2>&1 &
+    else
+      TMPDIR=$shard_tmp "$SELF" --shard "$i/$JOBS" > "$DRV/shard-$i.out" 2>&1 &
+    fi
+    PIDS="$PIDS $!"
+    i=$((i + 1))
+  done
+  i=1
+  for pid in $PIDS; do
+    set +e
+    wait "$pid"
+    printf '%s\n' "$?" > "$DRV/shard-$i.status"
+    set -e
+    i=$((i + 1))
+  done
+  PIDS=
+
+  problems=0
+  note() {
+    printf 'check-release-scripts: %s\n' "$*" >&2
+    problems=$((problems + 1))
+  }
+  printf 'TAP version 13\n'
+  : > "$DRV/ran"
+  sizes=
+  i=1
+  while [ "$i" -le "$JOBS" ]; do
+    printf '# shard %s/%s\n' "$i" "$JOBS"
+    cat "$DRV/shard-$i.out"
+    sed -n 's/^not ok \([0-9][0-9]*\) - \(.*\)$/\1	\2/p; s/^ok \([0-9][0-9]*\) - \(.*\)$/\1	\2/p' \
+      "$DRV/shard-$i.out" > "$DRV/shard-$i.cases"
+    cat "$DRV/shard-$i.cases" >> "$DRV/ran"
+    sizes="$sizes $(wc -l < "$DRV/shard-$i.cases" | tr -d ' ')"
+    status=$(cat "$DRV/shard-$i.status")
+    if [ "$status" -ge 128 ]; then
+      note "shard $i/$JOBS was killed by a signal (status $status)"
+    elif [ "$status" -ne 0 ]; then
+      note "shard $i/$JOBS exited with status $status"
+    fi
+    i=$((i + 1))
+  done
+  LC_ALL=C sort "$DRV/list" > "$DRV/list.sorted"
+  LC_ALL=C sort "$DRV/ran" > "$DRV/ran.sorted"
+  if ! cmp -s "$DRV/list.sorted" "$DRV/ran.sorted"; then
+    note 'the executed cases differ from the list'
+    LC_ALL=C comm -23 "$DRV/list.sorted" "$DRV/ran.sorted" > "$DRV/missing"
+    LC_ALL=C comm -13 "$DRV/list.sorted" "$DRV/ran.sorted" > "$DRV/extra"
+    while IFS= read -r line; do printf 'check-release-scripts: missing: %s\n' "$line" >&2; done < "$DRV/missing"
+    while IFS= read -r line; do printf 'check-release-scripts: unexpected or repeated: %s\n' "$line" >&2; done < "$DRV/extra"
+  fi
+  printf '# shards: %s jobs, cases per shard:%s\n' "$JOBS" "$sizes"
+  [ "$problems" -eq 0 ] || fail "failed with $problems problem(s); no passing line is printed"
+  printf '1..%s\n' "$total"
+  printf 'check-release-scripts: passed %s cases\n' "$total"
+  exit 0
+fi
+
+ROOT=
 cleanup() {
-  chmod -R u+w "$ROOT" 2>/dev/null || :
-  rm -rf "$ROOT"
+  if [ -n "$ROOT" ]; then
+    chmod -R u+w "$ROOT" 2>/dev/null || :
+    rm -rf "$ROOT"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -1172,12 +1393,63 @@ case_doc_links() {
 
 cases=0
 failures=0
+matches=0
+selected=0
+ran=0
+SETUP_DONE=0
 
-# Runs one case in its own directory and shell, with errexit in force.
+# Scratch root, the synthetic candidate and its staged bundle, made just before
+# the first case that runs, so listing and empty slices do no work.
+setup_master() {
+  [ "$SETUP_DONE" -eq 0 ] || return 0
+  SETUP_DONE=1
+  ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-release-test.XXXXXX")
+  ROOT=$(CDPATH='' cd -- "$ROOT" && pwd -P)
+  HEAD_REVISION=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
+  mkdir "$ROOT/master"
+  make_candidate "$ROOT/master" "$HEAD_REVISION"
+  MASTER_CANDIDATE=$CANDIDATE
+  "$PACKAGE" --stage-only "$MASTER_CANDIDATE" "$ROOT/master/stage" > "$ROOT/master/log" 2>&1 || {
+    sed 's/^/# /' "$ROOT/master/log"
+    fail 'could not stage the synthetic candidate'
+  }
+  MASTER_BUNDLE="$ROOT/master/stage/$NAME"
+}
+
+inject_fail() {
+  die 'injected fault'
+}
+
+inject_kill() {
+  kill -KILL $$
+}
+
+# Selects, lists or runs one case in its own directory and shell, with errexit in force.
 check() {
   title=$1
   shift
   cases=$((cases + 1))
+  if [ "$HAVE_CASE" -eq 1 ]; then
+    printf '%s\n' "$title" | grep -E -e "$PATTERN" > /dev/null 2>&1 || return 0
+  fi
+  matches=$((matches + 1))
+  if [ -n "$SHARD" ] && [ $(((matches - 1) % SHARD_N)) -ne $((SHARD_I - 1)) ]; then
+    return 0
+  fi
+  selected=$((selected + 1))
+  if [ "$LIST" -eq 1 ]; then
+    printf '%s\t%s\n' "$cases" "$title"
+    return 0
+  fi
+  if [ "$FAULT_NUM" = "$cases" ]; then
+    case "$FAULT_KIND" in
+      drop) return 0 ;;
+      fail) set -- inject_fail ;;
+      kill) set -- inject_kill ;;
+    esac
+  fi
+  setup_master
+  ran=$((ran + 1))
   CASE="$ROOT/case-$cases"
   mkdir "$CASE"
   set +e
@@ -1193,16 +1465,7 @@ check() {
   fi
 }
 
-printf 'TAP version 13\n'
-HEAD_REVISION=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
-mkdir "$ROOT/master"
-make_candidate "$ROOT/master" "$HEAD_REVISION"
-MASTER_CANDIDATE=$CANDIDATE
-"$PACKAGE" --stage-only "$MASTER_CANDIDATE" "$ROOT/master/stage" > "$ROOT/master/log" 2>&1 || {
-  sed 's/^/# /' "$ROOT/master/log"
-  fail 'could not stage the synthetic candidate'
-}
-MASTER_BUNDLE="$ROOT/master/stage/$NAME"
+[ "$LIST" -eq 1 ] || printf 'TAP version 13\n'
 
 check 'staged bundle holds exactly the named files' case_bundle_layout
 check 'rights review names every bundle file' case_rights_coverage
@@ -1219,7 +1482,7 @@ for script in install.sh rollback.sh; do
   check "$script refuses a held lock and keeps it" case_held_lock "$script"
 done
 if [ "$(id -u)" = 0 ]; then
-  printf '# unwritable-directory case skipped: running as uid 0\n'
+  [ "$LIST" -eq 1 ] || printf '# unwritable-directory case skipped: running as uid 0\n'
 else
   check 'install refuses an unwritable directory' case_unwritable_directory
 fi
@@ -1430,6 +1693,18 @@ check 'renamed candidate leaves no authored pass receipt' case_receipt_cleared r
 check 'absent candidate leaves no authored pass receipt' case_receipt_cleared absent
 check 'stock run without firmware leaves no stock pass receipt' case_stock_receipt_cleared
 
-printf '1..%s\n' "$cases"
-[ "$failures" -eq 0 ] || fail "failed $failures of $cases cases"
-printf 'check-release-scripts: passed %s cases\n' "$cases"
+if [ "$HAVE_CASE" -eq 1 ] && [ "$matches" -eq 0 ]; then
+  printf 'check-release-scripts: no case matches %s\n' "$PATTERN" >&2
+  exit 2
+fi
+[ "$LIST" -eq 0 ] || exit 0
+[ "$ran" -eq "$selected" ] || fail "executed $ran of $selected selected cases"
+if [ -n "$SHARD" ]; then
+  printf '# shard %s: ran %s of %s selected\n' "$SHARD" "$ran" "$selected"
+  [ "$failures" -eq 0 ] || fail "shard $SHARD failed $failures of $ran cases"
+  printf 'check-release-scripts: shard %s passed %s cases\n' "$SHARD" "$ran"
+else
+  printf '1..%s\n' "$ran"
+  [ "$failures" -eq 0 ] || fail "failed $failures of $ran cases"
+  printf 'check-release-scripts: passed %s cases\n' "$ran"
+fi
