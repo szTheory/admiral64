@@ -1,13 +1,26 @@
 # Steam Deck Gaming Mode receipt for admiral64.
 #
-# Copy this form to .local/receipts/deck-CANDIDATE_MANIFEST.txt and fill the
-# copy there. Keep it outside Git until it is sanitized.
+# Follow docs/deck-qualification.md. Copy this form to
+# .local/receipts/deck-CANDIDATE_MANIFEST.txt and fill the copy there. Keep it
+# outside Git until it is sanitized.
 # Write one key=value per line with no spaces around "=".
-# Write pass only for what you observed on the Deck with the Xbox pad.
+# Write pass only for what you observed on the Deck with the Xbox pad. A failed
+# check is recorded with result=fail and the observed keys set to fail; the
+# validation command below then refuses it, which is intended.
 # The finished receipt has receipt=deck, result=pass, firmware=stock,
-# host=steamdeck and mode=gaming.
+# host=steamdeck and mode=gaming. Claim firmware=stock only after the SHA-1
+# comparison in the runbook matched.
 # core_sha256 and beacon_crt_sha256 are the digests of the files you ran.
-# entry is the launch entry you used.
+# candidate_manifest and source_revision are candidate_manifest and
+# candidate_source_revision from the archive PROVENANCE.txt.
+# host and mode are what you observed. entry names the system, the game and the
+# confirmed content file, for example
+# Commodore 64 Games System -> Beacon (Beacon.crt)
+# Placeholders such as pending, todo, tbd, unknown, none and n/a are refused in
+# every value. date is YYYY-MM-DD and both versions are the numbers the
+# applications report.
+# Validate the filled copy before the archive gate:
+#   tools/check-promotion.sh --check-receipt deck FILE .local/c64gs-candidate
 receipt=deck
 result=pending
 firmware=

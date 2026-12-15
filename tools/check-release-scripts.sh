@@ -984,9 +984,9 @@ each_edit() {
   "$1" 'a date without zero padding' deck 's/^date=.*/date=2026-1-5/' \
     'deck receipt date is not YYYY-MM-DD'
   "$1" 'a word for the ES-DE version' deck 's/^esde_version=.*/esde_version=latest/' \
-    'deck receipt needs a dotted version number'
+    'deck receipt esde_version needs a dotted version number'
   "$1" 'a bare RetroArch version' deck 's/^retroarch_version=.*/retroarch_version=1/' \
-    'deck receipt needs a dotted version number'
+    'deck receipt retroarch_version needs a dotted version number'
   "$1" 'an entry without the content file' deck 's/^entry=.*/entry=Games menu/' \
     'deck receipt entry does not name Beacon.crt'
   "$1" 'an entry that stops at the game' deck \

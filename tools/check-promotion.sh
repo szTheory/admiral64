@@ -14,6 +14,7 @@ COMMON_KEYS='receipt result firmware core_sha256 beacon_crt_sha256 source_revisi
 STOCK_KEYS='frontend_image rom_390852_01_u4_sha1 rom_901225_01_u5_sha1'
 DECK_KEYS='host mode entry launch xbox_input win_cue esde_version retroarch_version date'
 WORK_ROOT=
+CRT_CONTENT_NAME=Beacon.crt
 
 fail() {
   printf 'check-promotion: %s\n' "$*" >&2
@@ -21,7 +22,8 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE]' >&2
+  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE]' \
+    '       tools/check-promotion.sh --check-receipt stock|deck FILE CANDIDATE_DIR' >&2
   exit 2
 }
 
@@ -61,6 +63,8 @@ require() {
 }
 
 # check_receipt KIND FILE KIND_KEYS
+# Needs core_digest, crt_digest, expect_revision, expect_manifest and
+# expect_source (where the last two came from) set by the caller.
 check_receipt() {
   [ "$(grep -c -v -e '^[a-z0-9_][a-z0-9_]*=' -e '^#' -e '^$' < "$2" || :)" = 0 ] ||
     fail "$1 receipt has a line that is not key=value"
@@ -73,17 +77,87 @@ check_receipt() {
   done
   require "$1" "$2" result pass
   require "$1" "$2" firmware stock
+  for key in $COMMON_KEYS $3; do
+    if value "$key" "$2" | tr 'A-Z' 'a-z' | grep -Eqx 'pending|todo|tbd|unknown|none|n/a|na'; then
+      fail "$1 receipt $key holds the placeholder; write what you observed"
+    fi
+  done
   [ "$(value core_sha256 "$2")" = "$core_digest" ] ||
     fail "$1 receipt core_sha256 differs from the archive core"
   [ "$(value beacon_crt_sha256 "$2")" = "$crt_digest" ] ||
     fail "$1 receipt beacon_crt_sha256 differs from the archive cartridge"
-  # Recorded for the reader, not compared: a rewrap that changes only documents
-  # keeps the evidence, while any core or cartridge change voids it.
   is_hex "$(value source_revision "$2")" 40 ||
     fail "$1 receipt source_revision is not a commit ID"
   is_hex "$(value candidate_manifest "$2")" 64 ||
     fail "$1 receipt candidate_manifest is not a digest"
+  # The same bytes built at another revision are another candidate.
+  if [ "$(value source_revision "$2")" != "$expect_revision" ]; then
+    fail "$1 receipt source_revision differs from $expect_source; qualify the staged candidate again"
+  fi
+  if [ "$(value candidate_manifest "$2")" != "$expect_manifest" ]; then
+    fail "$1 receipt candidate_manifest differs from $expect_source; qualify the staged candidate again"
+  fi
 }
+
+# One decision per receipt kind, used by the archive gate and the helper.
+check_stock_receipt() {
+  check_receipt stock "$1" "$STOCK_KEYS"
+  require stock "$1" rom_390852_01_u4_sha1 "$ROM_KERNAL_SHA1"
+  require stock "$1" rom_901225_01_u5_sha1 "$ROM_CHAR_SHA1"
+}
+
+check_deck_receipt() {
+  check_receipt deck "$1" "$DECK_KEYS"
+  require deck "$1" host steamdeck
+  require deck "$1" mode gaming
+  require deck "$1" launch pass
+  require deck "$1" xbox_input pass
+  require deck "$1" win_cue pass
+  if ! value date "$1" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+    fail 'deck receipt date is not YYYY-MM-DD'
+  fi
+  for key in esde_version retroarch_version; do
+    if ! value "$key" "$1" | grep -Eq '[0-9]+\.[0-9]+'; then
+      fail "deck receipt $key needs a dotted version number"
+    fi
+  done
+  if ! value entry "$1" | grep -qF "$CRT_CONTENT_NAME"; then
+    fail 'deck receipt entry does not name Beacon.crt; confirm the content file the entry launches'
+  fi
+}
+
+# derive_candidate DIR sets the digests, revision and manifest of a candidate.
+derive_candidate() {
+  [ -f "$1/beacon.crt" ] || fail 'the candidate has no beacon.crt'
+  core_digest=$(awk -v name="$CORE" '$2 == name { print $1 }' "$1/SHA256SUMS")
+  crt_digest=$(awk '$2 == "beacon.crt" { print $1 }' "$1/SHA256SUMS")
+  is_hex "$core_digest" 64 && is_hex "$crt_digest" 64 ||
+    fail 'the candidate manifest lacks a core or cartridge digest'
+  cand_manifest=$(sha256_file "$1/SHA256SUMS")
+  cand_revision=$(sed -n 's/^source_revision=//p' < "$1/BUILD.txt")
+  is_hex "$cand_revision" 40 || fail 'the candidate BUILD.txt lacks its source revision'
+}
+
+# Validate one receipt against a candidate directory before the archive gate.
+if [ "${1:-}" = --check-receipt ]; then
+  [ "$#" -eq 4 ] || usage
+  case "$2" in
+    stock|deck) ;;
+    *) usage ;;
+  esac
+  [ -f "$3" ] || fail "$2 receipt is missing: $3"
+  [ -d "$4" ] || fail "candidate directory is missing: $4"
+  "$SCRIPT_DIR/check-libretro.sh" --verify-candidate "$4" ||
+    fail 'the candidate does not verify'
+  derive_candidate "$4"
+  expect_revision=$cand_revision
+  expect_manifest=$cand_manifest
+  expect_source='the candidate'
+  "check_${2}_receipt" "$3"
+  printf 'check-promotion: %s receipt accepted: candidate_manifest=%s core_sha256=%s beacon_crt_sha256=%s\n' \
+    "$2" "$expect_manifest" "$core_digest" "$crt_digest"
+  exit 0
+fi
 
 archive=
 stock=
@@ -176,12 +250,29 @@ sed '/^SHA256SUMS$/d' "$SCRIPT_DIR/release/members.txt" | sort |
 
 "$SCRIPT_DIR/check-libretro.sh" --verify-candidate "$bundle/candidate" ||
   fail 'the candidate inside the archive does not verify'
-[ -f "$bundle/candidate/beacon.crt" ] || fail 'the candidate inside the archive has no beacon.crt'
 # The digests to match come from the archive, never from a receipt.
-core_digest=$(awk -v name="$CORE" '$2 == name { print $1 }' "$bundle/candidate/SHA256SUMS")
-crt_digest=$(awk '$2 == "beacon.crt" { print $1 }' "$bundle/candidate/SHA256SUMS")
-is_hex "$core_digest" 64 && is_hex "$crt_digest" 64 ||
-  fail 'the candidate manifest lacks a core or cartridge digest'
+derive_candidate "$bundle/candidate"
+# PROVENANCE.txt is read as text and must agree with the candidate it ships.
+for key in candidate_manifest candidate_source_revision core_sha256 beacon_crt_sha256; do
+  [ "$(grep -c "^$key=" < "$bundle/PROVENANCE.txt" || :)" = 1 ] ||
+    fail "PROVENANCE.txt lacks or repeats key $key"
+  [ -n "$(value "$key" "$bundle/PROVENANCE.txt")" ] ||
+    fail "PROVENANCE.txt lacks or repeats key $key"
+done
+for key in candidate_manifest candidate_source_revision core_sha256 beacon_crt_sha256; do
+  case "$key" in
+    candidate_manifest) want=$cand_manifest ;;
+    candidate_source_revision) want=$cand_revision ;;
+    core_sha256) want=$core_digest ;;
+    beacon_crt_sha256) want=$crt_digest ;;
+  esac
+  if [ "$(value "$key" "$bundle/PROVENANCE.txt")" != "$want" ]; then
+    fail "the archive PROVENANCE.txt does not match its candidate: $key"
+  fi
+done
+expect_revision=$(value candidate_source_revision "$bundle/PROVENANCE.txt")
+expect_manifest=$(value candidate_manifest "$bundle/PROVENANCE.txt")
+expect_source='the archive PROVENANCE.txt'
 
 missing=
 if [ -z "$have_stock" ] || [ ! -f "$stock" ]; then
@@ -194,15 +285,8 @@ if [ -z "$have_deck" ] || [ ! -f "$deck" ]; then
 fi
 [ -z "$missing" ] || exit 1
 
-check_receipt stock "$stock" "$STOCK_KEYS"
-require stock "$stock" rom_390852_01_u4_sha1 "$ROM_KERNAL_SHA1"
-require stock "$stock" rom_901225_01_u5_sha1 "$ROM_CHAR_SHA1"
-check_receipt deck "$deck" "$DECK_KEYS"
-require deck "$deck" host steamdeck
-require deck "$deck" mode gaming
-require deck "$deck" launch pass
-require deck "$deck" xbox_input pass
-require deck "$deck" win_cue pass
+check_stock_receipt "$stock"
+check_deck_receipt "$deck"
 
 printf 'check-promotion: eligible: core_sha256=%s beacon_crt_sha256=%s\n' \
   "$core_digest" "$crt_digest"
