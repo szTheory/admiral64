@@ -17,13 +17,33 @@ fail() {
   exit 1
 }
 
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1" | awk '{ print $1 }'
+  else
+    shasum -a 256 < "$1" | awk '{ print $1 }'
+  fi
+}
+
+# A failed run must not leave an earlier pass for this mode and candidate, so
+# remove it before any check that can fail. The other mode's receipt stays.
+receipts="$root/.local/receipts"
+resolved=$(CDPATH='' cd -- "$2" 2>/dev/null && pwd -P) || resolved=$2
+directory_name=$(basename -- "$resolved")
+manifest_name=
+if [ -f "$resolved/SHA256SUMS" ] && [ -r "$resolved/SHA256SUMS" ]; then
+  manifest_name=$(sha256_file "$resolved/SHA256SUMS")
+fi
+for name in "$directory_name" "$manifest_name"; do
+  case "$name" in
+    ''|*[!0-9a-f]*) continue ;;
+  esac
+  [ "${#name}" -ne 64 ] || rm -f -- "$receipts/c64gs-$mode-$name.txt"
+done
+
 candidate=$(CDPATH='' cd -- "$2" && pwd -P) || fail 'candidate directory is unavailable'
 "$check" --verify-candidate "$candidate"
-if command -v sha256sum >/dev/null 2>&1; then
-  manifest=$(sha256sum < "$candidate/SHA256SUMS" | awk '{ print $1 }')
-else
-  manifest=$(shasum -a 256 < "$candidate/SHA256SUMS" | awk '{ print $1 }')
-fi
+manifest=$(sha256_file "$candidate/SHA256SUMS")
 [ "${candidate##*/}" = "$manifest" ] || fail 'candidate directory must match its manifest digest'
 grep -qx 'abi_cartridge_authored=pass' "$candidate/BUILD.txt" ||
   fail 'candidate has no cartridge ABI receipt'
@@ -35,10 +55,12 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-c64gs.XXXXXX")
 work=$(CDPATH='' cd -- "$work" && pwd -P)
+receipt_part=
 cleanup() {
   if [ -s "$work/container" ]; then
     docker rm -f "$(cat "$work/container")" >/dev/null 2>&1 || :
   fi
+  [ -z "$receipt_part" ] || rm -f -- "$receipt_part"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -52,7 +74,12 @@ if [ "$mode" = stock ]; then
   for rom in 390852-01.u4 901225-01.u5; do
     cp "$root/.local/firmware/c64gs/$rom" "$work/system/c64gs/$rom"
   done
-  "$check" --verify-firmware "$work/system"
+  "$check" --verify-firmware "$work/system" > "$work/firmware.log"
+  cat "$work/firmware.log"
+  rom_kernal_sha1=$(sed -n 's|^check-libretro: verified c64gs/390852-01\.u4 (SHA-1 \(.*\))$|\1|p' \
+    "$work/firmware.log")
+  rom_char_sha1=$(sed -n 's|^check-libretro: verified c64gs/901225-01\.u5 (SHA-1 \(.*\))$|\1|p' \
+    "$work/firmware.log")
 fi
 
 if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "${DOCKER_HOST:-}" ]; then
@@ -82,4 +109,28 @@ docker run --rm --init --cidfile "$work/container" --pull never --platform linux
   --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
   "$image" timeout -k 5s 240s /smoke/run.sh "$mode"
 "$check" --verify-candidate "$candidate"
+# The receipt names its mode twice, so an authored pass cannot be read as stock
+# evidence or overwrite it.
+receipt="$receipts/c64gs-$mode-$manifest.txt"
+mkdir -p "$receipts"
+receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
+{
+  printf 'receipt=%s\n' "$mode"
+  printf 'result=pass\n'
+  printf 'firmware=%s\n' "$mode"
+  printf 'core_sha256=%s\n' \
+    "$(awk '$2 == "admiral64_libretro.so" { print $1 }' "$candidate/SHA256SUMS")"
+  printf 'beacon_crt_sha256=%s\n' \
+    "$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")"
+  printf 'source_revision=%s\n' "$revision"
+  printf 'candidate_manifest=%s\n' "$manifest"
+  printf 'frontend_image=%s\n' "$image"
+  if [ "$mode" = stock ]; then
+    printf 'rom_390852_01_u4_sha1=%s\n' "$rom_kernal_sha1"
+    printf 'rom_901225_01_u5_sha1=%s\n' "$rom_char_sha1"
+  fi
+} > "$receipt_part"
+mv -f -- "$receipt_part" "$receipt"
+receipt_part=
+printf 'check-c64gs: receipt=%s\n' "$receipt"
 printf 'check-c64gs: %s ABI and isolated ES-DE → RetroArch smoke passed\n' "$mode"

@@ -1,0 +1,26 @@
+# Steam Deck Gaming Mode receipt for admiral64.
+#
+# Copy this form to .local/receipts/deck-CANDIDATE_MANIFEST.txt and fill the
+# copy there. Keep it outside Git until it is sanitized.
+# Write one key=value per line with no spaces around "=".
+# Write pass only for what you observed on the Deck with the Xbox pad.
+# The finished receipt has receipt=deck, result=pass, firmware=stock,
+# host=steamdeck and mode=gaming.
+# core_sha256 and beacon_crt_sha256 are the digests of the files you ran.
+# entry is the launch entry you used.
+receipt=deck
+result=pending
+firmware=
+core_sha256=
+beacon_crt_sha256=
+source_revision=
+candidate_manifest=
+host=
+mode=
+entry=
+launch=pending
+xbox_input=pending
+win_cue=pending
+esde_version=
+retroarch_version=
+date=

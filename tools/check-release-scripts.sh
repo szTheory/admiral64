@@ -1016,7 +1016,8 @@ for kind in stock deck; do
     "$kind receipt candidate_manifest is not a digest"
 done
 for key in rom_390852_01_u4_sha1 rom_901225_01_u5_sha1; do
-  check "gate refuses a wrong $key" case_promotion_digit stock "$key"
+  check "gate refuses a wrong $key" \
+    case_promotion_receipt stock "s/^$key=./$key=0/" "stock receipt needs $key="
 done
 check 'gate refuses a stock receipt without a frontend image' \
   case_promotion_receipt stock '/^frontend_image=/d' \
