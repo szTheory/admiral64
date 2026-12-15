@@ -43,8 +43,18 @@ until sanitized:
   `c64gs-stock-MANIFEST.txt` after it passes. An `--authored` run writes its own
   receipt, which the gate refuses. A run removes the earlier receipt for its
   mode and candidate before it checks anything.
-- **Deck.** Copy `tools/release/deck-receipt.txt`, run the Gaming Mode check
-  with the candidate's files and fill the copy with what you observed.
+- **Deck.** Follow the [Deck qualification runbook](deck-qualification.md): it
+  stages the candidate, installs it, runs the Gaming Mode check and fills the
+  copy of `tools/release/deck-receipt.txt` with what you observed.
+
+Check a receipt against the candidate before the gate sees it. The helper runs
+the gate's own receipt decision and refuses placeholders and any receipt that
+names another revision or manifest:
+
+```sh
+tools/check-promotion.sh --check-receipt stock .local/receipts/c64gs-stock-MANIFEST.txt .local/c64gs-candidate
+tools/check-promotion.sh --check-receipt deck .local/receipts/deck-MANIFEST.txt .local/c64gs-candidate
+```
 
 Then ask the gate:
 
@@ -57,7 +67,9 @@ tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
 It refuses unless both receipts say `result=pass` with `firmware=stock` and
 name the core and cartridge digests inside that archive. Receipts are
 self-attested: the gate prevents mistakes, not forgery. A passing gate
-publishes nothing, and publication needs separate authorization. Any change to
+publishes nothing, and publication needs separate authorization. The
+[release checklist](release-checklist.md) lists the maintainer steps and ends
+at that authorization. Any change to
 the core or cartridge bytes requires qualification again. The provenance of the
 bundled material is recorded in
 [`tools/release/RIGHTS.md`](../tools/release/RIGHTS.md).

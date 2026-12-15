@@ -25,6 +25,11 @@ writes `dist/admiral64-v0.1.0-linux-x86_64.tar.gz` with its `.sha256`, and
 exercises install and rollback. It publishes nothing. See the
 [maintainer workflow](docs/maintainer-workflow.md#release-candidate-and-promotion).
 
+## Maintain
+
+- [Qualify on a Steam Deck](docs/deck-qualification.md)
+- [Release checklist](docs/release-checklist.md)
+
 ## Licenses
 
 | Files | Terms |

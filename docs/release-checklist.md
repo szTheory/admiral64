@@ -1,0 +1,99 @@
+# Release checklist
+
+The steps a maintainer runs before deciding to publish an experimental
+release. Each step has its command and the result that passes. Run them from a
+committed, clean, public-only checkout. Nothing here and nothing in the scripts
+it names creates a tag, a release or an upload.
+
+1. **Public tree and history.** Nothing private, reserved or oversized is
+   tracked or in history.
+
+   ```sh
+   tools/check-public-tree.sh --history HEAD
+   ```
+
+   Passes with exit status 0.
+
+2. **Hermetic release cases.** Packaging, install, rollback, receipts and the
+   promotion gate behave on synthetic inputs.
+
+   ```sh
+   tools/check-release-scripts.sh
+   ```
+
+   Ends with `check-release-scripts: passed N cases`.
+
+3. **Hosted CI.** The continuous integration run for the revision to publish
+   is green. It needs the revision to be pushed, which is a separate decision
+   and is not run by any script here.
+
+4. **Candidate and archive.** Build the candidate and archive, then read the
+   identities from the archive.
+
+   ```sh
+   tools/prepare-release.sh
+   tar -xzOf dist/admiral64-v0.1.0-linux-x86_64.tar.gz admiral64-v0.1.0-linux-x86_64/PROVENANCE.txt
+   ```
+
+   Record `candidate_manifest`, `candidate_source_revision`, `core_sha256` and
+   `beacon_crt_sha256`, and note `packaging_revision`.
+
+5. **Archive digest against the evidence record.** Read the archive SHA-256
+   from the `.sha256` file, not from `PROVENANCE.txt`, and compare it with the
+   archive SHA-256 in the evidence record.
+
+   ```sh
+   (cd dist && shasum -a 256 -c admiral64-v0.1.0-linux-x86_64.tar.gz.sha256)
+   cat dist/admiral64-v0.1.0-linux-x86_64.tar.gz.sha256
+   ```
+
+   If it differs from the record, extract both archives and run
+   `diff -r` on them. If a member that ran on the Deck differs (the core,
+   `beacon.crt`, `install.sh` or `rollback.sh`), requalify. Otherwise record
+   that the archive was rewrapped.
+
+6. **Build inputs since the candidate.** Compare the candidate's source
+   revision with HEAD over the build inputs.
+
+   ```sh
+   git diff --quiet CANDIDATE_SOURCE_REVISION HEAD -- src include integrations games tests CMakeLists.txt tools/libretro-builder tools/c64gs tools/check-libretro.sh tools/check-beacon.sh
+   ```
+
+   A difference means rebuild the candidate and qualify it again. No
+   difference means a rewrap keeps the receipts.
+
+7. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
+   awaits an owner decision, and the notices are in the archive listing.
+
+   ```sh
+   tar -tzf dist/admiral64-v0.1.0-linux-x86_64.tar.gz
+   ```
+
+8. **Receipts against the candidate.** Validate both receipts before the gate.
+
+   ```sh
+   tools/check-promotion.sh --check-receipt stock .local/receipts/c64gs-stock-MANIFEST.txt .local/c64gs-candidate
+   tools/check-promotion.sh --check-receipt deck .local/receipts/deck-MANIFEST.txt .local/c64gs-candidate
+   ```
+
+   Each prints `receipt accepted`.
+
+9. **Final archive gate.** Run it on the final archive with both receipts.
+
+   ```sh
+   tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
+     --stock .local/receipts/c64gs-stock-MANIFEST.txt \
+     --deck .local/receipts/deck-MANIFEST.txt
+   ```
+
+   Prints `eligible`. A pass publishes nothing.
+
+10. **Release notes.** List the evidence: the core and cartridge digests, the
+    ES-DE and RetroArch versions and the receipt dates. Label the release
+    experimental.
+
+## Authorize publication
+
+The maintainer decides whether to publish. This checklist and the scripts it
+names do not publish anything, and whatever happens after that decision is
+outside this checklist.
