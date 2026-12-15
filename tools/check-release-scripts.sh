@@ -1,11 +1,15 @@
 #!/bin/sh
-# Hermetic success, refusal and recovery cases for packaging, install and
-# rollback. No Docker and no network. Output is TAP.
+# Hermetic success, refusal and recovery cases for packaging, install,
+# rollback, the qualification receipts and the promotion gate. No Docker and no
+# network. Output is TAP.
 set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 PACKAGE="$PROJECT_ROOT/tools/package-release.sh"
+GATE="$PROJECT_ROOT/tools/check-promotion.sh"
+ROM_KERNAL_SHA1=21940ef5f1bfe67d7537164f7ca130a1095b067a
+ROM_CHAR_SHA1=adc7c31e18c7c7413d54802ef2f4193da14711aa
 NAME=admiral64-v0.1.0-linux-x86_64
 CORE=admiral64_libretro.so
 NEWLINE='
@@ -512,6 +516,335 @@ case_package_refuses() {
   refuses 1 "$2" "$PACKAGE" --stage-only "$CANDIDATE" "$PROFILE/out"
 }
 
+# Packs the bundle directory under $1, plus any further members, as the
+# archive with a matching digest file.
+pack() {
+  from=$1
+  shift
+  COPYFILE_DISABLE=1 tar -C "$from" -P -czf "$ARCHIVE" "$NAME" "$@"
+  sum_archive
+}
+
+sum_archive() {
+  printf '%s  %s\n' "$(digest "$ARCHIVE")" "$NAME.tar.gz" > "$ARCHIVE.sha256"
+}
+
+# A synthetic passing receipt for the master bundle: $1 is stock or deck.
+write_receipt() {
+  {
+    printf 'receipt=%s\n' "$1"
+    printf '%s\n' 'result=pass' 'firmware=stock'
+    printf 'core_sha256=%s\n' "$(digest "$MASTER_CANDIDATE/$CORE")"
+    printf 'beacon_crt_sha256=%s\n' "$(digest "$MASTER_CANDIDATE/beacon.crt")"
+    printf 'source_revision=%s\n' "$HEAD_REVISION"
+    printf 'candidate_manifest=%s\n' "${MASTER_CANDIDATE##*/}"
+    if [ "$1" = stock ]; then
+      printf '%s\n' 'frontend_image=sha256:synthetic'
+      printf 'rom_390852_01_u4_sha1=%s\n' "$ROM_KERNAL_SHA1"
+      printf 'rom_901225_01_u5_sha1=%s\n' "$ROM_CHAR_SHA1"
+    else
+      printf '%s\n' 'host=steamdeck' 'mode=gaming' 'entry=synthetic entry' \
+        'launch=pass' 'xbox_input=pass' 'win_cue=pass' \
+        'esde_version=synthetic' 'retroarch_version=synthetic' 'date=2000-01-01'
+    fi
+  } > "$2"
+}
+
+new_release() {
+  PROFILE="$CASE/profile"
+  mkdir -p "$PROFILE"
+  ARCHIVE="$PROFILE/$NAME.tar.gz"
+  pack "$ROOT/master/stage"
+  STOCK="$PROFILE/stock.txt"
+  DECK="$PROFILE/deck.txt"
+  write_receipt stock "$STOCK"
+  write_receipt deck "$DECK"
+}
+
+promote() {
+  "$GATE" "$ARCHIVE" --stock "$STOCK" --deck "$DECK"
+}
+
+eligible() {
+  snapshot "$PROFILE" > "$CASE/before"
+  succeeds promote
+  grep -F 'publication requires separate authorization' "$CASE/out" ||
+    die 'no authorization notice'
+  same_as "$CASE/before"
+}
+
+edit() {
+  sed "$2" "$1" > "$CASE/edit"
+  cat "$CASE/edit" > "$1"
+}
+
+# Changes one hex digit of key $2 in receipt $1.
+change_digit() {
+  old=$(sed -n "s/^$2=//p" "$1")
+  case "$old" in
+    0*) new=1${old#?} ;;
+    *) new=0${old#?} ;;
+  esac
+  edit "$1" "s/^$2=.*/$2=$new/"
+}
+
+receipt_file() {
+  case "$1" in
+    stock) printf '%s\n' "$STOCK" ;;
+    deck) printf '%s\n' "$DECK" ;;
+  esac
+}
+
+case_promotion_accepts() {
+  new_release
+  eligible
+}
+
+# $1 names the receipts that are supplied.
+case_promotion_missing() {
+  new_release
+  case "$1" in
+    none)
+      refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE"
+      grep -F 'deck receipt is missing' "$CASE/out" || die 'deck not named' ;;
+    stock) refuses 1 'deck receipt is missing' "$GATE" "$ARCHIVE" --stock "$STOCK" ;;
+    deck) refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE" --deck "$DECK" ;;
+    absent-file)
+      refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE" \
+        --stock "$PROFILE/absent" --deck "$DECK" ;;
+  esac
+}
+
+# $1 is the receipt to edit, $2 a sed expression, $3 the expected message.
+case_promotion_receipt() {
+  new_release
+  edit "$(receipt_file "$1")" "$2"
+  refuses 1 "$3" promote
+}
+
+case_promotion_digit() {
+  new_release
+  change_digit "$(receipt_file "$1")" "$2"
+  refuses 1 "$1 receipt $2 differs" promote
+}
+
+case_promotion_appended() {
+  new_release
+  printf '%s\n' "$2" >> "$(receipt_file "$1")"
+  refuses 1 "$3" promote
+}
+
+case_promotion_swapped() {
+  new_release
+  refuses 1 'stock receipt needs receipt=stock' \
+    "$GATE" "$ARCHIVE" --stock "$DECK" --deck "$STOCK"
+}
+
+case_promotion_blank_form() {
+  new_release
+  cp "$PROJECT_ROOT/tools/release/deck-receipt.txt" "$DECK"
+  refuses 1 'deck receipt is missing key' promote
+}
+
+case_promotion_injection() {
+  new_release
+  marker="$CASE/executed"
+  payload="\$(touch $marker)\`touch $marker\`;touch $marker"
+  case "$1" in
+    accepted-value)
+      edit "$DECK" '/^entry=/d'
+      printf 'entry=%s\n' "$payload" >> "$DECK"
+      eligible ;;
+    compared-value)
+      edit "$STOCK" '/^core_sha256=/d'
+      printf 'core_sha256=%s\n' "$payload" >> "$STOCK"
+      refuses 1 'stock receipt core_sha256 differs' promote ;;
+    bare-command)
+      printf 'touch %s\n' "$marker" >> "$STOCK"
+      refuses 1 'stock receipt has a line that is not key=value' promote ;;
+  esac
+  [ ! -e "$marker" ] || die 'receipt content was executed'
+}
+
+# $1 is how to damage the archive, $2 the expected message.
+case_promotion_archive() {
+  new_release
+  mkdir "$CASE/tree"
+  cp -R "$MASTER_BUNDLE" "$CASE/tree/$NAME"
+  printf 'stray\n' > "$CASE/tree/stray"
+  case "$1" in
+    no-digest) rm "$ARCHIVE.sha256" ;;
+    wrong-digest)
+      printf '%064d  %s\n' 0 "$NAME.tar.gz" > "$ARCHIVE.sha256" ;;
+    truncated-old|truncated)
+      size=$(wc -c < "$ARCHIVE" | tr -d ' ')
+      head -c "$((size / 2))" "$ARCHIVE" > "$CASE/half"
+      cat "$CASE/half" > "$ARCHIVE"
+      [ "$1" = truncated-old ] || sum_archive ;;
+    altered)
+      flip_byte "$CASE/tree/$NAME/candidate/beacon.crt"
+      pack "$CASE/tree" ;;
+    unlisted)
+      printf 'extra\n' > "$CASE/tree/$NAME/candidate/firmware.rom"
+      pack "$CASE/tree" ;;
+    outside) pack "$CASE/tree" stray ;;
+    climbing) pack "$CASE/tree" "$NAME/../stray" ;;
+    absolute) pack "$CASE/tree" "$CASE/tree/stray" ;;
+    symlink)
+      ln -s "$CASE/tree/stray" "$CASE/tree/$NAME/link"
+      pack "$CASE/tree" ;;
+  esac
+  refuses 1 "$2" promote
+}
+
+case_promotion_usage() {
+  new_release
+  refuses 2 'Usage:' "$GATE"
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --stock
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --stock "$STOCK" --stock "$STOCK"
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --other "$STOCK"
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" "$ARCHIVE"
+}
+
+# The receipt writer runs as a copy under a temporary root, so the real
+# checkout keeps its receipts.
+new_checkout() {
+  FAKE="$CASE/checkout"
+  RECEIPTS="$FAKE/.local/receipts"
+  mkdir -p "$FAKE/tools" "$RECEIPTS"
+  cp "$PROJECT_ROOT/tools/check-c64gs.sh" "$PROJECT_ROOT/tools/check-libretro.sh" \
+    "$FAKE/tools/"
+}
+
+seed_receipts() {
+  for seeded in authored stock; do
+    printf 'result=pass\n' > "$RECEIPTS/c64gs-$seeded-$1.txt"
+  done
+}
+
+# $1 is the mode that must be gone, $2 the other, $3 the candidate name.
+only_cleared() {
+  [ ! -e "$RECEIPTS/c64gs-$1-$3.txt" ] || die "the $1 pass receipt survived"
+  [ -f "$RECEIPTS/c64gs-$2-$3.txt" ] || die "the $2 receipt was removed"
+}
+
+# $1 is how the candidate is broken before an authored rerun.
+case_receipt_cleared() {
+  new_checkout
+  make_candidate "$CASE" "$HEAD_REVISION"
+  id=${CANDIDATE##*/}
+  seed_receipts "$id"
+  case "$1" in
+    core)
+      flip_byte "$CANDIDATE/$CORE"
+      want='CORE-SHA256 differs' ;;
+    manifest)
+      flip_byte "$CANDIDATE/SHA256SUMS"
+      altered=$(digest "$CANDIDATE/SHA256SUMS")
+      seed_receipts "$altered"
+      want='SHA256SUMS differs' ;;
+    renamed)
+      "$REAL_MV" "$CANDIDATE" "$CASE/renamed"
+      CANDIDATE="$CASE/renamed"
+      flip_byte "$CANDIDATE/$CORE"
+      want='CORE-SHA256 differs' ;;
+    absent)
+      rm -rf "$CANDIDATE"
+      want='candidate directory is unavailable' ;;
+  esac
+  if "$FAKE/tools/check-c64gs.sh" --authored "$CANDIDATE" > "$CASE/out" 2>&1; then
+    die 'unexpected success'
+  fi
+  cat "$CASE/out"
+  grep -F "$want" "$CASE/out" || die "missing message: $want"
+  only_cleared authored stock "$id"
+  [ "$1" != manifest ] || only_cleared authored stock "$altered"
+}
+
+case_stock_receipt_cleared() {
+  new_checkout
+  make_candidate "$CASE" "$HEAD_REVISION"
+  id=${CANDIDATE##*/}
+  seed_receipts "$id"
+  if "$FAKE/tools/check-c64gs.sh" --stock "$CANDIDATE" > "$CASE/out" 2>&1; then
+    die 'unexpected success'
+  fi
+  cat "$CASE/out"
+  grep -F 'supply owner firmware' "$CASE/out" || die 'failed for another reason'
+  only_cleared stock authored "$id"
+}
+
+# Runs the writer to the end with Docker stubbed out. For stock, zero-filled
+# stand-ins replace the ROMs and sha1sum is stubbed; no firmware is involved.
+# The gate must then take the stock receipt and refuse the authored one.
+case_receipt_written() {
+  new_checkout
+  git init -q "$FAKE"
+  git -C "$FAKE" add tools
+  git -C "$FAKE" -c user.name=test -c user.email=test@example.invalid \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m synthetic
+  revision=$(git -C "$FAKE" rev-parse HEAD)
+  make_candidate "$CASE" "$revision"
+  id=${CANDIDATE##*/}
+  mkdir "$CASE/shim"
+  cat > "$CASE/shim/docker" <<'SHIM'
+#!/bin/sh
+case "$1" in
+  build)
+    while [ "$#" -gt 1 ]; do
+      [ "$1" != --iidfile ] || printf 'sha256:synthetic\n' > "$2"
+      shift
+    done ;;
+  run|rm) ;;
+  *) exit 1 ;;
+esac
+SHIM
+  chmod +x "$CASE/shim/docker"
+  if [ "$1" = stock ]; then
+    mkdir -p "$FAKE/.local/firmware/c64gs"
+    head -c 16384 /dev/zero > "$FAKE/.local/firmware/c64gs/390852-01.u4"
+    head -c 4096 /dev/zero > "$FAKE/.local/firmware/c64gs/901225-01.u5"
+    cat > "$CASE/shim/sha1sum" <<SHIM
+#!/bin/sh
+case "\$(wc -c | tr -d ' ')" in
+  16384) printf '%s  -\n' $ROM_KERNAL_SHA1 ;;
+  4096) printf '%s  -\n' $ROM_CHAR_SHA1 ;;
+  *) exit 1 ;;
+esac
+SHIM
+    chmod +x "$CASE/shim/sha1sum"
+  fi
+  PATH="$CASE/shim:$PATH" DOCKER_CONTEXT='' DOCKER_HOST=unix:///synthetic \
+    "$FAKE/tools/check-c64gs.sh" "--$1" "$CANDIDATE" > "$CASE/out" 2>&1 || {
+    cat "$CASE/out"
+    die 'the writer failed'
+  }
+  written="$RECEIPTS/c64gs-$1-$id.txt"
+  cat "$written"
+  [ "$(ls -A "$RECEIPTS")" = "${written##*/}" ] || die 'unexpected files beside the receipt'
+  for line in "receipt=$1" "firmware=$1" result=pass "candidate_manifest=$id" \
+      "source_revision=$revision" frontend_image=sha256:synthetic; do
+    grep -qx "$line" "$written" || die "receipt lacks $line"
+  done
+  new_release
+  cp "$written" "$STOCK"
+  if [ "$1" = stock ]; then
+    eligible
+  else
+    refuses 1 'stock receipt needs receipt=stock' promote
+  fi
+}
+
+# The key names are read from the gate, so a new requirement cannot be missed.
+case_writer_keys() {
+  keys=$(sed -n "s/^COMMON_KEYS='\(.*\)'$/\1/p; s/^STOCK_KEYS='\(.*\)'$/\1/p" "$GATE")
+  [ "$(printf '%s\n' $keys | wc -l | tr -d ' ')" -ge 10 ] || die 'gate key lists not found'
+  for key in $keys; do
+    grep -qF "printf '$key=" "$PROJECT_ROOT/tools/check-c64gs.sh" ||
+      die "check-c64gs.sh does not write $key"
+  done
+}
+
 cases=0
 failures=0
 
@@ -647,6 +980,91 @@ check 'packaging refuses an unlicensed source revision' \
   case_package_refuses unlicensed 'has no root LICENSE'
 check 'packaging refuses an existing stage directory' \
   case_package_refuses existing 'stage directory already exists'
+
+check 'gate accepts a matching stock and Deck pair' case_promotion_accepts
+check 'gate refuses without receipts' case_promotion_missing none
+check 'gate refuses a stock receipt alone' case_promotion_missing stock
+check 'gate refuses a Deck receipt alone' case_promotion_missing deck
+check 'gate refuses an absent receipt file' case_promotion_missing absent-file
+for kind in stock deck; do
+  check "gate refuses authored firmware in the $kind receipt" \
+    case_promotion_receipt "$kind" 's/^firmware=.*/firmware=authored/' \
+    "$kind receipt needs firmware=stock"
+  check "gate refuses a pending $kind result" \
+    case_promotion_receipt "$kind" 's/^result=.*/result=pending/' \
+    "$kind receipt needs result=pass"
+  check "gate refuses a wrong $kind receipt type" \
+    case_promotion_receipt "$kind" 's/^receipt=.*/receipt=authored/' \
+    "$kind receipt needs receipt=$kind"
+  check "gate refuses a changed core digest in the $kind receipt" \
+    case_promotion_digit "$kind" core_sha256
+  check "gate refuses a changed cartridge digest in the $kind receipt" \
+    case_promotion_digit "$kind" beacon_crt_sha256
+  check "gate refuses a duplicate key in the $kind receipt" \
+    case_promotion_appended "$kind" result=pass "$kind receipt repeats key result"
+  check "gate refuses a missing key in the $kind receipt" \
+    case_promotion_receipt "$kind" '/^source_revision=/d' \
+    "$kind receipt is missing key source_revision"
+  check "gate refuses an empty value in the $kind receipt" \
+    case_promotion_receipt "$kind" 's/^candidate_manifest=.*/candidate_manifest=/' \
+    "$kind receipt is missing key candidate_manifest"
+  check "gate refuses a malformed revision in the $kind receipt" \
+    case_promotion_receipt "$kind" 's/^source_revision=.*/source_revision=HEAD/' \
+    "$kind receipt source_revision is not a commit ID"
+  check "gate refuses a malformed manifest in the $kind receipt" \
+    case_promotion_receipt "$kind" 's/^candidate_manifest=.*/candidate_manifest=abc/' \
+    "$kind receipt candidate_manifest is not a digest"
+done
+for key in rom_390852_01_u4_sha1 rom_901225_01_u5_sha1; do
+  check "gate refuses a wrong $key" case_promotion_digit stock "$key"
+done
+check 'gate refuses a stock receipt without a frontend image' \
+  case_promotion_receipt stock '/^frontend_image=/d' \
+  'stock receipt is missing key frontend_image'
+for key in host mode launch xbox_input win_cue; do
+  check "gate refuses a Deck receipt with another $key" \
+    case_promotion_receipt deck "s/^$key=.*/$key=fail/" "deck receipt needs $key="
+done
+for key in entry esde_version retroarch_version date; do
+  check "gate refuses a Deck receipt without $key" \
+    case_promotion_receipt deck "/^$key=/d" "deck receipt is missing key $key"
+done
+check 'gate refuses swapped stock and Deck receipts' case_promotion_swapped
+check 'gate refuses the unfilled Deck form' case_promotion_blank_form
+check 'gate runs nothing from an accepted value' case_promotion_injection accepted-value
+check 'gate runs nothing from a compared value' case_promotion_injection compared-value
+check 'gate runs nothing from a bare command line' case_promotion_injection bare-command
+check 'gate refuses bad arguments' case_promotion_usage
+
+check 'gate refuses an archive without its digest' \
+  case_promotion_archive no-digest 'archive digest file is missing'
+check 'gate refuses a mismatched archive digest' \
+  case_promotion_archive wrong-digest 'archive digest differs'
+check 'gate refuses a truncated archive with the old digest' \
+  case_promotion_archive truncated-old 'archive digest differs'
+check 'gate refuses a truncated archive with a new digest' \
+  case_promotion_archive truncated 'archive cannot be listed'
+check 'gate refuses an altered inner file' \
+  case_promotion_archive altered 'bundle file digest differs: candidate/beacon.crt'
+check 'gate refuses an unlisted inner file' \
+  case_promotion_archive unlisted 'SHA256SUMS does not list exactly the bundle files'
+check 'gate refuses a member outside the bundle' \
+  case_promotion_archive outside 'archive member is outside'
+check 'gate refuses a member that climbs out' \
+  case_promotion_archive climbing 'archive member name climbs out'
+check 'gate refuses an absolute member' \
+  case_promotion_archive absolute 'archive member has an absolute name'
+check 'gate refuses a symlinked member' \
+  case_promotion_archive symlink 'archive holds a link or special file'
+
+check 'writer records every key the gate requires' case_writer_keys
+check 'authored run writes an authored receipt the gate refuses' case_receipt_written authored
+check 'stubbed stock run writes a receipt the gate accepts' case_receipt_written stock
+check 'altered core leaves no authored pass receipt' case_receipt_cleared core
+check 'altered manifest leaves no authored pass receipt' case_receipt_cleared manifest
+check 'renamed candidate leaves no authored pass receipt' case_receipt_cleared renamed
+check 'absent candidate leaves no authored pass receipt' case_receipt_cleared absent
+check 'stock run without firmware leaves no stock pass receipt' case_stock_receipt_cleared
 
 printf '1..%s\n' "$cases"
 [ "$failures" -eq 0 ] || fail "failed $failures of $cases cases"
