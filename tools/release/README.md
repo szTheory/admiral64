@@ -7,10 +7,10 @@ Qualification evidence is listed with the release.
 
 - Machine: PAL C64 Games System.
 - Content: the Beacon cartridge, a normal 8 KiB cartridge image.
-- Core: a libretro core for Linux x86_64 with glibc 2.33 or newer.
+- Core: a libretro core for Linux x86_64.
 
-`candidate/BUILD.txt` records how the core was built and which symbol versions
-it needs.
+The glibc version the core needs is the highest `GLIBC_x.y` in the version
+tables of `candidate/BUILD.txt`. That file also records how the core was built.
 
 No firmware is included. You supply the system ROM `390852-01.u4` and the
 character ROM `901225-01.u5`, and place both in the `c64gs/` directory inside
