@@ -23,6 +23,8 @@ usage() {
 
 # Removes only what this run created.
 cleanup() {
+  # A second signal must not interrupt the cleanup.
+  trap '' HUP INT TERM PIPE
   [ -z "$core_temp" ] || rm -f -- "$core_temp" || :
   [ -z "$crt_temp" ] || rm -f -- "$crt_temp" || :
   [ -z "$lock_held" ] || rmdir -- "$lock_held" || :

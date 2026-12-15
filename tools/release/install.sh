@@ -28,6 +28,8 @@ usage() {
 
 # Removes only what this run created.
 cleanup() {
+  # A second signal must not interrupt the cleanup.
+  trap '' HUP INT TERM PIPE
   [ -z "$core_temp" ] || rm -f -- "$core_temp" || :
   [ -z "$crt_temp" ] || rm -f -- "$crt_temp" || :
   [ -z "$state_temp" ] || rm -f -- "$state_temp" || :
@@ -94,8 +96,10 @@ verify_bundle() {
     case "/$path/" in
       //*|*/../*) fail "bundle SHA256SUMS names an unsafe path: $path" ;;
     esac
-    [ -f "$bundle/$path" ] && [ ! -L "$bundle/$path" ] && [ -s "$bundle/$path" ] ||
-      fail "bundle file is missing, empty or not a regular file: $path"
+    [ ! -L "$bundle/$path" ] || fail "bundle file is a symlink: $path"
+    [ -e "$bundle/$path" ] || fail "bundle file is missing: $path"
+    [ -f "$bundle/$path" ] || fail "bundle file is not a regular file: $path"
+    [ -s "$bundle/$path" ] || fail "bundle file is empty: $path"
     [ "$(sha256_file "$bundle/$path")" = "$digest" ] ||
       fail "bundle file digest differs: $path"
     listed="$listed$path|"
