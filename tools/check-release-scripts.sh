@@ -1093,6 +1093,83 @@ case_promotion_provenance_receipts() {
   return 0
 }
 
+# ---- The public runbook and the maintainer checklist ----
+
+RUNBOOK="$PROJECT_ROOT/docs/deck-qualification.md"
+CHECKLIST="$PROJECT_ROOT/docs/release-checklist.md"
+
+line_of() {
+  grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
+}
+
+case_doc_runbook() {
+  [ -s "$RUNBOOK" ] || die 'docs/deck-qualification.md is missing'
+  for needle in --core-dir --content-dir install.sh rollback.sh 'sha256sum -c' sha1sum \
+      'Commodore 64 Games System' Beacon.crt 'check-receipt deck' 'invalidates both'; do
+    grep -qF -- "$needle" "$RUNBOOK" || die "the runbook lacks $needle"
+  done
+  keys=$(sed -n "s/^COMMON_KEYS='\(.*\)'$/\1/p; s/^STOCK_KEYS='\(.*\)'$/\1/p; s/^DECK_KEYS='\(.*\)'$/\1/p" "$GATE")
+  for key in $keys; do
+    case "$key" in
+      frontend_image|rom_*) continue ;;
+    esac
+    grep -qF "\`$key\`" "$RUNBOOK" || die "the runbook does not name $key"
+  done
+  grep -qF rom_390852_01_u4_sha1 "$RUNBOOK" || die 'the runbook does not name the stock ROM key'
+  confirm=$(line_of '## 2. Confirm the entry' "$RUNBOOK")
+  install=$(line_of '## 3. Install' "$RUNBOOK")
+  ident=$(line_of '## 4. Check the firmware identities' "$RUNBOOK")
+  [ -n "$confirm" ] && [ -n "$install" ] && [ -n "$ident" ] || die 'a step heading is missing'
+  [ "$confirm" -lt "$install" ] || die 'the entry is confirmed after the install'
+  [ "$install" -lt "$ident" ] || die 'the identities are checked before the install'
+}
+
+case_doc_checklist() {
+  [ -s "$CHECKLIST" ] || die 'docs/release-checklist.md is missing'
+  for needle in 'tools/check-public-tree.sh --history' tools/check-release-scripts.sh \
+      tools/prepare-release.sh check-receipt 'tools/check-promotion.sh dist/' \
+      tar.gz.sha256 'diff -r'; do
+    grep -qF -- "$needle" "$CHECKLIST" || die "the checklist lacks $needle"
+  done
+  [ "$(grep '^#' "$CHECKLIST" | tail -n 1)" = '## Authorize publication' ] ||
+    die 'the checklist does not end at Authorize publication'
+  if grep -nE 'git[[:space:]]+(push|tag)|gh[[:space:]]+(release|api|pr)|curl[[:space:]]' \
+      "$CHECKLIST" "$RUNBOOK"; then
+    die 'a publication action is in the documents'
+  fi
+}
+
+case_doc_paths() {
+  [ -s "$RUNBOOK" ] && [ -s "$CHECKLIST" ] || die 'a document is missing'
+  if grep -nE '/Users/|/home/' "$RUNBOOK" "$CHECKLIST" \
+      "$PROJECT_ROOT/tools/release/deck-receipt.txt"; then
+    die 'a private path is in the public documents'
+  fi
+  for doc in "$RUNBOOK" "$CHECKLIST"; do
+    for tool in $(grep -o 'tools/[a-z0-9-]*\.sh' "$doc" | sort -u); do
+      [ -x "$PROJECT_ROOT/$tool" ] || die "$tool named in ${doc##*/} is not an executable script"
+    done
+  done
+}
+
+case_doc_links() {
+  for doc in "$RUNBOOK" "$CHECKLIST" "$PROJECT_ROOT/docs/maintainer-workflow.md" \
+      "$PROJECT_ROOT/README.md"; do
+    dir=${doc%/*}
+    for target in $(grep -o ']([^)]*)' "$doc" | sed 's/^](//; s/)$//; s/#.*//'); do
+      case "$target" in
+        http*|'') continue ;;
+      esac
+      [ -e "$dir/$target" ] || die "broken link in ${doc##*/}: $target"
+    done
+  done
+  for doc in docs/maintainer-workflow.md README.md; do
+    for target in deck-qualification.md release-checklist.md; do
+      grep -qF "$target" "$PROJECT_ROOT/$doc" || die "$doc does not link $target"
+    done
+  done
+}
+
 cases=0
 failures=0
 
@@ -1338,6 +1415,11 @@ check 'gate refuses a PROVENANCE.txt that repeats a key' \
 check 'gate refuses a PROVENANCE.txt with an empty key' \
   case_promotion_provenance empty 'PROVENANCE.txt lacks or repeats key beacon_crt_sha256'
 check 'gate compares no receipt with a forged PROVENANCE.txt' case_promotion_provenance_receipts
+
+check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
+check 'the checklist holds the gates and ends at authorization' case_doc_checklist
+check 'the documents name no private path and only real scripts' case_doc_paths
+check 'every relative link in the documents resolves' case_doc_links
 
 check 'writer records every key the gate requires' case_writer_keys
 check 'authored run writes an authored receipt the gate refuses' case_receipt_written authored
