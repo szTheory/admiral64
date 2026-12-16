@@ -1538,6 +1538,143 @@ done:
   return ok;
 }
 
+static int make_adc_absy_machine(
+    a64_machine **out_machine, uint8_t basic[A64_BASIC_ROM_BYTES],
+    uint8_t kernal[A64_KERNAL_ROM_BYTES],
+    uint8_t character[A64_CHARACTER_ROM_BYTES], uint8_t operand_low,
+    uint8_t operand_high) {
+  a64_firmware_set firmware;
+  memset(basic, 0, A64_BASIC_ROM_BYTES);
+  memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
+  memset(character, 0, A64_CHARACTER_ROM_BYTES);
+  kernal[0x1CE2U] = UINT8_C(0x79); /* ADC absolute,Y */
+  kernal[0x1CE3U] = operand_low;
+  kernal[0x1CE4U] = operand_high;
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, A64_BASIC_ROM_BYTES};
+  firmware.kernal = (a64_firmware_view){kernal, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character,
+                                            A64_CHARACTER_ROM_BYTES};
+  return a64_machine_create(NULL, out_machine) == A64_OK &&
+         a64_machine_load_firmware(*out_machine, &firmware) == A64_OK;
+}
+
+static int test_adc_absolute_y(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_machine *crossing = NULL;
+  a64_machine *same_page = NULL;
+  int ok = 0;
+  if (!require_condition(make_adc_absy_machine(&crossing, basic, kernal,
+                                                character, UINT8_C(0xF8),
+                                                UINT8_C(0x20)),
+                         "page-crossing ADC absolute,Y image loads")) {
+    goto done;
+  }
+  crossing->bus.ram[0x2008U] = UINT8_C(0x11);
+  crossing->bus.ram[0x2108U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 2U) == A64_OK,
+                         "crossing ADC absolute,Y completes reset vector")) {
+    goto done;
+  }
+  crossing->cpu.a = UINT8_C(0x7F);
+  crossing->cpu.y = UINT8_C(0x10);
+  crossing->cpu.p = UINT8_C(0x24);
+  if (!require_condition(a64_machine_advance_cycles(crossing, 5U) == A64_OK &&
+                             crossing->cpu.halted == 0U &&
+                             crossing->cpu.a == UINT8_C(0x80) &&
+                             crossing->cpu.y == UINT8_C(0x10) &&
+                             crossing->cpu.p == UINT8_C(0xE4) &&
+                             crossing->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(crossing) == 7U,
+                         "crossing ADC absolute,Y adds indexed data and flags")) {
+    report_cpu_stop(crossing, "ADC absolute,Y crossing did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[7] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2008),
+        UINT16_C(0x2108)};
+    static const uint8_t values[7] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x79), UINT8_C(0xF8),
+        UINT8_C(0x20), UINT8_C(0x11), UINT8_C(0x01)};
+    static const uint8_t phases[7] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DUMMY_READ,
+        A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 7U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(crossing, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "crossing ADC absolute,Y reads wrong-page dummy then target")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(make_adc_absy_machine(&same_page, basic, kernal,
+                                                character, UINT8_C(0x00),
+                                                UINT8_C(0x21)),
+                         "same-page ADC absolute,Y image loads")) {
+    goto done;
+  }
+  same_page->bus.ram[0x2108U] = UINT8_C(0x01);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 2U) == A64_OK,
+                         "same-page ADC absolute,Y completes reset vector")) {
+    goto done;
+  }
+  same_page->cpu.a = UINT8_C(0xFE);
+  same_page->cpu.y = UINT8_C(0x08);
+  same_page->cpu.p = UINT8_C(0x25);
+  if (!require_condition(a64_machine_advance_cycles(same_page, 4U) == A64_OK &&
+                             same_page->cpu.halted == 0U &&
+                             same_page->cpu.a == UINT8_C(0x00) &&
+                             same_page->cpu.y == UINT8_C(0x08) &&
+                             same_page->cpu.p == UINT8_C(0x27) &&
+                             same_page->cpu.pc == UINT16_C(0xFCE5) &&
+                             a64_machine_guest_cycles(same_page) == 6U,
+                         "same-page ADC absolute,Y carries into zero result")) {
+    report_cpu_stop(same_page, "ADC absolute,Y same-page did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[6] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0xFCE4), UINT16_C(0x2108)};
+    static const uint8_t values[6] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x79), UINT8_C(0x00),
+        UINT8_C(0x21), UINT8_C(0x01)};
+    static const uint8_t phases[6] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_OPERAND, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 6U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(same_page, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "same-page ADC absolute,Y reads target without dummy")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&crossing);
+  a64_machine_destroy(&same_page);
+  return ok;
+}
+
 static int test_adc_absolute(void) {
   uint8_t basic[A64_BASIC_ROM_BYTES];
   uint8_t kernal[A64_KERNAL_ROM_BYTES];
@@ -4378,8 +4515,182 @@ done:
   return ok;
 }
 
+static int test_ldy_zero_page_x(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xB4); /* LDY $F8,X */
+  kernal[0x1CE3U] = UINT8_C(0xF8);
+  kernal[0x1CE4U] = UINT8_C(0xB4); /* LDY $F9,X */
+  kernal[0x1CE5U] = UINT8_C(0xF9);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic LDY zero-page,X image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x00F8U] = UINT8_C(0x31);
+  machine->bus.ram[0x0008U] = UINT8_C(0xA5);
+  machine->bus.ram[0x0108U] = UINT8_C(0x00);
+  machine->bus.ram[0x00F9U] = UINT8_C(0x42);
+  machine->bus.ram[0x0009U] = UINT8_C(0x00);
+  machine->bus.ram[0x0109U] = UINT8_C(0x7F);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "LDY zero-page,X completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.x = UINT8_C(0x10);
+  machine->cpu.y = UINT8_C(0x55);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.x == UINT8_C(0x10) &&
+                             machine->cpu.y == UINT8_C(0xA5) &&
+                             machine->cpu.p == UINT8_C(0xED) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4),
+                         "LDY zero-page,X wraps and sets negative only")) {
+    report_cpu_stop(machine, "LDY zero-page,X negative case did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.x == UINT8_C(0x10) &&
+                             machine->cpu.y == UINT8_C(0x00) &&
+                             machine->cpu.p == UINT8_C(0x6F) &&
+                             machine->cpu.pc == UINT16_C(0xFCE6) &&
+                             a64_machine_guest_cycles(machine) == 10U,
+                         "LDY zero-page,X sets zero and completes normally")) {
+    report_cpu_stop(machine, "LDY zero-page,X zero case did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[10] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x00F8), UINT16_C(0x0008),
+        UINT16_C(0xFCE4), UINT16_C(0xFCE5), UINT16_C(0x00F9),
+        UINT16_C(0x0009)};
+    static const uint8_t values[10] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0xB4), UINT8_C(0xF8),
+        UINT8_C(0x31), UINT8_C(0xA5), UINT8_C(0xB4), UINT8_C(0xF9),
+        UINT8_C(0x42), UINT8_C(0x00)};
+    static const uint8_t phases[10] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 10U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "LDY zero-page,X reads base then wrapped address")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_ror_zero_page_x(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x76); /* ROR $F8,X */
+  kernal[0x1CE3U] = UINT8_C(0xF8);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic ROR zero-page,X image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x00F8U] = UINT8_C(0x31);
+  machine->bus.ram[0x0008U] = UINT8_C(0x02);
+  machine->bus.ram[0x0108U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "ROR zero-page,X completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x44);
+  machine->cpu.x = UINT8_C(0x10);
+  machine->cpu.y = UINT8_C(0x55);
+  machine->cpu.p = UINT8_C(0x6D);
+  if (!require_condition(a64_machine_advance_cycles(machine, 6U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->bus.ram[0x0008U] == UINT8_C(0x81) &&
+                             machine->bus.ram[0x0108U] == UINT8_C(0x80) &&
+                             machine->cpu.a == UINT8_C(0x44) &&
+                             machine->cpu.x == UINT8_C(0x10) &&
+                             machine->cpu.y == UINT8_C(0x55) &&
+                             machine->cpu.p == UINT8_C(0xEC) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4) &&
+                             a64_machine_guest_cycles(machine) == 8U,
+                         "ROR zero-page,X wraps, rotates with carry and preserves registers")) {
+    report_cpu_stop(machine, "ROR zero-page,X did not complete indexed RMW");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[8] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x00F8), UINT16_C(0x0008),
+        UINT16_C(0x0008), UINT16_C(0x0008)};
+    static const uint8_t values[8] = {
+        UINT8_C(0xE2), UINT8_C(0xFC), UINT8_C(0x76), UINT8_C(0xF8),
+        UINT8_C(0x31), UINT8_C(0x02), UINT8_C(0x02), UINT8_C(0x81)};
+    static const uint8_t phases[8] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_DATA_WRITE, A64_CPU_PHASE_DATA_WRITE};
+    size_t index;
+    for (index = 0U; index < 8U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index,
+                                                         &event) &&
+                                 event.address == addresses[index] &&
+                                 event.value == values[index] &&
+                                 event.requested_phase == phases[index],
+                             "ROR zero-page,X reads dummy, target and both writes")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_zero_page_index_family(void) {
-  return test_cpx_zero_page() && test_lda_zero_page_x();
+  return test_cpx_zero_page() && test_lda_zero_page_x() &&
+         test_ldy_zero_page_x() && test_ror_zero_page_x();
 }
 
 static int test_stx_zero_page(void) {
@@ -7766,7 +8077,7 @@ int main(int argc, char **argv) {
     return passed != 0 ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--adc-absolute") == 0) {
-    const int passed = test_adc_absolute();
+    const int passed = test_adc_absolute() && test_adc_absolute_y();
     if (passed != 0) {
       (void)puts("open_firmware_adc_absolute: accumulator and bus witness passed");
     }
