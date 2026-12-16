@@ -1284,6 +1284,81 @@ static int run_nmos_branch_vectors(void) {
   return 1;
 }
 
+static int run_zero_page_indexed_store(uint8_t opcode, uint8_t base,
+                                       uint8_t index, uint16_t destination,
+                                       uint8_t stored_value) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t payload_size = 0U;
+  const uint16_t pc = UINT16_C(0x0200);
+  const uint8_t original_p = UINT8_C(0xE5);
+  int ok = 0;
+
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &payload_size) &&
+              payload_size == sizeof(payload),
+          "indexed store fixture generates")) {
+    return 0;
+  }
+  a64_machine *machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "indexed store fixture loads")) {
+    return 0;
+  }
+
+  machine->cpu = (a64_cpu){
+      .pc = pc, .a = 0x00U, .x = index, .y = 0x35U, .p = original_p,
+      .state = (uint8_t)A64_CPU_FETCH,
+  };
+  machine->trace_count = 0U;
+  machine->bus.ram[pc] = opcode;
+  machine->bus.ram[pc + 1U] = base;
+  machine->bus.ram[pc + 2U] = 0xEAU;
+  machine->bus.ram[base] = 0xABU;
+  machine->bus.ram[destination] = 0xCDU;
+
+  const uint16_t addresses[] = {pc, pc + 1U, base, destination, pc + 2U};
+  const uint8_t values[] = {opcode, base, 0xABU, stored_value, 0xEAU};
+  const a64_cpu_phase phases[] = {
+      A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+      A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_WRITE,
+      A64_CPU_PHASE_OPCODE_FETCH,
+  };
+  const size_t cycle_count = sizeof(addresses) / sizeof(addresses[0]);
+  if (!require_condition(a64_machine_advance_cycles(machine, cycle_count) ==
+                             A64_OK &&
+                             a64_machine_test_trace_count(machine) == cycle_count,
+                         "indexed store and next fetch consume five cycles")) {
+    goto done;
+  }
+  for (size_t i = 0U; i < cycle_count; ++i) {
+    a64_trace_event event = {0};
+    if (!require_condition(a64_machine_test_trace_get(machine, i, &event) &&
+                               event.owner == A64_BUS_OWNER_CPU &&
+                               event.requested_phase == phases[i] &&
+                               event.address == addresses[i] &&
+                               event.value == values[i],
+                           "indexed store bus sequence matches")) {
+      (void)fprintf(stderr, "  opcode=%02X cycle=%zu actual=%04X/%02X/phase%u\n",
+                    opcode, i + 1U, event.address, event.value,
+                    event.requested_phase);
+      goto done;
+    }
+  }
+  ok = require_condition(machine->bus.ram[base] == 0xABU &&
+                             machine->bus.ram[destination] == stored_value &&
+                             machine->cpu.p == original_p,
+                         "indexed store writes only the target and preserves flags");
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_zero_page_indexed_stores(void) {
+  const int sty = run_zero_page_indexed_store(0x94U, 0x40U, 5U, 0x0045U, 0x35U);
+  const int sta = run_zero_page_indexed_store(0x95U, 0xFDU, 8U, 0x0005U, 0x00U);
+  return sty && sta;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1307,6 +1382,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--cpu-branch") == 0) {
     return run_nmos_branch_vectors() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--zero-page-indexed-stores") == 0) {
+    return run_zero_page_indexed_stores() ? 0 : 1;
   }
   if (!run_independent_machine(first_frame) ||
       !run_independent_machine(second_frame)) {

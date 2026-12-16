@@ -331,6 +331,8 @@ static void decode_opcode(a64_cpu *cpu) {
   case UINT8_C(0x84):
   case UINT8_C(0x85):
   case UINT8_C(0x86):
+  case UINT8_C(0x94):
+  case UINT8_C(0x95):
   case UINT8_C(0x24):
   case UINT8_C(0xA4):
   case UINT8_C(0x65):
@@ -479,16 +481,15 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
                  &value)) {
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
-      if (cpu->opcode == UINT8_C(0xB5)) {
+      if (cpu->opcode == UINT8_C(0x94) || cpu->opcode == UINT8_C(0x95) ||
+          cpu->opcode == UINT8_C(0xB5)) {
         cpu->operand_low = value;
         cpu->effective_address = (uint16_t)(uint8_t)(value + cpu->x);
         cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_INDEXED_DUMMY;
-      } else {
-        cpu->effective_address = (uint16_t)value;
-      }
-      if (cpu->opcode == UINT8_C(0xB5)) {
         break;
-      } else if (cpu->opcode == UINT8_C(0x05) ||
+      }
+      cpu->effective_address = (uint16_t)value;
+      if (cpu->opcode == UINT8_C(0x05) ||
           cpu->opcode == UINT8_C(0x25) ||
           cpu->opcode == UINT8_C(0x45) ||
           cpu->opcode == UINT8_C(0x24) ||
@@ -514,7 +515,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
   case A64_CPU_ZERO_PAGE_INDEXED_DUMMY:
     if (cpu_read(machine, (uint16_t)cpu->operand_low,
                  A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low, &value)) {
-      cpu->state = (uint8_t)A64_CPU_DATA_READ;
+      cpu->state = cpu->opcode == UINT8_C(0xB5)
+                       ? (uint8_t)A64_CPU_DATA_READ
+                       : (uint8_t)A64_CPU_DATA_WRITE;
     }
     break;
   case A64_CPU_ZERO_PAGE_RMW_READ:
@@ -963,7 +966,8 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                           cpu->opcode == UINT8_C(0x8E)
                       ? cpu->x
                       : (cpu->opcode == UINT8_C(0x84) ||
-                                 cpu->opcode == UINT8_C(0x8C)
+                                 cpu->opcode == UINT8_C(0x8C) ||
+                                 cpu->opcode == UINT8_C(0x94)
                              ? cpu->y
                              : cpu->a);
     if (cpu_write(machine, cpu->effective_address, write_value,
