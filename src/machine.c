@@ -442,6 +442,56 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
   }
 }
 
+static void render_sprite_column(a64_machine *machine, uint32_t x_column,
+                                 uint32_t y_pixel, uint16_t raster_line) {
+  const uint8_t *registers = machine->vic.registers;
+  /* Compose unexpanded, single-color sprites in front of character pixels.
+   * The existing PAL bus schedule still covers character fetches only. */
+  const uint8_t enabled =
+      (uint8_t)(registers[0x15U] & ~(registers[0x17U] | registers[0x1BU] |
+                                     registers[0x1CU] | registers[0x1DU]));
+  if (enabled == 0U) {
+    return;
+  }
+
+  const uint32_t column_x = x_column * 8U;
+  const uint32_t vic_x = column_x + 24U; /* Left edge in VIC sprite coordinates. */
+  const uint16_t bank_base = (uint16_t)((uint16_t)machine->vic.bank << 14U);
+  const uint16_t pointers =
+      (uint16_t)(bank_base + ((registers[0x18U] & 0xF0U) << 6U) + 0x03F8U);
+
+  /* Lower-numbered sprites cover higher-numbered sprites at opaque pixels. */
+  for (unsigned index = 8U; index > 0U; --index) {
+    const unsigned sprite = index - 1U;
+    const unsigned mask = 1U << sprite;
+    if ((enabled & mask) == 0U) {
+      continue;
+    }
+    const uint32_t sprite_x = registers[2U * sprite] +
+        ((registers[0x10U] & mask) != 0U ? 256U : 0U);
+    /* The first sprite row is displayed on the line after the Y match. */
+    const uint32_t row =
+        (uint32_t)raster_line - registers[2U * sprite + 1U] - 1U;
+    if (row >= 21U || sprite_x >= vic_x + 8U || vic_x >= sprite_x + 24U) {
+      continue;
+    }
+    const uint8_t pointer =
+        vic_read_address(machine, (uint16_t)(pointers + sprite));
+    const uint16_t address = (uint16_t)(bank_base + pointer * 64U + row * 3U);
+    const uint32_t bits =
+        ((uint32_t)vic_read_address(machine, address) << 16U) |
+        ((uint32_t)vic_read_address(machine, (uint16_t)(address + 1U)) << 8U) |
+        vic_read_address(machine, (uint16_t)(address + 2U));
+    for (uint32_t bit = 0U; bit < 8U; ++bit) {
+      const uint32_t sprite_bit = vic_x + bit - sprite_x;
+      if (sprite_bit < 24U && (bits & (UINT32_C(0x800000) >> sprite_bit)) != 0U) {
+        put_pixel(machine, A64_DISPLAY_X + column_x + bit,
+                  A64_DISPLAY_Y + y_pixel, registers[0x27U + sprite]);
+      }
+    }
+  }
+}
+
 static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
                          uint32_t raster_cycle) {
   const uint32_t first_crop_line =
@@ -486,8 +536,9 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       raster_cycle >= A64_VIC_BAD_LINE_AEC_FIRST &&
       raster_cycle <= A64_VIC_BAD_LINE_LAST) {
     const uint32_t y = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER);
-    render_character_column(machine,
-                            raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST, y);
+    const uint32_t column = raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST;
+    render_character_column(machine, column, y);
+    render_sprite_column(machine, column, y, raster_line);
   } else if (raster_line >= first_crop_line &&
              raster_line < first_crop_line + A64_FRAME_HEIGHT &&
              raster_cycle >= first_crop_cycle &&

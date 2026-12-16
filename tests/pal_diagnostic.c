@@ -1359,6 +1359,89 @@ static int run_zero_page_indexed_stores(void) {
   return sty && sta;
 }
 
+static int frame_pixel_is(const uint8_t *frame, size_t x, size_t y,
+                          const uint8_t color[3]) {
+  return memcmp(frame + y * FRAME_STRIDE + x * 3U, color, 3U) == 0;
+}
+
+static int run_vic_sprites(void) {
+  static const uint8_t black[] = {0U, 0U, 0U};
+  static const uint8_t white[] = {255U, 255U, 255U};
+  static const uint8_t red[] = {0x88U, 0x37U, 0x3CU};
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t frame[FRAME_BYTES];
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xDD00U, 2U);
+  a64_bus_write_cpu(machine, 0xDD02U, 3U); /* VIC bank 1. */
+  a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+  a64_bus_write_cpu(machine, 0xD016U, 0x08U);
+  a64_bus_write_cpu(machine, 0xD018U, 0x48U); /* Matrix at $5000. */
+  a64_bus_write_cpu(machine, 0xD020U, 2U);
+  a64_bus_write_cpu(machine, 0xD021U, 0U);
+  a64_bus_write_cpu(machine, 0x53F8U, 0x20U);
+  a64_bus_write_cpu(machine, 0x53F9U, 0x21U);
+  a64_bus_write_cpu(machine, 0x4800U, 0xA1U);
+  a64_bus_write_cpu(machine, 0x4802U, 0x80U);
+  a64_bus_write_cpu(machine, 0x483CU, 0x80U); /* Sprite 0 row 20. */
+  a64_bus_write_cpu(machine, 0x483FU, 0x80U); /* Padding is outside the image. */
+  a64_bus_write_cpu(machine, 0x4840U, 0xC0U);
+  a64_bus_write_cpu(machine, 0xD000U, 1U);
+  a64_bus_write_cpu(machine, 0xD001U, 80U);
+  a64_bus_write_cpu(machine, 0xD002U, 1U);
+  a64_bus_write_cpu(machine, 0xD003U, 80U);
+  a64_bus_write_cpu(machine, 0xD010U, 3U);
+  a64_bus_write_cpu(machine, 0xD015U, 3U);
+  a64_bus_write_cpu(machine, 0xD027U, 1U);
+  a64_bus_write_cpu(machine, 0xD028U, 2U);
+
+  if (!require_condition(
+          a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+              a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                            FRAME_STRIDE) == A64_OK,
+          "sprite fixture produces a complete frame")) {
+    goto done;
+  }
+  /* VIC X=24 starts at frame X=32. VIC raster 20 starts frame row zero. */
+  if (!require_condition(
+          frame_pixel_is(frame, 265U, 60U, black) &&
+              frame_pixel_is(frame, 265U, 61U, white) &&
+              frame_pixel_is(frame, 266U, 61U, red) &&
+              frame_pixel_is(frame, 268U, 61U, black) &&
+              frame_pixel_is(frame, 272U, 61U, white) &&
+              frame_pixel_is(frame, 281U, 61U, white) &&
+              frame_pixel_is(frame, 265U, 81U, white) &&
+              frame_pixel_is(frame, 265U, 82U, black),
+          "sprite pointers, ninth X bit, transparency, row extent and overlap match")) {
+    goto done;
+  }
+
+  a64_bus_write_cpu(machine, 0xD000U, 86U); /* Move sprite 0 to X=342. */
+  a64_bus_write_cpu(machine, 0xD015U, 1U);
+  ok = require_condition(
+      a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+          a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                        FRAME_STRIDE) == A64_OK &&
+          frame_pixel_is(frame, 265U, 61U, black) &&
+          frame_pixel_is(frame, 266U, 61U, black) &&
+          frame_pixel_is(frame, 350U, 61U, white) &&
+          frame_pixel_is(frame, 352U, 61U, red),
+      "moved sprite clears its old pixels, respects enable and clips at the border");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1368,6 +1451,9 @@ int main(int argc, char **argv) {
       (void)printf("pal_cpu_vic: reset/bus/raster/IRQ witnesses=pass\n");
     }
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
+    return run_vic_sprites() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();
