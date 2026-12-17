@@ -46,6 +46,7 @@ struct a64_libretro_state {
   unsigned startup_runs;
   unsigned port_device[2];
   a64_libretro_media_kind media_kind;
+  uint8_t cpu_halt_reported;
 };
 
 static struct a64_libretro_state a64_state;
@@ -59,6 +60,8 @@ static retro_log_printf_t a64_log;
 static uint8_t a64_rgb24[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
 static uint32_t a64_xrgb8888[A64_FRAME_WIDTH * A64_FRAME_HEIGHT];
 
+static char a64_halt_message[96];
+
 static void a64_report(enum retro_log_level level, const char *format, ...) {
   va_list arguments;
   char message[512];
@@ -69,6 +72,30 @@ static void a64_report(enum retro_log_level level, const char *format, ...) {
     a64_log(level, "%s", message);
   } else {
     (void)fputs(message, stderr);
+  }
+}
+
+/* Tell the player once that the guest CPU has stopped. */
+static void a64_report_halt(void) {
+  a64_cpu_halt halt;
+  struct retro_message message = {a64_halt_message, 600U};
+  if (a64_state.cpu_halt_reported != 0U ||
+      a64_machine_cpu_halt(a64_state.machine, &halt) != A64_OK ||
+      halt.halted == 0U) {
+    return;
+  }
+  a64_state.cpu_halt_reported = 1U;
+  a64_report(RETRO_LOG_ERROR,
+             "admiral64: CPU halted on undocumented opcode $%02X at $%04X, "
+             "guest cycle %llu\n",
+             (unsigned)halt.opcode, (unsigned)halt.address,
+             (unsigned long long)halt.guest_cycle);
+  (void)snprintf(a64_halt_message, sizeof(a64_halt_message),
+                 "admiral64: stopped on undocumented instruction $%02X at "
+                 "$%04X. Quit to leave.",
+                 (unsigned)halt.opcode, (unsigned)halt.address);
+  if (a64_environment != NULL) {
+    (void)a64_environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
   }
 }
 
@@ -492,6 +519,7 @@ static void a64_commit_session(a64_machine *machine, uint8_t *prg,
                                ? A64_LIBRETRO_STARTUP_RUNS
                                : 0U;
   a64_state.media_kind = media_kind;
+  a64_state.cpu_halt_reported = 0U;
 }
 
 static int16_t a64_key(unsigned key) {
@@ -610,6 +638,7 @@ void retro_deinit(void) {
   a64_state.firmware_storage = (struct a64_firmware_storage){0};
   a64_state.startup_runs = 0U;
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
+  a64_state.cpu_halt_reported = 0U;
   a64_log = NULL;
 }
 
@@ -657,6 +686,7 @@ void retro_reset(void) {
                  "admiral64: retained C64GS cartridge reset failed\n");
     }
     a64_state.startup_runs = 0U;
+    a64_state.cpu_halt_reported = 0U;
     return;
   }
   if (a64_state.media_kind != A64_LIBRETRO_MEDIA_PRG ||
@@ -686,6 +716,7 @@ void retro_run(void) {
   int16_t stereo[(A64_LIBRETRO_MAX_FIRMWARE_BYTES / 8U) * 2U];
   a64_advance_result result = {0U, 0U, 0U};
   size_t sample;
+  int frozen;
   if (a64_state.machine == NULL) {
     return;
   }
@@ -705,6 +736,8 @@ void retro_run(void) {
       return;
     }
   }
+  /* The halting frame is still presented; later frames keep it and are silent. */
+  frozen = a64_state.cpu_halt_reported != 0U;
   if (a64_machine_advance_av(a64_state.machine, A64_LIBRETRO_FRAME_CYCLES,
                              mono, sizeof(mono) / sizeof(mono[0]),
                              &result) != A64_OK ||
@@ -714,9 +747,10 @@ void retro_run(void) {
                "admiral64: bounded PAL frame advance failed\n");
     return;
   }
+  a64_report_halt();
   for (sample = 0U; sample < result.audio_samples_produced; ++sample) {
-    stereo[sample * 2U] = mono[sample];
-    stereo[sample * 2U + 1U] = mono[sample];
+    stereo[sample * 2U] = frozen ? 0 : mono[sample];
+    stereo[sample * 2U + 1U] = stereo[sample * 2U];
   }
   if (a64_audio_sample_batch != NULL) {
     (void)a64_audio_sample_batch(stereo, result.audio_samples_produced);
@@ -725,20 +759,25 @@ void retro_run(void) {
       a64_audio_sample(stereo[sample * 2U], stereo[sample * 2U + 1U]);
     }
   }
-  if (a64_video_refresh != NULL &&
-      a64_machine_copy_frame_rgb24(a64_state.machine, a64_rgb24,
-                                   sizeof(a64_rgb24), A64_FRAME_WIDTH * 3U) ==
-          A64_OK) {
+  if (a64_video_refresh == NULL) {
+    return;
+  }
+  if (!frozen) {
     const size_t pixels = (size_t)A64_FRAME_WIDTH * A64_FRAME_HEIGHT;
+    if (a64_machine_copy_frame_rgb24(a64_state.machine, a64_rgb24,
+                                     sizeof(a64_rgb24),
+                                     A64_FRAME_WIDTH * 3U) != A64_OK) {
+      return;
+    }
     for (sample = 0U; sample < pixels; ++sample) {
       const size_t offset = sample * 3U;
       a64_xrgb8888[sample] = ((uint32_t)a64_rgb24[offset] << 16U) |
                              ((uint32_t)a64_rgb24[offset + 1U] << 8U) |
                              (uint32_t)a64_rgb24[offset + 2U];
     }
-    a64_video_refresh(a64_xrgb8888, A64_FRAME_WIDTH, A64_FRAME_HEIGHT,
-                      A64_FRAME_WIDTH * sizeof(a64_xrgb8888[0]));
   }
+  a64_video_refresh(a64_xrgb8888, A64_FRAME_WIDTH, A64_FRAME_HEIGHT,
+                    A64_FRAME_WIDTH * sizeof(a64_xrgb8888[0]));
 }
 
 size_t retro_serialize_size(void) { return 0U; }
@@ -847,6 +886,7 @@ void retro_unload_game(void) {
   a64_state.firmware_storage = (struct a64_firmware_storage){0};
   a64_state.startup_runs = 0U;
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
+  a64_state.cpu_halt_reported = 0U;
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }

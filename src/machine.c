@@ -1261,6 +1261,21 @@ a64_status a64_machine_reset(a64_machine *machine) {
   return A64_OK;
 }
 
+a64_status a64_machine_cpu_halt(const a64_machine *machine,
+                                a64_cpu_halt *out_halt) {
+  if (machine == NULL || out_halt == NULL) {
+    return A64_INVALID_ARGUMENT;
+  }
+  *out_halt = (a64_cpu_halt){0};
+  if (machine->cpu_halt_observed != 0U) {
+    out_halt->halted = 1U;
+    out_halt->opcode = machine->cpu_halt_trace.value;
+    out_halt->address = machine->cpu_halt_trace.address;
+    out_halt->guest_cycle = machine->cpu_halt_cycle;
+  }
+  return A64_OK;
+}
+
 static int machine_is_loaded(const a64_machine *machine) {
   return machine->bus.basic_rom != NULL && machine->bus.kernal_rom != NULL &&
          machine->bus.character_rom != NULL;
