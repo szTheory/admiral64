@@ -2,12 +2,15 @@
 """Extract the committed NMOS 6510 reference vectors.
 
 The source is SingleStepTests/65x02 (MIT), pinned below. Its JSON is untrusted
-input: every case is validated before any of it can reach the generated C.
+input: each file must match its SHA-256 in 65x02-v1.sha256, and every case is
+validated before any of it can reach the generated C. That manifest also pins
+the committed header, which --self-test checks without the source files.
 Run with python3 -I.
 """
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -22,6 +25,8 @@ BASE_URL = (
     + "/6502/v1/"
 )
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+MANIFEST = os.path.join(PROJECT_ROOT, "tools", "65x02-v1.sha256")
+HEADER = os.path.join(PROJECT_ROOT, "tests", "fixtures", "nmos_cpu_vectors.h")
 REGENERATE = (
     "python3 -I tools/extract-65x02-vectors.py --source /path/to/65x02-cache "
     "--fetch --out tests/fixtures/nmos_cpu_vectors.h"
@@ -189,13 +194,29 @@ def fetch_missing(directory, opcodes):
         list(pool.map(lambda opcode: _download(directory, opcode), missing))
 
 
-def load_cases(directory, opcode):
+def pinned_digests():
+    """File name to SHA-256, in sha256sum format."""
+    with open(MANIFEST, "r", encoding="ascii") as manifest:
+        return {name: digest for digest, name in map(str.split, manifest)}
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def load_cases(directory, opcode, digests):
     """The single entry path from a source directory to validated cases."""
     check_source_directory(directory)
     path = os.path.join(directory, file_name(opcode))
     try:
         with open(path, "rb") as source:
-            document = json.load(source)
+            data = source.read()
+        if sha256(data) != digests.get(file_name(opcode)):
+            raise Refused(
+                "%s does not match the pinned digest; delete it and use --fetch"
+                % file_name(opcode)
+            )
+        document = json.loads(data)
     except (OSError, ValueError, RecursionError) as error:
         raise Refused("cannot read %s: %s" % (file_name(opcode), error)) from error
     if type(document) is not list:
@@ -423,9 +444,10 @@ def extract(source, out, fetch):
     opcodes = sorted(OPCODES)
     if fetch:
         fetch_missing(source, opcodes)
+    digests = pinned_digests()
     selected = []
     for opcode in opcodes:
-        for case, labels in select(opcode, load_cases(source, opcode)):
+        for case, labels in select(opcode, load_cases(source, opcode, digests)):
             selected.append((opcode, case, labels))
     text = render(selected)
     with open(out, "w", encoding="ascii", newline="\n") as target:
@@ -464,12 +486,11 @@ def self_test():
             case = record()
             if damage is not None:
                 damage(case)
-            with open(
-                os.path.join(directory, file_name(0xEA)), "w", encoding="ascii"
-            ) as out:
-                json.dump([case], out)
+            data = json.dumps([case]).encode("ascii")
+            with open(os.path.join(directory, file_name(0xEA)), "wb") as out:
+                out.write(data)
             try:
-                loaded = load_cases(directory, 0xEA)
+                loaded = load_cases(directory, 0xEA, {file_name(0xEA): sha256(data)})
             except Refused as refusal:
                 if expected is None or expected not in str(refusal):
                     failures.append("%s: unexpected refusal: %s" % (label, refusal))
@@ -478,13 +499,31 @@ def self_test():
                     failures.append("%s: was accepted" % label)
                 elif len(loaded) != 1:
                     failures.append("%s: did not load one case" % label)
+        # A well-formed file that is not the pinned one, such as a stale cache.
+        with open(
+            os.path.join(directory, file_name(0xEA)), "w", encoding="ascii"
+        ) as out:
+            json.dump([record()], out)
+        try:
+            load_cases(directory, 0xEA, pinned_digests())
+        except Refused as refusal:
+            if "does not match the pinned digest" not in str(refusal):
+                failures.append("unpinned source: unexpected refusal: %s" % refusal)
+        else:
+            failures.append("unpinned source: was accepted")
     try:
-        load_cases(os.path.join(PROJECT_ROOT, "tests"), 0xEA)
+        load_cases(os.path.join(PROJECT_ROOT, "tests"), 0xEA, {})
     except Refused as refusal:
         if "source directory is inside the checkout" not in str(refusal):
             failures.append("source inside checkout: unexpected refusal: %s" % refusal)
     else:
         failures.append("source inside checkout: was accepted")
+    digests = pinned_digests()
+    if any(file_name(opcode) not in digests for opcode in OPCODES):
+        failures.append("manifest: does not pin every documented opcode")
+    with open(HEADER, "rb") as header:
+        if sha256(header.read()) != digests.get(os.path.basename(HEADER)):
+            failures.append("committed header: does not match the pinned digest")
     for failure in failures:
         print("extractor self-test: FAILED %s" % failure, file=sys.stderr)
     if failures:

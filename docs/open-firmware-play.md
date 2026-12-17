@@ -100,7 +100,10 @@ notice have no automated check.
 The reference cases in `tests/fixtures/nmos_cpu_vectors.h` come from the pinned
 SingleStepTests/65x02 commit named in `tests/fixtures/NOTICE-65X02.md`. To
 regenerate the header, give the extractor a cache directory outside the
-checkout. `--self-test` checks that it refuses malformed input:
+checkout. It refuses a source file that does not match its SHA-256 in
+`tools/65x02-v1.sha256`. `--self-test` needs no source files: it checks the
+refusals and that the committed header matches its digest there, so update that
+line after an intended regeneration.
 
 ```sh
 python3 -I tools/extract-65x02-vectors.py \
