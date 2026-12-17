@@ -284,6 +284,7 @@ static bool boot_and_load(a64_sdl3_app *app, char *error,
     }
   }
   app->halt_reported = false;
+  app->halt_frame_presented = false;
   return true;
 }
 
@@ -803,7 +804,7 @@ static bool advance_within_frame(a64_sdl3_app *app, uint64_t guest_cycles,
   a64_status status;
   bool frozen;
   /* The halting frame is still presented; later frames keep it and are silent. */
-  frozen = app->halt_reported;
+  frozen = app->halt_frame_presented;
   status = a64_machine_advance_av(app->machine, guest_cycles, audio,
                                   sizeof(audio) / sizeof(audio[0]), &result);
   if (status != A64_OK || result.elapsed_guest_cycles != guest_cycles ||
@@ -820,13 +821,15 @@ static bool advance_within_frame(a64_sdl3_app *app, uint64_t guest_cycles,
     return false;
   }
   if (result.frame_valid != 0U) {
-    if (!frozen &&
-        a64_machine_copy_frame_rgb24(app->machine, app->frame_rgb24,
-                                     sizeof(app->frame_rgb24),
-                                     (size_t)A64_FRAME_WIDTH * (size_t)3U) !=
-        A64_OK) {
-      return set_error(error, error_capacity,
-                       "machine RGB24 frame could not be copied");
+    if (!frozen) {
+      if (a64_machine_copy_frame_rgb24(app->machine, app->frame_rgb24,
+                                       sizeof(app->frame_rgb24),
+                                       (size_t)A64_FRAME_WIDTH * (size_t)3U) !=
+          A64_OK) {
+        return set_error(error, error_capacity,
+                         "machine RGB24 frame could not be copied");
+      }
+      app->halt_frame_presented = app->halt_reported;
     }
     if (!render_frame(app, error, error_capacity)) {
       return false;

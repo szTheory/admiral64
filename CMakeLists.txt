@@ -104,6 +104,11 @@ if(BUILD_TESTING)
       ENVIRONMENT
         "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
       TIMEOUT 30)
+    add_test(NAME desktop_play_halt COMMAND desktop_present_test --halt)
+    set_tests_properties(desktop_play_halt PROPERTIES
+      ENVIRONMENT
+        "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+      TIMEOUT 30)
   endif()
 
   add_test(NAME cpu_vectors COMMAND cpu_vectors_test)

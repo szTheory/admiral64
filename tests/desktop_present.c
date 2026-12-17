@@ -20,14 +20,18 @@ static int require(bool condition, const char *description) {
 }
 
 /* The parts of an opened player that a64_sdl3_app_advance uses, around a
- * cartridge that paints the border red. */
+ * cartridge that paints the border red. On port 2 fire it paints it green and
+ * halts on a JAM opcode. */
 static int open_player(a64_sdl3_app *app) {
   static uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
   static uint8_t character[A64_CHARACTER_ROM_BYTES];
   static uint8_t roml[A64_ROML_ROM_BYTES] = {
       0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
       0xA9U, 0x02U, 0x8DU, 0x20U, 0xD0U, /* LDA #2; STA $D020 */
-      0x4CU, 0x0EU, 0x80U,               /* JMP $800E */
+      0xADU, 0x00U, 0xDCU,               /* LDA $DC00 */
+      0x29U, 0x10U, 0xD0U, 0xF9U,        /* AND #$10; BNE back */
+      0xA9U, 0x05U, 0x8DU, 0x20U, 0xD0U, /* LDA #5; STA $D020 */
+      0x02U,                             /* JAM */
   };
   const a64_firmware_set firmware = {
       .basic = {system, A64_BASIC_ROM_BYTES},
@@ -112,9 +116,54 @@ static int test_present(a64_sdl3_app *app) {
   return 1;
 }
 
-int main(void) {
+/* A halt in a piece that does not finish its frame: that frame is presented
+ * once complete, and the ones after keep it. */
+static int test_halt(a64_sdl3_app *app) {
+  const a64_input_state fire = {.joystick_port2 = 0x10U};
+  const size_t last_row =
+      (size_t)(A64_FRAME_HEIGHT - 1U) * A64_FRAME_WIDTH * 3U;
+  char error[256] = {0};
+  a64_cpu_halt halt;
+  uint64_t halting_hash;
+  unsigned frame;
+  /* Stop mid-frame so the halting frame has both colors. */
+  if (!test_present(app) ||
+      !require(a64_sdl3_app_advance(app, A64_PAL_CYCLES_PER_FRAME / 2U, error,
+                                    sizeof(error)),
+               "advance to mid-frame") ||
+      !require(a64_machine_schedule_input(
+                   app->machine,
+                   a64_machine_guest_cycles(app->machine) + 1U,
+                   &fire) == A64_OK,
+               "fire is scheduled") ||
+      !require(a64_sdl3_app_advance(app, A64_TEST_CHUNK, error, sizeof(error)),
+               "halting advance") ||
+      !require(a64_machine_cpu_halt(app->machine, &halt) == A64_OK &&
+                   halt.halted == 1U,
+               "the CPU halted in the short piece") ||
+      !present_one(app) ||
+      !require(memcmp(app->frame_rgb24, expected_frame, 3U) == 0 &&
+                   memcmp(app->frame_rgb24 + last_row,
+                          expected_frame + last_row, 3U) != 0,
+               "the halting frame is presented")) {
+    return 0;
+  }
+  halting_hash = app->rendered_pixel_hash;
+  for (frame = 0U; frame < 3U; ++frame) {
+    if (!present_one(app) ||
+        !require(app->rendered_pixel_hash == halting_hash,
+                 "later frames keep the halting frame")) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int main(int argc, char **argv) {
   static a64_sdl3_app app;
-  const int passed = open_player(&app) && test_present(&app);
+  const bool halt = argc == 2 && strcmp(argv[1], "--halt") == 0;
+  const int passed =
+      open_player(&app) && (halt ? test_halt(&app) : test_present(&app));
   a64_sdl3_app_close(&app);
   return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
