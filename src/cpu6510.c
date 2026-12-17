@@ -23,6 +23,7 @@ typedef enum a64_mode {
   MODE_ABSOLUTE_X,
   MODE_ABSOLUTE_Y,
   MODE_INDIRECT,
+  MODE_INDIRECT_X,
   MODE_INDIRECT_Y,
   MODE_RELATIVE,
   MODE_JSR,
@@ -55,6 +56,7 @@ typedef enum a64_operation {
   OP_CLC,
   OP_CLD,
   OP_CLI,
+  OP_CLV,
   OP_CMP,
   OP_CPX,
   OP_CPY,
@@ -104,6 +106,7 @@ typedef struct a64_decode {
 } a64_decode;
 
 static const a64_decode decode_table[256] = {
+    [0x01] = {MODE_INDIRECT_X, ACCESS_READ, OP_ORA},
     [0x05] = {MODE_ZERO_PAGE, ACCESS_READ, OP_ORA},
     [0x06] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ASL},
     [0x08] = {MODE_PUSH, ACCESS_NONE, OP_PHP},
@@ -112,9 +115,15 @@ static const a64_decode decode_table[256] = {
     [0x0D] = {MODE_ABSOLUTE, ACCESS_READ, OP_ORA},
     [0x0E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_ASL},
     [0x10] = {MODE_RELATIVE, ACCESS_NONE, OP_BPL},
+    [0x11] = {MODE_INDIRECT_Y, ACCESS_READ, OP_ORA},
+    [0x15] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_ORA},
+    [0x16] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_ASL},
     [0x18] = {MODE_IMPLIED, ACCESS_NONE, OP_CLC},
     [0x19] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_ORA},
+    [0x1D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_ORA},
+    [0x1E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ASL},
     [0x20] = {MODE_JSR, ACCESS_NONE, OP_JSR},
+    [0x21] = {MODE_INDIRECT_X, ACCESS_READ, OP_AND},
     [0x24] = {MODE_ZERO_PAGE, ACCESS_READ, OP_BIT},
     [0x25] = {MODE_ZERO_PAGE, ACCESS_READ, OP_AND},
     [0x26] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ROL},
@@ -125,8 +134,15 @@ static const a64_decode decode_table[256] = {
     [0x2D] = {MODE_ABSOLUTE, ACCESS_READ, OP_AND},
     [0x2E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_ROL},
     [0x30] = {MODE_RELATIVE, ACCESS_NONE, OP_BMI},
+    [0x31] = {MODE_INDIRECT_Y, ACCESS_READ, OP_AND},
+    [0x35] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_AND},
+    [0x36] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_ROL},
     [0x38] = {MODE_IMPLIED, ACCESS_NONE, OP_SEC},
+    [0x39] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_AND},
+    [0x3D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_AND},
+    [0x3E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ROL},
     [0x40] = {MODE_IMPLIED, ACCESS_NONE, OP_RTI},
+    [0x41] = {MODE_INDIRECT_X, ACCESS_READ, OP_EOR},
     [0x45] = {MODE_ZERO_PAGE, ACCESS_READ, OP_EOR},
     [0x46] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_LSR},
     [0x48] = {MODE_PUSH, ACCESS_NONE, OP_PHA},
@@ -136,8 +152,15 @@ static const a64_decode decode_table[256] = {
     [0x4D] = {MODE_ABSOLUTE, ACCESS_READ, OP_EOR},
     [0x4E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_LSR},
     [0x50] = {MODE_RELATIVE, ACCESS_NONE, OP_BVC},
+    [0x51] = {MODE_INDIRECT_Y, ACCESS_READ, OP_EOR},
+    [0x55] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_EOR},
+    [0x56] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_LSR},
     [0x58] = {MODE_IMPLIED, ACCESS_NONE, OP_CLI},
+    [0x59] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_EOR},
+    [0x5D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_EOR},
+    [0x5E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_LSR},
     [0x60] = {MODE_RTS, ACCESS_NONE, OP_RTS},
+    [0x61] = {MODE_INDIRECT_X, ACCESS_READ, OP_ADC},
     [0x65] = {MODE_ZERO_PAGE, ACCESS_READ, OP_ADC},
     [0x66] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ROR},
     [0x68] = {MODE_PULL, ACCESS_NONE, OP_PLA},
@@ -153,6 +176,8 @@ static const a64_decode decode_table[256] = {
     [0x78] = {MODE_IMPLIED, ACCESS_NONE, OP_SEI},
     [0x79] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_ADC},
     [0x7D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_ADC},
+    [0x7E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ROR},
+    [0x81] = {MODE_INDIRECT_X, ACCESS_WRITE, OP_STA},
     [0x84] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STY},
     [0x85] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STA},
     [0x86] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STX},
@@ -165,11 +190,13 @@ static const a64_decode decode_table[256] = {
     [0x91] = {MODE_INDIRECT_Y, ACCESS_WRITE, OP_STA},
     [0x94] = {MODE_ZERO_PAGE_X, ACCESS_WRITE, OP_STY},
     [0x95] = {MODE_ZERO_PAGE_X, ACCESS_WRITE, OP_STA},
+    [0x96] = {MODE_ZERO_PAGE_Y, ACCESS_WRITE, OP_STX},
     [0x98] = {MODE_IMPLIED, ACCESS_NONE, OP_TYA},
     [0x99] = {MODE_ABSOLUTE_Y, ACCESS_WRITE, OP_STA},
     [0x9A] = {MODE_IMPLIED, ACCESS_NONE, OP_TXS},
     [0x9D] = {MODE_ABSOLUTE_X, ACCESS_WRITE, OP_STA},
     [0xA0] = {MODE_IMMEDIATE, ACCESS_READ, OP_LDY},
+    [0xA1] = {MODE_INDIRECT_X, ACCESS_READ, OP_LDA},
     [0xA2] = {MODE_IMMEDIATE, ACCESS_READ, OP_LDX},
     [0xA4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_LDY},
     [0xA5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_LDA},
@@ -184,10 +211,15 @@ static const a64_decode decode_table[256] = {
     [0xB1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_LDA},
     [0xB4] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_LDY},
     [0xB5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_LDA},
+    [0xB6] = {MODE_ZERO_PAGE_Y, ACCESS_READ, OP_LDX},
+    [0xB8] = {MODE_IMPLIED, ACCESS_NONE, OP_CLV},
     [0xB9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_LDA},
     [0xBA] = {MODE_IMPLIED, ACCESS_NONE, OP_TSX},
+    [0xBC] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_LDY},
     [0xBD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_LDA},
+    [0xBE] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_LDX},
     [0xC0] = {MODE_IMMEDIATE, ACCESS_READ, OP_CPY},
+    [0xC1] = {MODE_INDIRECT_X, ACCESS_READ, OP_CMP},
     [0xC4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CPY},
     [0xC5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CMP},
     [0xC6] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_DEC},
@@ -199,10 +231,14 @@ static const a64_decode decode_table[256] = {
     [0xCE] = {MODE_ABSOLUTE, ACCESS_RMW, OP_DEC},
     [0xD0] = {MODE_RELATIVE, ACCESS_NONE, OP_BNE},
     [0xD1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_CMP},
+    [0xD5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_CMP},
+    [0xD6] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_DEC},
     [0xD8] = {MODE_IMPLIED, ACCESS_NONE, OP_CLD},
     [0xD9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_CMP},
     [0xDD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_CMP},
+    [0xDE] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_DEC},
     [0xE0] = {MODE_IMMEDIATE, ACCESS_READ, OP_CPX},
+    [0xE1] = {MODE_INDIRECT_X, ACCESS_READ, OP_SBC},
     [0xE4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CPX},
     [0xE5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_SBC},
     [0xE6] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_INC},
@@ -215,8 +251,11 @@ static const a64_decode decode_table[256] = {
     [0xF0] = {MODE_RELATIVE, ACCESS_NONE, OP_BEQ},
     [0xF1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_SBC},
     [0xF5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_SBC},
+    [0xF6] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_INC},
     [0xF8] = {MODE_IMPLIED, ACCESS_NONE, OP_SED},
     [0xF9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_SBC},
+    [0xFD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_SBC},
+    [0xFE] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_INC},
 };
 
 static int cpu_read(a64_machine *machine, uint16_t address,
@@ -494,6 +533,9 @@ static void decode_opcode(a64_cpu *cpu) {
   case MODE_INDIRECT:
     cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
     break;
+  case MODE_INDIRECT_X:
+    cpu->state = (uint8_t)A64_CPU_INDIRECT_X_OPERAND;
+    break;
   case MODE_INDIRECT_Y:
     cpu->state = (uint8_t)A64_CPU_INDIRECT_Y_OPERAND;
     break;
@@ -652,6 +694,39 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
+  case A64_CPU_INDIRECT_X_OPERAND:
+    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
+                 &value)) {
+      cpu->operand_low = value;
+      cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_DUMMY;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_DUMMY:
+    if (cpu_read(machine, (uint16_t)cpu->operand_low,
+                 A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low, &value)) {
+      cpu->operand_low = (uint8_t)(cpu->operand_low + cpu->x);
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_LOW;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_LOW:
+    if (cpu_read(machine, (uint16_t)cpu->operand_low,
+                 A64_CPU_PHASE_DATA_READ, ba_low, aec_low, &value)) {
+      cpu->operand_high = value;
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_HIGH;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_HIGH:
+    if (cpu_read(machine,
+                 (uint16_t)(uint8_t)(cpu->operand_low + UINT8_C(1)),
+                 A64_CPU_PHASE_DATA_READ, ba_low, aec_low, &value)) {
+      cpu->effective_address = (uint16_t)((uint16_t)cpu->operand_high |
+                                          ((uint16_t)value << 8U));
+      cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_READ
+                                 ? A64_CPU_DATA_READ
+                                 : A64_CPU_DATA_WRITE);
+    }
+    break;
   case A64_CPU_INDIRECT_Y_OPERAND:
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
                  &value)) {
@@ -766,7 +841,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                    (uint8_t)(cpu->operand_low + index));
     if (cpu_read(machine, provisional, A64_CPU_PHASE_DUMMY_READ, ba_low,
                  aec_low, &value)) {
-      cpu->state = (uint8_t)A64_CPU_DATA_WRITE;
+      cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_RMW
+                                 ? A64_CPU_ABSOLUTE_RMW_READ
+                                 : A64_CPU_DATA_WRITE);
     }
     break;
   }
@@ -1042,6 +1119,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       case OP_INY:
         cpu->y = (uint8_t)(cpu->y + UINT8_C(1));
         set_nz(cpu, cpu->y);
+        break;
+      case OP_CLV:
+        cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_OVERFLOW);
         break;
       case OP_CLD:
         cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_DECIMAL);
