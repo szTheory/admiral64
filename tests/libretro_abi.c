@@ -1591,6 +1591,15 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (argc == 3 && strcmp(argv[1], "emit-halting-cartridge") == 0) {
+    uint8_t cartridge[BEACON_CRT_BYTES];
+    build_halting_cartridge(cartridge);
+    if (!write_new_file(argv[2], cartridge, sizeof(cartridge))) {
+      (void)fprintf(stderr, "FAIL: emit the halting cartridge into a new file\n");
+      return 1;
+    }
+    return 0;
+  }
   if (argc == 3 && strcmp(argv[1], "halt") == 0) {
     return run_with_firmware(test_halt, argv[2]) != 0 ? 0 : 1;
   }
@@ -1625,7 +1634,8 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
-                  "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n");
+                  "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n"
+                  "       libretro_abi_test emit-halting-cartridge FILE\n");
     return 2;
   }
   return test_tracer(argv[2], argv[3], emit_path) != 0 ? 0 : 1;

@@ -129,9 +129,11 @@ On macOS, check the verbose log for the configured profile paths.
    </systemList>
    ```
 
-3. Select Beacon in ES-DE using the controller. RetroPad player 1 controls
-   guest port 2. Press south B (Xbox A) to start. Use the D-pad to reach the
-   beacon. Observe a stable position after releasing a direction, the
+3. Select Beacon in ES-DE using the controller. In cartridges, RetroPad
+   player 1 controls guest port 2 and player 2 controls guest port 1. A pad
+   that is absent or set to none reads neutral, and cartridges ignore the
+   keyboard. Beacon uses guest port 2 only. Press south B (Xbox A) to start.
+   Use the D-pad to reach the beacon. Observe a stable position after releasing a direction, the
    on-screen win and its audible cue. Use RetroArch's Quick Menu to reset
    and confirm the title returns. Quit to ES-DE and select the cartridge
    again to observe a fresh boot. Use the controller throughout.

@@ -108,9 +108,13 @@ second and 48 kHz stereo S16. The core duplicates the machine's mono samples
 into both channels. Run at normal speed and note the frontend audio and
 display synchronization settings with any observed stutter or underruns.
 
-The core polls Return, Space and WASD from the frontend keyboard. RetroPad
-port 1 maps to C64 joystick port 1 and RetroPad port 2 to C64 joystick port 2.
-Digital directions map directly and RetroPad B is fire. Assign the physical
+Digital directions map directly and RetroPad B is fire. For PRG media the core
+polls Return, Space and WASD from the frontend keyboard, and RetroPad port 1
+maps to C64 joystick port 1 and RetroPad port 2 to C64 joystick port 2.
+
+In cartridges the pads cross over: RetroPad player 1 controls guest port 2 and
+player 2 controls guest port 1. A pad that is absent or set to none reads
+neutral, and cartridges ignore the keyboard. Assign the physical
 controller to the desired RetroArch port for each run. Keep the keyboard
 available to the frontend.
 
