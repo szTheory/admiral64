@@ -94,8 +94,11 @@ ctest --test-dir /path/outside/checkout/libretro-build -R '^libretro_abi_halt$'
 `libretro_abi_halt` needs the libretro build, which supports macOS and Linux
 x86_64. `tools/check-cpu-mutant.sh` requires three one-line CPU mutations to fail their named
 witnesses. `tools/check-libfuturo.sh` prints `halt_witness=pass` when the
-adapter reports the halt. The desktop front end and a real RetroArch or ES-DE
-notice have no automated check.
+adapter reports the halt. In an SDL3 build with ROM inputs or without,
+`desktop_play_halt` checks that the desktop front end holds the halting picture,
+and `desktop_play_present` checks that it presents complete frames. Both use
+dummy drivers, so a real display, audio device and RetroArch or ES-DE notice
+have no automated check.
 
 The reference cases in `tests/fixtures/nmos_cpu_vectors.h` come from the pinned
 SingleStepTests/65x02 commit named in `tests/fixtures/NOTICE-65X02.md`. To
