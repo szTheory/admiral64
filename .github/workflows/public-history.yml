@@ -101,3 +101,5 @@ jobs:
             printf 'Timing mutation elapsed: %ss\n' "$elapsed" \
               >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Prove the CPU vectors catch result, cycle and bus mutations
+        run: tools/check-cpu-mutant.sh

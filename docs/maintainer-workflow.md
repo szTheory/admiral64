@@ -32,9 +32,9 @@ Run the fast check while you work, and the full suite before you push:
 tools/check-fast.sh
 ```
 
-It takes about 10 seconds and runs four steps, cheapest first: the public-tree
-check of the index, `shellcheck -S warning` over `tools/*.sh`, the PAL gate and
-the timing mutation. It stops at the first failing step and refuses to run
+It takes about 20 seconds and runs five steps: the public-tree check of the
+index, `shellcheck -S warning` over `tools/*.sh`, the PAL gate, the timing
+mutation and the CPU mutations. It stops at the first failing step and refuses to run
 without `shellcheck` rather than skip the lint. It is not a substitute for
 `tools/check-release-scripts.sh` or the hosted run.
 

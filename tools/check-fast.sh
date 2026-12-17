@@ -1,7 +1,7 @@
 #!/bin/sh
-# The inner-loop check, about 10 seconds: the public-tree check of the index,
-# lint at warning level over tools/*.sh, the PAL gate and the timing
-# mutation. It is a fast subset and not a substitute for
+# The inner-loop check, about 20 seconds: the public-tree check of the index,
+# lint at warning level over tools/*.sh, the PAL gate, the timing mutation
+# and the CPU mutations. It is a fast subset and not a substitute for
 # tools/check-release-scripts.sh or the hosted run.
 set -eu
 
@@ -46,6 +46,7 @@ step public-tree tools/check-public-tree.sh --index
 step shellcheck shellcheck -S warning tools/*.sh
 step pal tools/check-pal.sh
 step timing-mutant tools/check-timing-mutant.sh
+step cpu-mutant tools/check-cpu-mutant.sh
 
 printf 'check-fast: ok in %ss (fast subset only, not a substitute for tools/check-release-scripts.sh and the hosted run)\n' \
   "$(( $(date +%s) - started ))"
