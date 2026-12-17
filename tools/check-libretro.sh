@@ -190,6 +190,7 @@ mkdir /work/cartridge-system
 /work/build/libretro_abi_test emit-cartridge-firmware /work/cartridge-system
 timeout 45s /work/build/libretro_abi_test cartridge "$core" /work/cartridge-system "$candidate/beacon.crt"
 timeout 45s /work/build/libretro_abi_test halt "$core"
+timeout 45s /work/build/libretro_abi_test pads "$core"
 timeout 120s /work/build/cartridge_sweep --self-test "$core"
 [ "$core_before" = "$(sha256sum < "$core")" ]
 [ "$crt_before" = "$(sha256sum < "$candidate/beacon.crt")" ] || {
@@ -218,7 +219,7 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
   (cd /work/cartridge-system && sha256sum c64gs/390852-01.u4 c64gs/901225-01.u5) |
     sed 's|  c64gs/|  authored/c64gs/|'
   printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass' 'abi_cartridge_authored=pass' \
-    'abi_halt=pass'
+    'abi_halt=pass' 'abi_pads=pass'
 } > "$candidate/BUILD.txt"
 LINUX
 

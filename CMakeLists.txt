@@ -75,6 +75,9 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME libretro_abi_halt
       COMMAND libretro_abi_test halt "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_halt PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_pads
+      COMMAND libretro_abi_test pads "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_pads PROPERTIES TIMEOUT 45)
     add_executable(cartridge_sweep tests/cartridge_sweep.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"

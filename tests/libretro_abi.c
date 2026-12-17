@@ -1310,14 +1310,158 @@ static int test_halt(const char *core_path, const char *directory) {
   return 1;
 }
 
-static int run_halt_test(const char *core_path) {
+/* Normal 8 KiB cartridge that shows both joystick ports as four border bands,
+ * top to bottom: port 1 directions, port 1 fire, port 2 directions, port 2
+ * fire. Each port is read just before its band is written. The wait lines are
+ * above 55, so each matches only once in a 312-line frame. */
+static void build_pads_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
+  static const uint8_t roml[] = {
+      /* $8000: cold and warm vectors, CBM80 */
+      0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+      /* $8009: SEI */
+      0x78U,
+      /* $800A: line $40, $DC01 low nibble */
+      0xADU, 0x12U, 0xD0U, 0xC9U, 0x40U, 0xD0U, 0xF9U,
+      0xADU, 0x01U, 0xDCU, 0x29U, 0x0FU, 0x8DU, 0x20U, 0xD0U,
+      /* line $70, $DC01 bit 4 */
+      0xADU, 0x12U, 0xD0U, 0xC9U, 0x70U, 0xD0U, 0xF9U,
+      0xADU, 0x01U, 0xDCU, 0x4AU, 0x4AU, 0x4AU, 0x4AU, 0x29U, 0x01U,
+      0x8DU, 0x20U, 0xD0U,
+      /* line $A0, $DC00 low nibble */
+      0xADU, 0x12U, 0xD0U, 0xC9U, 0xA0U, 0xD0U, 0xF9U,
+      0xADU, 0x00U, 0xDCU, 0x29U, 0x0FU, 0x8DU, 0x20U, 0xD0U,
+      /* line $D0, $DC00 bit 4 */
+      0xADU, 0x12U, 0xD0U, 0xC9U, 0xD0U, 0xD0U, 0xF9U,
+      0xADU, 0x00U, 0xDCU, 0x4AU, 0x4AU, 0x4AU, 0x4AU, 0x29U, 0x01U,
+      0x8DU, 0x20U, 0xD0U,
+      /* JMP $800A */
+      0x4CU, 0x0AU, 0x80U};
+  /* The halting cartridge has the same header and CHIP bytes. */
+  build_halting_cartridge(cartridge);
+  memset(cartridge + 80U, 0, A64_ROML_ROM_BYTES);
+  memcpy(cartridge + 80U, roml, sizeof(roml));
+}
+
+#define PAD_BANDS 4U
+
+/* Border colors for the nibble a port reads, then for its fire bit. */
+#define BAND_IDLE UINT32_C(0x9F9F9F)
+#define BAND_UP UINT32_C(0x6C6ADD)
+#define BAND_DOWN UINT32_C(0x8FE386)
+#define BAND_LEFT UINT32_C(0x505050)
+#define BAND_RIGHT UINT32_C(0xCACD5A)
+#define BAND_RELEASED UINT32_C(0xFFFFFF)
+#define BAND_FIRE UINT32_C(0x000000)
+
+static int bands_are(uint32_t port1, uint32_t port1_fire, uint32_t port2,
+                     uint32_t port2_fire) {
+  /* Left border, in the middle of each band. */
+  static const unsigned rows[PAD_BANDS] = {73U, 121U, 169U, 217U};
+  const uint32_t expected[PAD_BANDS] = {port1, port1_fire, port2, port2_fire};
+  for (unsigned band = 0U; band < PAD_BANDS; ++band) {
+    const uint32_t seen =
+        last_frame[(size_t)rows[band] * FRAME_WIDTH + 4U] &
+        UINT32_C(0xFFFFFF);
+    if (seen != expected[band]) {
+      (void)fprintf(stderr, "band %u: 0x%06X, expected 0x%06X\n", band,
+                    (unsigned)seen, (unsigned)expected[band]);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int bands_neutral(void) {
+  return bands_are(BAND_IDLE, BAND_RELEASED, BAND_IDLE, BAND_RELEASED);
+}
+
+static void hold_every_control(unsigned port) {
+  static const unsigned ids[] = {
+      RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_LEFT,
+      RETRO_DEVICE_ID_JOYPAD_B};
+  for (size_t i = 0U; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+    joypad[port][ids[i]] = 1;
+  }
+}
+
+static int test_pads(const char *core_path, const char *directory) {
+  static const struct {
+    unsigned id;
+    uint32_t directions;
+    uint32_t fire;
+    const char *name;
+  } inputs[] = {
+      {RETRO_DEVICE_ID_JOYPAD_UP, BAND_UP, BAND_RELEASED, "up"},
+      {RETRO_DEVICE_ID_JOYPAD_DOWN, BAND_DOWN, BAND_RELEASED, "down"},
+      {RETRO_DEVICE_ID_JOYPAD_LEFT, BAND_LEFT, BAND_RELEASED, "left"},
+      {RETRO_DEVICE_ID_JOYPAD_RIGHT, BAND_RIGHT, BAND_RELEASED, "right"},
+      {RETRO_DEVICE_ID_JOYPAD_B, BAND_IDLE, BAND_FIRE, "B"},
+  };
+  static const unsigned not_joypads[] = {RETRO_DEVICE_NONE,
+                                         RETRO_DEVICE_ANALOG, 0xABCDU};
+  uint8_t cartridge[BEACON_CRT_BYTES];
+  const struct retro_game_info game = {.data = cartridge,
+                                       .size = sizeof(cartridge)};
+  build_pads_cartridge(cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core");
+  CHECK(api.load_game(&game) && run_frames(6U) && bands_neutral(),
+        "two-port cartridge shows both ports neutral");
+  for (size_t i = 0U; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+    (void)fprintf(stdout, "input %s\n", inputs[i].name);
+    joypad[1][inputs[i].id] = 1;
+    CHECK(run_frames(2U) && bands_are(inputs[i].directions, inputs[i].fire,
+                                      BAND_IDLE, BAND_RELEASED),
+          "pad 2 changes only guest port 1");
+    joypad[1][inputs[i].id] = 0;
+    joypad[0][inputs[i].id] = 1;
+    CHECK(run_frames(2U) && bands_are(BAND_IDLE, BAND_RELEASED,
+                                      inputs[i].directions, inputs[i].fire),
+          "pad 1 changes only guest port 2");
+    joypad[0][inputs[i].id] = 0;
+    CHECK(run_frames(2U) && bands_neutral(), "release reads neutral");
+  }
+  joypad[1][RETRO_DEVICE_ID_JOYPAD_UP] = 1;
+  joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_RIGHT] = 1;
+  CHECK(run_frames(2U) &&
+            bands_are(BAND_UP, BAND_FIRE, BAND_RIGHT, BAND_RELEASED),
+        "different masks held on both pads both show");
+  memset(joypad, 0, sizeof(joypad));
+  for (size_t i = 0U; i < sizeof(not_joypads) / sizeof(not_joypads[0]); ++i) {
+    api.set_controller_port_device(1U, not_joypads[i]);
+    hold_every_control(1U);
+    CHECK(run_frames(2U) && bands_neutral(),
+          "pad 2 set to a non-joypad device reads neutral on port 1");
+    api.set_controller_port_device(1U, RETRO_DEVICE_JOYPAD);
+    CHECK(run_frames(2U) && !bands_neutral(),
+          "setting the joypad device again restores pad 2");
+    memset(joypad, 0, sizeof(joypad));
+    CHECK(run_frames(2U) && bands_neutral(), "release reads neutral");
+  }
+  keyboard[RETROK_RETURN] = 1;
+  keyboard[RETROK_w] = 1;
+  CHECK(run_frames(2U) && bands_neutral() && keyboard_queries == 0U,
+        "the keyboard is never read for a cartridge");
+  keyboard[RETROK_RETURN] = 0;
+  keyboard[RETROK_w] = 0;
+  CHECK(callback_error == 0, "frontend received valid video and audio");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+static int run_with_firmware(int (*test)(const char *, const char *),
+                             const char *core_path) {
   static const char *const created[] = {"c64gs/390852-01.u4",
                                         "c64gs/901225-01.u5", "c64gs", ""};
   const char *temporary = getenv("TMPDIR");
   char directory[1024];
   char path[1100];
   const int length = snprintf(
-      directory, sizeof(directory), "%s/a64-halt.XXXXXX",
+      directory, sizeof(directory), "%s/a64-abi.XXXXXX",
       temporary != NULL && temporary[0] != '\0' ? temporary : "/tmp");
   if (length <= 0 || (size_t)length >= sizeof(directory) ||
       mkdtemp(directory) == NULL) {
@@ -1325,7 +1469,7 @@ static int run_halt_test(const char *core_path) {
     return 0;
   }
   const int result = write_cartridge_firmware(directory) &&
-                     test_halt(core_path, directory);
+                     test(core_path, directory);
   if (core_handle != NULL) {
     api.deinit();
     (void)dlclose(core_handle);
@@ -1348,7 +1492,10 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc == 3 && strcmp(argv[1], "halt") == 0) {
-    return run_halt_test(argv[2]) != 0 ? 0 : 1;
+    return run_with_firmware(test_halt, argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "pads") == 0) {
+    return run_with_firmware(test_pads, argv[2]) != 0 ? 0 : 1;
   }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
@@ -1377,6 +1524,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test lifecycle CORE ROM_DIR\n"
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
                   "       libretro_abi_test halt CORE\n"
+                  "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n");
     return 2;
   }
