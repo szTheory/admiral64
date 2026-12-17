@@ -1,0 +1,122 @@
+name: Platforms
+
+# macOS and Windows. Pull requests are gated on Linux only, so these run weekly
+# when main has changed, on request, on tags, and on a pull request that edits
+# this file. A release needs a passing run for its source revision:
+# tools/check-platform-gate.sh asks for one by the job names used here.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  workflow_call:
+  push:
+    tags: ["*"]
+  pull_request:
+    paths: [.github/workflows/platforms.yml]
+
+concurrency:
+  group: platforms-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Spares the weekly run when this exact revision has already passed. It never
+  # skips any other event, including a scheduled workflow that calls this one.
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.seen.outputs.skip }}
+    steps:
+      - id: seen
+        if: github.event_name == 'schedule' && github.workflow == 'Platforms'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # If the question cannot be answered, run the platforms.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platforms.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")] | length') || passed=0
+          if [ "$passed" -gt 0 ]; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+            echo "Platforms already passed for $GITHUB_SHA; nothing to run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  platforms-macos:
+    name: platforms-macos
+    needs: changed
+    if: needs.changed.outputs.skip != 'true'
+    runs-on: macos-latest
+    # Two small C builds and a few seconds of tests, about a minute on a
+    # developer Mac; the rest is headroom for a slow runner and Homebrew.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure and build the native machine and tests
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/native" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/native" --parallel 3
+      - name: Test the native machine
+        run: ctest --test-dir "$RUNNER_TEMP/native" -j 3 --no-tests=error --output-on-failure
+      - name: Install SDL3
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install sdl3
+      - name: Configure and build the libretro core and SDL3 player
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/hosts" -DCMAKE_BUILD_TYPE=Debug \
+            -DA64_BUILD_LIBRETRO=ON -DA64_BUILD_SDL3=ON
+          cmake --build "$RUNNER_TEMP/hosts" --parallel 3
+      - name: Test the host build
+        run: ctest --test-dir "$RUNNER_TEMP/hosts" -j 3 --no-tests=error --output-on-failure
+      - name: Start the SDL3 player far enough to refuse missing firmware
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+          SDL_RENDER_DRIVER: software
+        run: |
+          cmake -DPLAYER="$RUNNER_TEMP/hosts/admiral64-play" \
+            -DFIRMWARE_DIR="$RUNNER_TEMP/no-firmware" \
+            -DPRG_PATH="$RUNNER_TEMP/no-game.prg" \
+            "-DEXPECTED_TEXT=BASIC ROM file" \
+            -P tests/desktop_play_cli.cmake
+
+  platforms-windows:
+    name: platforms-windows
+    needs: changed
+    if: needs.changed.outputs.skip != 'true'
+    runs-on: windows-latest
+    # The same native build with MSVC, which starts and links more slowly than
+    # the other compilers; 30 minutes is a hang limit, not an estimate.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure the native machine and tests
+        run: cmake -S . -B build
+      - name: Build
+        run: cmake --build build --config Debug --parallel 4
+      - name: Test the native machine
+        run: ctest --test-dir build -C Debug -j 4 --no-tests=error --output-on-failure
+
+  platforms-required:
+    name: platforms-required
+    needs: [changed, platforms-macos, platforms-windows]
+    if: always() && needs.changed.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both platforms to have succeeded
+        env:
+          MACOS: ${{ needs.platforms-macos.result }}
+          WINDOWS: ${{ needs.platforms-windows.result }}
+        run: |
+          echo "macOS: $MACOS, Windows: $WINDOWS"
+          [ "$MACOS" = success ] && [ "$WINDOWS" = success ]
