@@ -123,6 +123,25 @@ Two behaviors are not modelled:
 - A change to the I flag affects IRQ polling at the next instruction boundary,
   with no one-instruction delay.
 
+## Sprite coverage
+
+Sprites are drawn unexpanded and single colour, in front of the character
+pixels, inside the 320 by 200 window. A sprite starts only if it is enabled
+when the raster matches its Y register, shows its first row on the next line and
+runs for 21 lines, whatever Y and the enable bit say meanwhile. The
+`pal_vic_sprite_timing` test covers this.
+
+These are not modelled:
+
+- Sprite DMA does not stop the CPU, so code runs a little early on lines with
+  sprites.
+- The pointer and row data are read column by column as the line is drawn, not
+  latched once per line.
+- A sprite with X or Y expansion, multicolour or background priority set is not
+  drawn and does not collide.
+- Sprite-background collision and both collision interrupts are not raised.
+- Sprites are not drawn or collided in the border.
+
 ## Firmware roles and cold boot
 
 The qualified Open ROMs revision is
