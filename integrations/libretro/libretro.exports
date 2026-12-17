@@ -25,5 +25,6 @@
     retro_get_region;
     retro_get_memory_data;
     retro_get_memory_size;
+    a64_libretro_audio_dropped_frames;
   local: *;
 };

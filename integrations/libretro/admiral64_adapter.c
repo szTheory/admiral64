@@ -24,6 +24,15 @@
 #define A64_LIBRETRO_MAX_CRT_BYTES \
   (A64_LIBRETRO_CRT_HEADER_BYTES + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + \
    A64_ROML_ROM_BYTES)
+#define A64_LIBRETRO_AUDIO_QUEUE_FRAMES 4096U
+
+/* The ABI test observes the drop counter through dlsym, so the accessor must
+ * stay in the dynamic symbol table despite the hidden visibility preset. */
+#if defined(__GNUC__) || defined(__clang__)
+#define A64_LIBRETRO_TEST_EXPORT __attribute__((visibility("default")))
+#else
+#define A64_LIBRETRO_TEST_EXPORT
+#endif
 
 typedef enum a64_libretro_media_kind {
   A64_LIBRETRO_MEDIA_NONE = 0,
@@ -47,6 +56,9 @@ struct a64_libretro_state {
   unsigned port_device[2];
   a64_libretro_media_kind media_kind;
   uint8_t cpu_halt_reported;
+  int16_t audio_queue[A64_LIBRETRO_AUDIO_QUEUE_FRAMES * 2U];
+  size_t audio_queue_count;
+  uint64_t audio_dropped_frames;
 };
 
 static struct a64_libretro_state a64_state;
@@ -61,6 +73,60 @@ static uint8_t a64_rgb24[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
 static uint32_t a64_xrgb8888[A64_FRAME_WIDTH * A64_FRAME_HEIGHT];
 
 static char a64_halt_message[96];
+
+/* Test-only diagnostic: how many frames the bounded queue had to drop. */
+A64_LIBRETRO_TEST_EXPORT uint64_t a64_libretro_audio_dropped_frames(void) {
+  return a64_state.audio_dropped_frames;
+}
+
+static void a64_audio_queue_reset(void) {
+  a64_state.audio_queue_count = 0U;
+  a64_state.audio_dropped_frames = 0U;
+}
+
+/* Append interleaved stereo frames, dropping the oldest on overflow. */
+static void a64_audio_queue_append(const int16_t *frames, size_t count) {
+  size_t excess;
+  if (count == 0U) {
+    return;
+  }
+  if (count >= (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) {
+    a64_state.audio_dropped_frames +=
+        (uint64_t)(a64_state.audio_queue_count + count -
+                   (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES);
+    memcpy(a64_state.audio_queue,
+           frames + (count - (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) * 2U,
+           (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count = (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES;
+    return;
+  }
+  if (a64_state.audio_queue_count + count >
+      (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) {
+    excess = a64_state.audio_queue_count + count -
+             (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES;
+    memmove(a64_state.audio_queue, a64_state.audio_queue + excess * 2U,
+            (a64_state.audio_queue_count - excess) * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count -= excess;
+    a64_state.audio_dropped_frames += (uint64_t)excess;
+  }
+  memcpy(a64_state.audio_queue + a64_state.audio_queue_count * 2U, frames,
+         count * 2U * sizeof(int16_t));
+  a64_state.audio_queue_count += count;
+}
+
+/* Drop the accepted prefix so the remainder is retried on the next call. */
+static void a64_audio_queue_consume(size_t accepted) {
+  if (accepted == 0U || a64_state.audio_queue_count == 0U) {
+    return;
+  }
+  if (accepted < a64_state.audio_queue_count) {
+    memmove(a64_state.audio_queue, a64_state.audio_queue + accepted * 2U,
+            (a64_state.audio_queue_count - accepted) * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count -= accepted;
+    return;
+  }
+  a64_state.audio_queue_count = 0U;
+}
 
 static void a64_report(enum retro_log_level level, const char *format, ...) {
   va_list arguments;
@@ -520,6 +586,7 @@ static void a64_commit_session(a64_machine *machine, uint8_t *prg,
                                : 0U;
   a64_state.media_kind = media_kind;
   a64_state.cpu_halt_reported = 0U;
+  a64_audio_queue_reset();
 }
 
 static int16_t a64_key(unsigned key) {
@@ -647,6 +714,7 @@ void retro_init(void) {
   a64_state.port_device[0] = RETRO_DEVICE_JOYPAD;
   a64_state.port_device[1] = RETRO_DEVICE_JOYPAD;
   a64_log = NULL;
+  a64_audio_queue_reset();
   if (a64_environment != NULL) {
     (void)a64_environment(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &a64_log);
   }
@@ -663,6 +731,7 @@ void retro_deinit(void) {
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
   a64_state.cpu_halt_reported = 0U;
   a64_log = NULL;
+  a64_audio_queue_reset();
 }
 
 void retro_get_system_info(struct retro_system_info *info) {
@@ -700,6 +769,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 void retro_reset(void) {
   a64_machine *candidate;
   uint8_t *prg_copy;
+  a64_audio_queue_reset();
   if (a64_state.machine == NULL) {
     return;
   }
@@ -776,8 +846,30 @@ void retro_run(void) {
     stereo[sample * 2U + 1U] = stereo[sample * 2U];
   }
   if (a64_audio_sample_batch != NULL) {
-    (void)a64_audio_sample_batch(stereo, result.audio_samples_produced);
+    if (a64_state.audio_queue_count == 0U) {
+      size_t accepted =
+          a64_audio_sample_batch(stereo, result.audio_samples_produced);
+      if (accepted > result.audio_samples_produced) {
+        accepted = result.audio_samples_produced;
+      }
+      a64_audio_queue_append(stereo + accepted * 2U,
+                             result.audio_samples_produced - accepted);
+    } else {
+      size_t accepted;
+      a64_audio_queue_append(stereo, result.audio_samples_produced);
+      accepted = a64_audio_sample_batch(a64_state.audio_queue,
+                                        a64_state.audio_queue_count);
+      if (accepted > a64_state.audio_queue_count) {
+        accepted = a64_state.audio_queue_count;
+      }
+      a64_audio_queue_consume(accepted);
+    }
   } else if (a64_audio_sample != NULL) {
+    /* The single-sample path drains the queue before the new frame. */
+    while (a64_state.audio_queue_count != 0U) {
+      a64_audio_sample(a64_state.audio_queue[0], a64_state.audio_queue[1]);
+      a64_audio_queue_consume(1U);
+    }
     for (sample = 0U; sample < result.audio_samples_produced; ++sample) {
       a64_audio_sample(stereo[sample * 2U], stereo[sample * 2U + 1U]);
     }
@@ -912,6 +1004,7 @@ void retro_unload_game(void) {
   a64_state.startup_runs = 0U;
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
   a64_state.cpu_halt_reported = 0U;
+  a64_audio_queue_reset();
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
