@@ -58,7 +58,8 @@ the driver catches a failing, killed or missing case, and CI runs it too.
 
 Pull requests are gated on Linux only, by `public-history.yml`. Branch
 protection needs one status check, `ci-required`, which fails unless every
-other job in that workflow succeeded. A new job goes into its `needs` list.
+other job in that workflow succeeded. A new job goes into its `needs` list;
+`tools/check-ci-required.sh` fails CI if one is missing.
 
 `platforms.yml` builds and tests on macOS and Windows: weekly when `main` has
 changed, on tags, on a pull request that edits the workflow, and on request.
@@ -69,9 +70,12 @@ gh workflow run platforms.yml --ref <branch or tag>
 ```
 
 Do not make its jobs required checks: they do not report on other pull
-requests. They gate releases instead, through the platforms receipt below. The
-SDL3 player is built in hosted CI only by the macOS job. Tests that need
-firmware are not registered in either workflow.
+requests. They gate releases instead, through the platforms receipt below.
+
+The SDL3 desktop front end is deliberately not built on pull requests. It is
+built in hosted CI only by `platforms-macos`, which gates it at release. Tests
+that need firmware are not registered in either workflow: the ROM-dependent
+desktop tests run only locally, through `tools/check-open-inputs.sh --desktop`.
 
 ### Reusing Docker layers locally
 
@@ -122,9 +126,10 @@ until sanitized:
 - **Deck.** Follow the [Deck qualification runbook](deck-qualification.md): it
   stages the candidate, installs it, runs the Gaming Mode check and fills the
   copy of `tools/release/deck-receipt.txt` with what you observed.
-- **Platforms.** `tools/check-platform-gate.sh REVISION > FILE` writes it from a
-  platforms run that passed on both macOS and Windows for the candidate's source
-  revision.
+- **Platforms.** `tools/check-platform-gate.sh REVISION > FILE` writes it when,
+  for the candidate's source revision, a platforms run passed on both macOS and
+  Windows and a `public-history.yml` run passed `ci-required` on Linux. Pull
+  request runs do not count.
 
 Check a receipt against the candidate before the gate sees it. The helper runs
 the gate's own receipt decision and refuses placeholders and any receipt that
