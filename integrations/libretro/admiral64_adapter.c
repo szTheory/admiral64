@@ -582,6 +582,26 @@ static a64_input_state a64_poll_snapshot(void) {
   return input;
 }
 
+/* Labels name the control only: cartridges and PRG media map ports
+ * differently, so no label claims a guest port. */
+static void a64_describe_input(void) {
+#define A64_PAD(port, id, label) {port, RETRO_DEVICE_JOYPAD, 0U, id, label}
+#define A64_PAD_CONTROLS(port)                              \
+  A64_PAD(port, RETRO_DEVICE_ID_JOYPAD_UP, "Up"),           \
+      A64_PAD(port, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down"),   \
+      A64_PAD(port, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left"),   \
+      A64_PAD(port, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right"), \
+      A64_PAD(port, RETRO_DEVICE_ID_JOYPAD_B, "Fire")
+  static struct retro_input_descriptor descriptors[] = {
+      A64_PAD_CONTROLS(0U), A64_PAD_CONTROLS(1U), {0U, 0U, 0U, 0U, NULL}};
+#undef A64_PAD_CONTROLS
+#undef A64_PAD
+  if (a64_environment != NULL) {
+    (void)a64_environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
+                          descriptors);
+  }
+}
+
 static int a64_negotiate_pixel_format(void) {
   enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
   if (a64_environment != NULL &&
@@ -850,6 +870,7 @@ bool retro_load_game(const struct retro_game_info *game) {
     }
     a64_commit_session(candidate, NULL, 0U, &storage,
                        A64_LIBRETRO_MEDIA_CRT);
+    a64_describe_input();
     return true;
   }
   if (!a64_load_firmware(&storage, &firmware)) {
@@ -868,6 +889,7 @@ bool retro_load_game(const struct retro_game_info *game) {
   }
   a64_commit_session(candidate, prg_copy, game->size, &storage,
                      A64_LIBRETRO_MEDIA_PRG);
+  a64_describe_input();
   return true;
 }
 

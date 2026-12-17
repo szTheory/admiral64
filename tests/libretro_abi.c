@@ -1378,8 +1378,8 @@ static void build_pads_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
 #define BAND_FIRE UINT32_C(0x000000)
 #define BAND_UP_LEFT UINT32_C(0xB8666B)
 
-static int bands_are(uint32_t port1, uint32_t port1_fire, uint32_t port2,
-                     uint32_t port2_fire) {
+static int compare_bands(uint32_t port1, uint32_t port1_fire, uint32_t port2,
+                         uint32_t port2_fire, int report) {
   /* Left border, in the middle of each band. */
   static const unsigned rows[PAD_BANDS] = {73U, 121U, 169U, 217U};
   const uint32_t expected[PAD_BANDS] = {port1, port1_fire, port2, port2_fire};
@@ -1388,12 +1388,24 @@ static int bands_are(uint32_t port1, uint32_t port1_fire, uint32_t port2,
         last_frame[(size_t)rows[band] * FRAME_WIDTH + 4U] &
         UINT32_C(0xFFFFFF);
     if (seen != expected[band]) {
-      (void)fprintf(stderr, "band %u: 0x%06X, expected 0x%06X\n", band,
-                    (unsigned)seen, (unsigned)expected[band]);
+      if (report != 0) {
+        (void)fprintf(stderr, "band %u: 0x%06X, expected 0x%06X\n", band,
+                      (unsigned)seen, (unsigned)expected[band]);
+      }
       return 0;
     }
   }
   return 1;
+}
+
+static int bands_are(uint32_t port1, uint32_t port1_fire, uint32_t port2,
+                     uint32_t port2_fire) {
+  return compare_bands(port1, port1_fire, port2, port2_fire, 1);
+}
+
+static int bands_match(uint32_t port1, uint32_t port1_fire, uint32_t port2,
+                       uint32_t port2_fire) {
+  return compare_bands(port1, port1_fire, port2, port2_fire, 0);
 }
 
 static int bands_neutral(void) {
@@ -1446,13 +1458,14 @@ static int press_shows_in_same_call(unsigned port, int delayed, int *changed) {
   }
   joypad[port][RETRO_DEVICE_ID_JOYPAD_B] = 1;
   const int polls_before = poll_count;
-  const uint64_t before = frame_hash();
   if (!run_frames(1U) || poll_count != polls_before + 1) {
     return 0;
   }
-  *changed = frame_hash() != before;
-  if (*changed &&
-      !bands_are(BAND_IDLE, port1_fire, BAND_IDLE, port2_fire)) {
+  /* The bands were neutral before the press; compare only their pixels, since
+   * where a color change lands within its line varies from frame to frame. */
+  *changed = bands_match(BAND_IDLE, port1_fire, BAND_IDLE, port2_fire);
+  if (!*changed && !bands_match(BAND_IDLE, BAND_RELEASED, BAND_IDLE,
+                                BAND_RELEASED)) {
     return 0;
   }
   joypad[port][RETRO_DEVICE_ID_JOYPAD_B] = 0;
