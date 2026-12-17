@@ -26,7 +26,9 @@ REGENERATE = (
     "python3 -I tools/extract-65x02-vectors.py --source /path/to/65x02-cache "
     "--fetch --out tests/fixtures/nmos_cpu_vectors.h"
 )
-MAX_ENTRIES = 8
+MAX_CYCLES = 8
+# BRK ends with nine RAM bytes: six it reads and the three it pushes.
+MAX_RAM = 9
 CASE_NAME = re.compile(r"[0-9a-f]{2}( [0-9a-f]{2})*")
 
 # Every documented NMOS opcode: mnemonic and addressing mode.
@@ -77,10 +79,6 @@ def _documented():
 
 OPCODES = _documented()
 
-# Documented opcodes the core does not implement yet.
-PENDING = frozenset({0x00})
-
-
 class Refused(Exception):
     """The input or the request is not acceptable."""
 
@@ -91,9 +89,9 @@ def _integer(value, limit, what):
     return value
 
 
-def _entries(value, what):
-    if type(value) is not list or len(value) > MAX_ENTRIES:
-        raise Refused("%s is not a list of at most %d entries" % (what, MAX_ENTRIES))
+def _entries(value, limit, what):
+    if type(value) is not list or len(value) > limit:
+        raise Refused("%s is not a list of at most %d entries" % (what, limit))
     return value
 
 
@@ -107,7 +105,7 @@ def _state(value, what):
             value.get(key), limit, "%s register %s" % (what, key)
         )
     ram = []
-    for entry in _entries(value.get("ram"), what + " ram"):
+    for entry in _entries(value.get("ram"), MAX_RAM, what + " ram"):
         if type(entry) is not list or len(entry) != 2:
             raise Refused("%s ram entry is not a pair" % what)
         ram.append(
@@ -127,7 +125,7 @@ def validate_case(case):
     if type(name) is not str or CASE_NAME.fullmatch(name) is None:
         raise Refused("case name is not hex byte pairs separated by spaces")
     cycles = []
-    for entry in _entries(case.get("cycles"), "cycles"):
+    for entry in _entries(case.get("cycles"), MAX_CYCLES, "cycles"):
         if type(entry) is not list or len(entry) != 3:
             raise Refused("cycle is not a triple")
         if entry[2] not in ("read", "write"):
@@ -396,8 +394,8 @@ def render(selected):
         "  a64_cpu_vector_registers initial, final;",
         "  uint8_t initial_ram_count, final_ram_count, cycle_count;",
         "  a64_cpu_vector_ram initial_ram[%d], final_ram[%d];"
-        % (MAX_ENTRIES, MAX_ENTRIES),
-        "  a64_cpu_vector_cycle cycles[%d];" % MAX_ENTRIES,
+        % (MAX_RAM, MAX_RAM),
+        "  a64_cpu_vector_cycle cycles[%d];" % MAX_CYCLES,
         "} a64_cpu_vector;",
         "",
         "static const a64_cpu_vector a64_cpu_vectors[] = {",
@@ -422,7 +420,7 @@ def render(selected):
 
 
 def extract(source, out, fetch):
-    opcodes = sorted(set(OPCODES) - PENDING)
+    opcodes = sorted(OPCODES)
     if fetch:
         fetch_missing(source, opcodes)
     selected = []

@@ -93,6 +93,8 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
   add_test(NAME cpu_vectors COMMAND cpu_vectors_test)
   set_tests_properties(cpu_vectors PROPERTIES TIMEOUT 10)
+  add_test(NAME cpu_brk COMMAND cpu_vectors_test --brk)
+  set_tests_properties(cpu_brk PROPERTIES TIMEOUT 10)
 
   add_executable(native_cartridge_test tests/native_cartridge.c)
   target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)

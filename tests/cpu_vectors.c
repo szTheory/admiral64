@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EXPECTED_OPCODES 150U
+#define EXPECTED_OPCODES 151U
 #define MAX_CYCLES 8U
 
 /*
@@ -27,6 +27,8 @@ typedef struct opcode_labels {
 } opcode_labels;
 
 static const opcode_labels expected_labels[] = {
+    /* BRK */
+    {0x00, {"FdSSSII"}},
     /* immediate */
     {0x09, {"Fo"}},          {0x29, {"Fo"}},          {0x49, {"Fo"}},
     {0x69, {"Fo"}},          {0xA0, {"Fo"}},          {0xA2, {"Fo"}},
@@ -264,18 +266,177 @@ static int run_vector(a64_machine *machine, const a64_cpu_vector *vector) {
   return labels_allowed(vector);
 }
 
-int main(void) {
+/*
+ * BRK together with RTI, IRQ and NMI. The program is BRK, a padding byte and
+ * NOPs at $2000. The IRQ/BRK handler at $3000 is NOP, RTI and the NMI handler
+ * is at $4000.
+ */
+#define BRK_FLAGS UINT8_C(0x29) /* unused, decimal and carry; I clear */
+#define BRK_HANDLER_FLAGS UINT8_C(0x2D) /* the same with I set */
+
+static int brk_failed(const char *what) {
+  printf("FAIL: CPU_BRK %s\n", what);
+  return 0;
+}
+
+/* One whole instruction or interrupt entry. Returns the cycles taken. */
+static unsigned run_to_fetch(a64_machine *machine) {
+  unsigned cycles = 0U;
+  do {
+    a64_cpu6510_cycle(machine, 0U, 0U);
+    ++cycles;
+  } while (machine->cpu.state != (uint8_t)A64_CPU_FETCH &&
+           machine->cpu.state != (uint8_t)A64_CPU_HALTED &&
+           cycles < MAX_CYCLES);
+  return cycles;
+}
+
+static void brk_setup(a64_machine *machine) {
+  memset(memory, 0xEA, sizeof(memory));
+  memory[0x2000] = 0x00U;
+  memory[0x3001] = 0x40U;
+  memory[0xFFFA] = 0x00U;
+  memory[0xFFFB] = 0x40U;
+  memory[0xFFFC] = 0x00U;
+  memory[0xFFFD] = 0x20U;
+  memory[0xFFFE] = 0x00U;
+  memory[0xFFFF] = 0x30U;
+  access_count = 0U;
+  machine->irq_asserted = 0U;
+  machine->nmi_pending = 0U;
+  machine->cpu = (a64_cpu){.pc = 0x2000U,
+                           .p = BRK_FLAGS,
+                           .sp = 0xFFU,
+                           .state = (uint8_t)A64_CPU_FETCH};
+}
+
+/* The last three pushes, read from where an entry from SP $FF leaves them. */
+static int pushed(uint16_t return_address, uint8_t status) {
+  return memory[0x01FF] == (uint8_t)(return_address >> 8U) &&
+         memory[0x01FE] == (uint8_t)return_address && memory[0x01FD] == status;
+}
+
+static int check_brk_return(a64_machine *machine) {
+  brk_setup(machine);
+  if (run_to_fetch(machine) != 7U || machine->cpu.halted != 0U ||
+      machine->cpu.pc != 0x3000U || machine->cpu.sp != 0xFCU) {
+    return brk_failed("did not reach its handler in 7 cycles");
+  }
+  if (!pushed(0x2002U, BRK_FLAGS | 0x10U)) {
+    return brk_failed("pushed the wrong return address or status");
+  }
+  if (machine->cpu.p != BRK_HANDLER_FLAGS) {
+    return brk_failed("handler flags are not the old flags with I set");
+  }
+  (void)run_to_fetch(machine);
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x2002U || machine->cpu.p != BRK_FLAGS ||
+      machine->cpu.sp != 0xFFU) {
+    return brk_failed("RTI did not resume at BRK+2 with the old flags");
+  }
+  return 1;
+}
+
+static int check_irq_before_brk(a64_machine *machine) {
+  brk_setup(machine);
+  machine->irq_asserted = 1U;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x3000U || !pushed(0x2000U, BRK_FLAGS)) {
+    return brk_failed("IRQ at a BRK boundary was not taken first with B clear");
+  }
+  machine->irq_asserted = 0U;
+  (void)run_to_fetch(machine);
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x2000U) {
+    return brk_failed("RTI from the IRQ did not return to the BRK");
+  }
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x3000U || !pushed(0x2002U, BRK_FLAGS | 0x10U)) {
+    return brk_failed("did not run after the IRQ returned");
+  }
+  return 1;
+}
+
+static int check_irq_masked_in_handler(a64_machine *machine) {
+  brk_setup(machine);
+  (void)run_to_fetch(machine);
+  machine->irq_asserted = 1U;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x3001U || machine->cpu.sp != 0xFCU) {
+    return brk_failed("IRQ was taken inside the BRK handler");
+  }
+  return 1;
+}
+
+static int check_nmi_after_brk(a64_machine *machine) {
+  brk_setup(machine);
+  (void)run_to_fetch(machine);
+  machine->cpu.sp = 0xFFU;
+  machine->nmi_pending = 1U;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x4000U || !pushed(0x3000U, BRK_HANDLER_FLAGS)) {
+    return brk_failed("NMI after a BRK did not push B clear");
+  }
+  return 1;
+}
+
+static int check_nmi_after_reset(a64_machine *machine) {
+  brk_setup(machine);
+  a64_cpu6510_reset(machine);
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  machine->cpu.sp = 0xFFU;
+  machine->nmi_pending = 1U;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x4000U || !pushed(0x2000U, 0x24U)) {
+    return brk_failed("NMI after reset did not push B clear");
+  }
+  return 1;
+}
+
+/*
+ * Pins what this core does with an NMI raised during BRK: the BRK completes
+ * and the NMI is served at the next fetch. NMOS hijack of the running sequence
+ * is not modelled, so this is not a claim about hardware.
+ */
+static int check_nmi_during_brk(a64_machine *machine) {
+  brk_setup(machine);
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  machine->nmi_pending = 1U;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x3000U || !pushed(0x2002U, BRK_FLAGS | 0x10U)) {
+    return brk_failed("NMI during the sequence changed BRK (hijack is not "
+                      "modelled)");
+  }
+  machine->cpu.sp = 0xFFU;
+  (void)run_to_fetch(machine);
+  if (machine->cpu.pc != 0x4000U || !pushed(0x3000U, BRK_HANDLER_FLAGS)) {
+    return brk_failed("NMI during the sequence was not served at the next "
+                      "fetch");
+  }
+  return 1;
+}
+
+static int run_brk(a64_machine *machine) {
+  int passed = check_brk_return(machine);
+  passed &= check_irq_before_brk(machine);
+  passed &= check_irq_masked_in_handler(machine);
+  passed &= check_nmi_after_brk(machine);
+  passed &= check_nmi_after_reset(machine);
+  passed &= check_nmi_during_brk(machine);
+  if (passed != 0) {
+    puts("cpu_brk: passed");
+  }
+  return passed != 0 ? 0 : 1;
+}
+
+static int run_vectors(a64_machine *machine) {
   const size_t count = sizeof(a64_cpu_vectors) / sizeof(a64_cpu_vectors[0]);
   uint8_t seen[256] = {0};
   uint8_t failed[256] = {0};
   unsigned opcodes = 0U;
   unsigned failures = 0U;
-  a64_machine *machine = calloc(1U, sizeof(*machine));
-
-  if (machine == NULL) {
-    fputs("cpu_vectors: out of memory\n", stderr);
-    return 1;
-  }
   /* Vectors are in opcode order, so failures print in opcode order. */
   for (size_t index = 0; index < count; ++index) {
     const a64_cpu_vector *vector = &a64_cpu_vectors[index];
@@ -288,8 +449,6 @@ int main(void) {
       ++failures;
     }
   }
-  free(machine);
-
   printf("cpu_vectors: opcodes=%u vectors=%zu failed=%u\n", opcodes, count,
          failures);
   if (opcodes != EXPECTED_OPCODES) {
@@ -298,4 +457,29 @@ int main(void) {
     return 1;
   }
   return failures == 0U ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+  const char *mode = argc == 2 ? argv[1] : "";
+  a64_machine *machine = NULL;
+  int result = 2;
+
+  if (argc > 2) {
+    fputs("usage: cpu_vectors_test [--brk]\n", stderr);
+    return 2;
+  }
+  machine = calloc(1U, sizeof(*machine));
+  if (machine == NULL) {
+    fputs("cpu_vectors: out of memory\n", stderr);
+    return 1;
+  }
+  if (argc == 1) {
+    result = run_vectors(machine);
+  } else if (strcmp(mode, "--brk") == 0) {
+    result = run_brk(machine);
+  } else {
+    fputs("usage: cpu_vectors_test [--brk]\n", stderr);
+  }
+  free(machine);
+  return result;
 }
