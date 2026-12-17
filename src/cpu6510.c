@@ -1173,20 +1173,16 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
-  case A64_CPU_RTI_DUMMY:
-    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
-                 &value)) {
-      cpu->state = (uint8_t)A64_CPU_RTI_STACK_DUMMY;
-    }
-    break;
-  case A64_CPU_RTI_STACK_DUMMY:
-    stack_address = (uint16_t)(UINT16_C(0x0100) |
-                               (uint8_t)(cpu->sp + UINT8_C(1)));
-    if (cpu_read(machine, stack_address, A64_CPU_PHASE_STACK, ba_low, aec_low,
-                 &value)) {
+  case A64_CPU_RTI_STACK_DUMMY: {
+    /* The stack dummy read is at the unincremented stack address. */
+    const uint8_t rti_dummy_sp = cpu->sp;
+    stack_address = (uint16_t)(UINT16_C(0x0100) | rti_dummy_sp);
+    if (cpu_read(machine, stack_address, A64_CPU_PHASE_DUMMY_READ, ba_low,
+                 aec_low, &value)) {
       cpu->state = (uint8_t)A64_CPU_RTI_STATUS;
     }
     break;
+  }
   case A64_CPU_RTI_STATUS:
     stack_address = (uint16_t)(UINT16_C(0x0100) |
                                (uint8_t)(cpu->sp + UINT8_C(1)));

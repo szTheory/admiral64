@@ -37,7 +37,7 @@ exercises install and rollback. It publishes nothing. See the
 | `src/`, `include/`, `tools/`, the adapters and SDL3 front end under `integrations/`, the test programs and everything not listed below | Apache-2.0 (`LICENSE`) |
 | `tests/fixtures/cartridge_kernal.h`, `tests/fixtures/pal_diagnostic.h`, `tests/fixtures/relay_game.h` | Apache-2.0 |
 | `tests/fixtures/trail_quest.c` | MIT (`tests/fixtures/LICENSE-trail-quest.txt`) |
-| `tests/fixtures/nmos_branch_vectors.h` | MIT, copyright 2024 Thomas Harte (`tests/fixtures/NOTICE-65X02.md`) |
+| `tests/fixtures/nmos_branch_vectors.h`, `tests/fixtures/nmos_cpu_vectors.h` | MIT, copyright 2024 Thomas Harte et al (`tests/fixtures/NOTICE-65X02.md`) |
 | `games/beacon/` | MIT (`games/beacon/LICENSE`) |
 | `integrations/libretro/libretro.h` | MIT, the RetroArch team notice in the header |
 | `integrations/libfuturo/admiral64.patch` | Apache-2.0 for the lines this project adds; its context lines remain under the libfuturo project's own license and are not granted here |

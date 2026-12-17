@@ -86,6 +86,14 @@ if(A64_BUILD_LIBRETRO)
 endif()
 
 if(BUILD_TESTING)
+  # Compiles the CPU core with the test's own bus, so it must not also link
+  # admiral64::machine.
+  add_executable(cpu_vectors_test tests/cpu_vectors.c src/cpu6510.c)
+  target_include_directories(cpu_vectors_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  add_test(NAME cpu_vectors COMMAND cpu_vectors_test)
+  set_tests_properties(cpu_vectors PROPERTIES TIMEOUT 10)
+
   add_executable(native_cartridge_test tests/native_cartridge.c)
   target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
