@@ -1442,6 +1442,86 @@ done:
   return ok;
 }
 
+static int collision_frame_reads(a64_machine *machine, uint8_t expected) {
+  return a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+         a64_bus_read_cpu(machine, 0xD01EU) == expected;
+}
+
+static int run_vic_sprite_collisions(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "collision fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+  a64_bus_write_cpu(machine, 0xD016U, 0x08U);
+  a64_bus_write_cpu(machine, 0xD018U, 0x14U); /* Matrix at $0400. */
+  a64_bus_write_cpu(machine, 0x07F8U, 0x80U); /* Sprite 0 image at $2000. */
+  a64_bus_write_cpu(machine, 0x07F9U, 0x81U); /* Sprite 1 image at $2040. */
+  a64_bus_write_cpu(machine, 0x07FAU, 0x80U);
+  a64_bus_write_cpu(machine, 0x2001U, 0x40U); /* Sprite 0: pixel 9 only. */
+  a64_bus_write_cpu(machine, 0x2040U, 0x80U); /* Sprite 1: pixel 0 only. */
+  a64_bus_write_cpu(machine, 0xD000U, 100U);
+  a64_bus_write_cpu(machine, 0xD001U, 80U);
+  a64_bus_write_cpu(machine, 0xD002U, 100U);
+  a64_bus_write_cpu(machine, 0xD003U, 80U);
+  a64_bus_write_cpu(machine, 0xD004U, 200U);
+  a64_bus_write_cpu(machine, 0xD005U, 80U);
+  a64_bus_write_cpu(machine, 0xD015U, 7U);
+
+  if (!require_condition(collision_frame_reads(machine, 0U),
+                         "overlapping boxes with transparent pixels do not collide")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 109U); /* Pixel 0 meets pixel 9. */
+  if (!require_condition(collision_frame_reads(machine, 3U),
+                         "opaque overlap latches both sprites and no others") ||
+      !require_condition(a64_bus_read_cpu(machine, 0xD01EU) == 0U,
+                         "reading the collision latch clears it") ||
+      !require_condition(collision_frame_reads(machine, 3U),
+                         "a continuing overlap latches again")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK,
+          "overlap frame completes")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 130U);
+  if (!require_condition(collision_frame_reads(machine, 3U),
+                         "an unread collision stays latched after separation") ||
+      !require_condition(collision_frame_reads(machine, 0U),
+                         "separated sprites do not latch")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD01EU, 0xFFU);
+  if (!require_condition(a64_bus_read_cpu(machine, 0xD01EU) == 0U,
+                         "the collision latch ignores writes")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 109U);
+  a64_bus_write_cpu(machine, 0xD010U, 2U);
+  if (!require_condition(collision_frame_reads(machine, 0U),
+                         "the ninth X bit separates sprites")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD010U, 0U);
+  a64_bus_write_cpu(machine, 0xD015U, 5U);
+  ok = require_condition(collision_frame_reads(machine, 0U),
+                         "a disabled sprite does not collide");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1454,6 +1534,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
     return run_vic_sprites() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-collisions") == 0) {
+    return run_vic_sprite_collisions() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();

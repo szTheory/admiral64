@@ -271,6 +271,12 @@ static uint8_t vic_register_read(a64_machine *machine, uint8_t reg) {
   if (reg == 0x12U) {
     return (uint8_t)machine->vic.raster_line;
   }
+  if (reg == 0x1EU) {
+    /* Sprite-sprite collisions accumulate until the guest reads them. */
+    const uint8_t collisions = machine->vic.registers[reg];
+    machine->vic.registers[reg] = 0U;
+    return collisions;
+  }
   if (reg == 0x19U) {
     const uint8_t flags = (uint8_t)(machine->vic.registers[reg] & 0x0FU);
     const uint8_t pending =
@@ -287,7 +293,7 @@ static void vic_register_write(a64_machine *machine, uint8_t reg,
         (uint8_t)(machine->vic.registers[reg] & (uint8_t)~(value & 0x0FU));
   } else if (reg == 0x1AU) {
     machine->vic.registers[reg] = (uint8_t)(value & 0x0FU);
-  } else {
+  } else if (reg != 0x1EU) { /* The collision latch is read-only. */
     machine->vic.registers[reg] = value;
     if (reg == 0x20U) {
       machine->vic.border_color = (uint8_t)(value & UINT8_C(0x0F));
@@ -460,6 +466,8 @@ static void render_sprite_column(a64_machine *machine, uint32_t x_column,
   const uint16_t pointers =
       (uint16_t)(bank_base + ((registers[0x18U] & 0xF0U) << 6U) + 0x03F8U);
 
+  uint8_t opaque[8] = {0}; /* Sprites with an opaque pixel at each position. */
+
   /* Lower-numbered sprites cover higher-numbered sprites at opaque pixels. */
   for (unsigned index = 8U; index > 0U; --index) {
     const unsigned sprite = index - 1U;
@@ -487,7 +495,16 @@ static void render_sprite_column(a64_machine *machine, uint32_t x_column,
       if (sprite_bit < 24U && (bits & (UINT32_C(0x800000) >> sprite_bit)) != 0U) {
         put_pixel(machine, A64_DISPLAY_X + column_x + bit,
                   A64_DISPLAY_Y + y_pixel, registers[0x27U + sprite]);
+        opaque[bit] = (uint8_t)(opaque[bit] | mask);
       }
+    }
+  }
+  /* Collisions are detected only for the sprites and pixels composed here.
+   * The collision interrupt is not raised. */
+  for (uint32_t bit = 0U; bit < 8U; ++bit) {
+    if ((opaque[bit] & (uint8_t)(opaque[bit] - 1U)) != 0U) {
+      machine->vic.registers[0x1EU] =
+          (uint8_t)(machine->vic.registers[0x1EU] | opaque[bit]);
     }
   }
 }
