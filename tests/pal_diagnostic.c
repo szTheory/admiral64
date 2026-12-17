@@ -176,7 +176,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   uint8_t *basic = payload + A64_DIAGNOSTIC_HEADER_BYTES;
   uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES +
                     A64_BASIC_ROM_BYTES;
-  const size_t program_offset = 3U + 1763U;
+  const size_t program_offset = 3U + 1511U; /* Write lands on line $30. */
   a64_machine *machine;
   size_t i;
   int ok = 0;
@@ -221,7 +221,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
     a64_trace_event event;
     if (a64_machine_test_trace_get(machine, i, &event) &&
-        event.guest_cycle == UINT64_C(3540)) {
+        event.guest_cycle == UINT64_C(48) * UINT64_C(63) + UINT64_C(12)) {
       if (!require_condition(event.ba_low == 1U,
                              "PAL_VIC_BA_CYCLE_12: BA falls at cycle 12")) {
         goto done;
@@ -270,7 +270,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
     a64_trace_event event;
     if (a64_machine_test_trace_get(machine, i, &event) &&
-        event.guest_cycle == (uint64_t)(56U * 63U + 15U)) {
+        event.guest_cycle == (uint64_t)(48U * 63U + 15U)) {
       if (!require_condition(event.aec_low == 1U &&
                                  event.owner == A64_BUS_OWNER_VIC &&
                                  event.address == UINT16_C(0x0400),
@@ -780,7 +780,7 @@ static int run_cia_sid_test(void) {
   }
   {
     const size_t pixel =
-        ((size_t)(A64_DISPLAY_Y) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
+        ((size_t)(A64_DISPLAY_Y + 4U) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
     if (!require_condition(frame[pixel] == 0x4FU && frame[pixel + 1U] == 0xA3U &&
                                frame[pixel + 2U] == 0x46U &&
                                check_pressed_and_released_border(frame),
@@ -885,7 +885,7 @@ static int advance_partition(a64_machine *machine, uint64_t cycles,
 
 static int check_known_frame(const uint8_t *frame, const char *message) {
   const size_t display_pixel =
-      ((size_t)A64_DISPLAY_Y * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
+      ((size_t)(A64_DISPLAY_Y + 4U) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
   return require_condition(check_pressed_and_released_border(frame) &&
                                frame[display_pixel] == 0x4FU &&
                                frame[display_pixel + 1U] == 0xA3U &&
@@ -1412,16 +1412,16 @@ static int run_vic_sprites(void) {
           "sprite fixture produces a complete frame")) {
     goto done;
   }
-  /* VIC X=24 starts at frame X=32. VIC raster 20 starts frame row zero. */
+  /* VIC X=24 starts at frame X=32. VIC raster 15 starts frame row zero. */
   if (!require_condition(
-          frame_pixel_is(frame, 265U, 60U, black) &&
-              frame_pixel_is(frame, 265U, 61U, white) &&
-              frame_pixel_is(frame, 266U, 61U, red) &&
-              frame_pixel_is(frame, 268U, 61U, black) &&
-              frame_pixel_is(frame, 272U, 61U, white) &&
-              frame_pixel_is(frame, 281U, 61U, white) &&
-              frame_pixel_is(frame, 265U, 81U, white) &&
-              frame_pixel_is(frame, 265U, 82U, black),
+          frame_pixel_is(frame, 265U, 65U, black) &&
+              frame_pixel_is(frame, 265U, 66U, white) &&
+              frame_pixel_is(frame, 266U, 66U, red) &&
+              frame_pixel_is(frame, 268U, 66U, black) &&
+              frame_pixel_is(frame, 272U, 66U, white) &&
+              frame_pixel_is(frame, 281U, 66U, white) &&
+              frame_pixel_is(frame, 265U, 86U, white) &&
+              frame_pixel_is(frame, 265U, 87U, black),
           "sprite pointers, ninth X bit, transparency, row extent and overlap match")) {
     goto done;
   }
@@ -1432,11 +1432,114 @@ static int run_vic_sprites(void) {
       a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
           a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
                                         FRAME_STRIDE) == A64_OK &&
-          frame_pixel_is(frame, 265U, 61U, black) &&
-          frame_pixel_is(frame, 266U, 61U, black) &&
-          frame_pixel_is(frame, 350U, 61U, white) &&
-          frame_pixel_is(frame, 352U, 61U, red),
+          frame_pixel_is(frame, 265U, 66U, black) &&
+          frame_pixel_is(frame, 266U, 66U, black) &&
+          frame_pixel_is(frame, 350U, 66U, white) &&
+          frame_pixel_is(frame, 352U, 66U, red),
       "moved sprite clears its old pixels, respects enable and clips at the border");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int advance_two_frames(a64_machine *machine) {
+  return a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+         a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK;
+}
+
+/* Real PAL geometry, stated in raster lines so it does not depend on the core's
+ * own constants: the 25-row window is lines 51..250, text row 0 starts on line
+ * 48 + YSCROLL, and a sprite's first row is shown on line Y + 1. The 272-line
+ * frame centres the window, so frame row = raster line - 15. */
+static int run_vic_sprite_text_alignment(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  uint8_t frame[FRAME_BYTES];
+  static const uint8_t black[3] = {0x00U, 0x00U, 0x00U};
+  static const uint8_t white[3] = {0xFFU, 0xFFU, 0xFFU};
+  static const uint8_t red[3] = {0x88U, 0x37U, 0x3CU};
+  static const uint8_t green[3] = {0x4FU, 0xA3U, 0x46U};
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "alignment fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xDD00U, 2U);
+  a64_bus_write_cpu(machine, 0xDD02U, 3U); /* VIC bank 1: RAM charset. */
+  a64_bus_write_cpu(machine, 0xD018U, 0x40U); /* Matrix $5000, charset $4000. */
+  a64_bus_write_cpu(machine, 0xD020U, 2U);
+  a64_bus_write_cpu(machine, 0xD021U, 0U);
+  for (unsigned line = 0U; line < 8U; ++line) {
+    a64_bus_write_cpu(machine, (uint16_t)(0x4008U + line), 0xFFU);
+  }
+  /* Solid cells: row 0 beside and clear of the sprite, and row 24. */
+  a64_bus_write_cpu(machine, 0x5000U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0xD800U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0x5000U + 24U * 40U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0xD800U + 24U * 40U + 4U, 1U);
+  for (unsigned byte = 0U; byte < 63U; ++byte) {
+    a64_bus_write_cpu(machine, (uint16_t)(0x4800U + byte), 0xFFU);
+  }
+  a64_bus_write_cpu(machine, 0x53F8U, 0x20U);
+  a64_bus_write_cpu(machine, 0xD000U, 24U); /* Left edge of the window. */
+  a64_bus_write_cpu(machine, 0xD027U, 5U);
+  a64_bus_write_cpu(machine, 0xD015U, 1U);
+
+  for (unsigned y_scroll = 0U; y_scroll < 8U; ++y_scroll) {
+    a64_bus_write_cpu(machine, 0xD011U, (uint8_t)(0x18U + y_scroll));
+    a64_bus_write_cpu(machine, 0xD001U, 50U);
+    if (!require_condition(
+            advance_two_frames(machine) &&
+                a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                             FRAME_STRIDE) == A64_OK,
+            "alignment frame completes")) {
+      goto done;
+    }
+    for (unsigned raster = 40U; raster <= 262U; ++raster) {
+      const unsigned row = raster - 15U;
+      const int window = raster >= 51U && raster <= 250U;
+      const unsigned first = 48U + y_scroll;
+      const int text = (raster >= first && raster < first + 8U) ||
+                       (raster >= first + 192U && raster < first + 200U);
+      const int sprite = window && raster >= 51U && raster <= 71U;
+      const uint8_t *cell = !window ? red : text ? white : black;
+      const uint8_t *left = !window ? red : sprite ? green : black;
+      if (!frame_pixel_is(frame, 32U + 32U, row, cell) ||
+          !frame_pixel_is(frame, 32U, row, left)) {
+        (void)fprintf(stderr, "YSCROLL %u raster %u\n", y_scroll, raster);
+        (void)require_condition(0, "sprite and text share one vertical origin");
+        goto done;
+      }
+    }
+  }
+
+  /* The window, not the matrix, clips a sprite: ten lines of Y=40 and Y=240. */
+  for (unsigned pass = 0U; pass < 2U; ++pass) {
+    const unsigned y = pass == 0U ? 40U : 240U;
+    const unsigned top = pass == 0U ? 51U : 241U;
+    const unsigned bottom = pass == 0U ? 61U : 250U;
+    a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+    a64_bus_write_cpu(machine, 0xD001U, (uint8_t)y);
+    if (!require_condition(
+            advance_two_frames(machine) &&
+                a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                             FRAME_STRIDE) == A64_OK &&
+                frame_pixel_is(frame, 32U, top - 15U, green) &&
+                frame_pixel_is(frame, 32U, bottom - 15U, green) &&
+                frame_pixel_is(frame, 32U, top - 16U, pass == 0U ? red : black) &&
+                frame_pixel_is(frame, 32U, bottom - 14U,
+                               pass == 0U ? black : red),
+            "sprites clip at raster 51 and 250")) {
+      goto done;
+    }
+  }
+  ok = 1;
 done:
   a64_machine_destroy(&machine);
   return ok;
@@ -1534,6 +1637,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
     return run_vic_sprites() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-text-alignment") == 0) {
+    return run_vic_sprite_text_alignment() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprite-collisions") == 0) {
     return run_vic_sprite_collisions() ? 0 : 1;

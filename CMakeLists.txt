@@ -112,6 +112,8 @@ if(BUILD_TESTING)
   set_tests_properties(pal_cpu_vic PROPERTIES TIMEOUT 10)
   add_test(NAME pal_vic_sprites COMMAND pal_diagnostic_test --vic-sprites)
   set_tests_properties(pal_vic_sprites PROPERTIES TIMEOUT 5)
+  add_test(NAME pal_vic_sprite_text_alignment
+    COMMAND pal_diagnostic_test --vic-sprite-text-alignment)
   add_test(NAME pal_vic_sprite_collisions
     COMMAND pal_diagnostic_test --vic-sprite-collisions)
   set_tests_properties(pal_vic_sprite_collisions PROPERTIES TIMEOUT 5)

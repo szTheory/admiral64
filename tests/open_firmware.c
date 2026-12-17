@@ -6045,8 +6045,7 @@ static int verify_ready_glyphs(const a64_machine *machine,
   for (index = 0U; index < READY_CELLS; ++index) {
     const uint32_t x = A64_DISPLAY_X +
                        ((uint32_t)checkpoint->column + (uint32_t)index) * 8U;
-    const uint32_t y = A64_DISPLAY_Y + (uint32_t)checkpoint->row * 8U +
-                       (uint32_t)y_scroll;
+    const uint32_t y = a64_text_row_frame_y(checkpoint->row, y_scroll);
     const uint8_t code = ready_codes[index];
     const uint8_t color = (uint8_t)(machine->bus.color_ram[
         ((size_t)checkpoint->row * 40U + checkpoint->column + index) &
@@ -6882,7 +6881,7 @@ static int verify_trail_title_rendering(const a64_machine *machine) {
   }
   for (index = 0U; index < sizeof(trail_title_codes); ++index) {
     const uint32_t x = A64_DISPLAY_X + 14U * 8U + (uint32_t)index * 8U;
-    const uint32_t y = A64_DISPLAY_Y + 4U * 8U + (uint32_t)y_scroll;
+    const uint32_t y = a64_text_row_frame_y(4U, y_scroll);
     const size_t cell = 4U * 40U + 14U + index;
     const uint8_t color =
         (uint8_t)(machine->bus.color_ram[cell] & UINT8_C(0x0F));
@@ -7345,13 +7344,14 @@ static int test_vic_y_scroll(void) {
       goto done;
     }
   }
-  if (!require_condition(frame_pixel_is(frame, A64_DISPLAY_X, A64_DISPLAY_Y,
-                                        UINT8_C(0xFF), UINT8_C(0xFF),
-                                        UINT8_C(0xFF)) &&
-                             frame_pixel_is(frame, A64_DISPLAY_X + 7U,
-                                            A64_DISPLAY_Y + 7U, UINT8_C(0xFF),
-                                            UINT8_C(0xFF), UINT8_C(0xFF)),
-                         "zero-scroll glyph starts at row zero and ends at row seven")) {
+  /* YSCROLL 0 puts row 0 on raster 48..55; the window opens on raster 51, so
+   * glyph line 7 is window line 4 and glyph line 0 stays behind the border. */
+  if (!require_condition(frame_pixel_is(frame, A64_DISPLAY_X + 7U,
+                                        A64_DISPLAY_Y + 4U, UINT8_C(0xFF),
+                                        UINT8_C(0xFF), UINT8_C(0xFF)) &&
+                             frame_pixel_is(frame, A64_DISPLAY_X,
+                                            A64_DISPLAY_Y - 3U, 0U, 0U, 0U),
+                         "zero-scroll row zero is clipped by the top border")) {
     goto done;
   }
   machine->vic.registers[0x11U] = UINT8_C(0x1B);
@@ -7364,24 +7364,26 @@ static int test_vic_y_scroll(void) {
           "VIC completes a three-line-scroll frame")) {
     goto done;
   }
-  if (!require_condition(frame_pixel_is(
-                                 frame, A64_DISPLAY_X,
-                                 A64_DISPLAY_Y + UINT32_C(3), UINT8_C(0xFF),
-                                 UINT8_C(0xFF), UINT8_C(0xFF)) &&
-                             frame_pixel_is(
-                                 frame, A64_DISPLAY_X + UINT32_C(7),
-                                 A64_DISPLAY_Y + UINT32_C(10), UINT8_C(0xFF),
-                                 UINT8_C(0xFF), UINT8_C(0xFF)),
-                         "three-line scroll keeps glyph rows zero through seven in order")) {
+  if (!require_condition(
+          frame_pixel_is(frame, A64_DISPLAY_X, A64_DISPLAY_Y, 255U, 255U, 255U) &&
+              frame_pixel_is(frame, A64_DISPLAY_X + 7U, A64_DISPLAY_Y + 7U,
+                             255U, 255U, 255U),
+          "three-line scroll keeps glyph rows zero through seven in order")) {
     goto done;
   }
-  if (!require_condition(
-          frame_pixel_is(frame, A64_DISPLAY_X + 7U,
-                         A64_DISPLAY_Y + 23U * 8U + 3U + 7U, 255U, 255U, 255U) &&
-              frame_pixel_is(frame, A64_DISPLAY_X,
-                             A64_DISPLAY_Y + 24U * 8U + 3U, 0U, 0U, 0U),
-          "scroll does not repeat a fetched matrix row below the text region")) {
-    goto done;
+  {
+    uint8_t blue[3];
+    a64_palette_rgb(6U, blue);
+    if (!require_condition(
+            frame_pixel_is(frame, A64_DISPLAY_X + 7U,
+                           A64_DISPLAY_Y + 23U * 8U + 7U, 255U, 255U, 255U) &&
+                frame_pixel_is(frame, A64_DISPLAY_X, A64_DISPLAY_Y + 24U * 8U,
+                               blue[0], blue[1], blue[2]) &&
+                frame_pixel_is(frame, A64_DISPLAY_X,
+                               A64_DISPLAY_Y + A64_DISPLAY_HEIGHT, 0U, 0U, 0U),
+            "scroll keeps all 25 rows and no matrix row repeats below them")) {
+      goto done;
+    }
   }
   ok = 1;
 done:
@@ -7852,7 +7854,7 @@ static int type_run_and_verify_sys(a64_machine *machine,
     unsigned bit;
     for (bit = 0U; bit < 8U; ++bit) {
       const size_t pixel =
-          (((size_t)A64_DISPLAY_Y + (size_t)y_scroll + index) *
+          (((size_t)a64_text_row_frame_y(0U, y_scroll) + index) *
                (size_t)A64_FRAME_WIDTH +
            (size_t)A64_DISPLAY_X + bit) * 3U;
       if ((bits & (uint8_t)(UINT8_C(0x80) >> bit)) != 0U &&

@@ -1069,7 +1069,8 @@ static int write_cartridge_firmware(const char *directory) {
 
 static uint32_t beacon_pixel(unsigned row, unsigned column,
                              unsigned glyph_x, unsigned glyph_y) {
-  const unsigned y = DISPLAY_Y + 3U + row * 8U + glyph_y;
+  /* Beacon scrolls by three, which puts row 0 at the top of the window. */
+  const unsigned y = DISPLAY_Y + row * 8U + glyph_y;
   const unsigned x = DISPLAY_X + column * 8U + glyph_x;
   return last_frame[(size_t)y * FRAME_WIDTH + x] & UINT32_C(0xFFFFFF);
 }

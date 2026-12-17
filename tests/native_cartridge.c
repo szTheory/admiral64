@@ -159,7 +159,7 @@ static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {
 /* Beacon draws its own font in bank 0 and sets the VIC Y scroll to three. */
 static int cell_color(a64_machine *machine, unsigned row, unsigned column,
                       unsigned x, unsigned y, const uint8_t expected[3]) {
-  const unsigned frame_y = A64_DISPLAY_Y + row * 8U + 3U + y;
+  const unsigned frame_y = a64_text_row_frame_y(row, 3U) + y;
   const unsigned frame_x = A64_DISPLAY_X + column * 8U + x;
   const size_t offset = 3U * (frame_y * A64_FRAME_WIDTH + frame_x);
   const size_t cell = row * 40U + column;

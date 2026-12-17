@@ -9,8 +9,6 @@
 static const uint32_t A64_VIC_BAD_LINE_BA_FIRST = UINT32_C(12);
 static const uint32_t A64_VIC_BAD_LINE_AEC_FIRST = UINT32_C(15);
 static const uint32_t A64_VIC_BAD_LINE_LAST = UINT32_C(54);
-#define A64_VIC_LAST_MATRIX_LINE (A64_DISPLAY_FIRST_RASTER + A64_DISPLAY_HEIGHT - 8U)
-
 #define A64_RGB_BYTES_PER_PIXEL ((size_t)3U)
 #define A64_FRAME_RGB_BYTES \
   ((size_t)A64_FRAME_WIDTH * (size_t)A64_FRAME_HEIGHT * 3U)
@@ -417,17 +415,20 @@ uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address) {
 
 static int is_bad_line(uint16_t raster_line, uint8_t d011) {
   const uint8_t y_scroll = (uint8_t)(d011 & UINT8_C(0x07));
-  return raster_line >= A64_DISPLAY_FIRST_RASTER &&
+  return raster_line >= A64_VIC_FIRST_MATRIX_LINE &&
          raster_line <= A64_VIC_LAST_MATRIX_LINE &&
          ((raster_line & UINT16_C(0x0007)) == y_scroll);
 }
 
 static void render_character_column(a64_machine *machine, uint32_t x_column,
-                                    uint32_t y_pixel) {
-  const uint8_t y_scroll =
-      (uint8_t)(machine->vic.registers[0x11U] & UINT8_C(0x07));
+                                    uint16_t raster_line) {
+  const uint32_t first_row_line =
+      A64_VIC_FIRST_MATRIX_LINE + (machine->vic.registers[0x11U] & 7U);
+  /* Window lines before or after the 25 matrix rows show background. */
+  const int in_rows = raster_line >= first_row_line &&
+                      raster_line < first_row_line + A64_DISPLAY_HEIGHT;
   const uint8_t glyph_row =
-      (uint8_t)((y_pixel + UINT32_C(8) - (uint32_t)y_scroll) & UINT32_C(0x07));
+      (uint8_t)((raster_line - first_row_line) & UINT32_C(0x07));
   const uint8_t code = machine->vic.matrix[x_column];
   const uint8_t color = machine->vic.matrix_color[x_column];
   const uint8_t bank = machine->vic.bank;
@@ -436,7 +437,8 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
       (uint16_t)((uint16_t)(machine->vic.registers[0x18U] & 0x0EU) << 10U);
   const uint16_t glyph_address =
       (uint16_t)(bank_base + charset_offset + (uint16_t)code * 8U + glyph_row);
-  const uint8_t bits = vic_read_address(machine, glyph_address);
+  const uint8_t bits =
+      in_rows ? vic_read_address(machine, glyph_address) : UINT8_C(0);
   uint32_t bit;
   for (bit = 0U; bit < 8U; ++bit) {
     const uint8_t pixel_color =
@@ -444,7 +446,7 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
             ? color
             : machine->vic.background_color;
     put_pixel(machine, A64_DISPLAY_X + x_column * 8U + bit,
-              A64_DISPLAY_Y + y_pixel, pixel_color);
+              A64_DISPLAY_Y + raster_line - A64_DISPLAY_FIRST_RASTER, pixel_color);
   }
 }
 
@@ -515,11 +517,6 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
   const uint32_t first_crop_cycle =
       A64_VIC_BAD_LINE_AEC_FIRST - A64_DISPLAY_X / 8U;
-  const uint32_t y_scroll = machine->vic.registers[0x11U] & 7U;
-  const uint32_t first_text_line = A64_DISPLAY_FIRST_RASTER + y_scroll;
-  /* End the text region after the final fetched matrix row. */
-  const uint32_t text_end_line =
-      A64_VIC_LAST_MATRIX_LINE - ((A64_VIC_LAST_MATRIX_LINE - y_scroll) & 7U) + 8U;
   const int bad_line = is_bad_line(raster_line,
                                    machine->vic.registers[0x11U]);
   const uint8_t ba_low =
@@ -535,7 +532,7 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     const uint32_t screen_base =
         (uint32_t)((machine->vic.registers[0x18U] & 0xF0U) << 6U);
     const uint8_t bank = machine->vic.bank;
-    const uint32_t row = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER) / 8U;
+    const uint32_t row = (uint32_t)(raster_line - A64_VIC_FIRST_MATRIX_LINE) / 8U;
     const uint16_t screen_address = (uint16_t)(((uint16_t)bank << 14U) +
                                                (uint16_t)screen_base +
                                                (uint16_t)(row * 40U + column));
@@ -549,12 +546,13 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     machine->current_trace.owner = (uint8_t)A64_BUS_OWNER_VIC;
     machine->current_trace.requested_phase = (uint8_t)A64_CPU_PHASE_NONE;
   }
-  if (raster_line >= first_text_line && raster_line < text_end_line &&
+  if (raster_line >= A64_DISPLAY_FIRST_RASTER &&
+      raster_line < A64_DISPLAY_FIRST_RASTER + A64_DISPLAY_HEIGHT &&
       raster_cycle >= A64_VIC_BAD_LINE_AEC_FIRST &&
       raster_cycle <= A64_VIC_BAD_LINE_LAST) {
     const uint32_t y = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER);
     const uint32_t column = raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST;
-    render_character_column(machine, column, y);
+    render_character_column(machine, column, raster_line);
     render_sprite_column(machine, column, y, raster_line);
   } else if (raster_line >= first_crop_line &&
              raster_line < first_crop_line + A64_FRAME_HEIGHT &&
@@ -707,8 +705,7 @@ static int ready_glyphs_are_visible(a64_machine *machine, uint16_t row,
       for (glyph_x = 0U; glyph_x < 8U; ++glyph_x) {
         const uint32_t x = A64_DISPLAY_X +
                            ((uint32_t)column + index) * 8U + glyph_x;
-        const uint32_t y = A64_DISPLAY_Y + (uint32_t)row * 8U + y_scroll +
-                           glyph_y;
+        const uint32_t y = a64_text_row_frame_y(row, y_scroll) + glyph_y;
         const size_t pixel =
             ((size_t)y * (size_t)A64_FRAME_WIDTH + (size_t)x) * 3U;
         const uint8_t *expected = machine->palette[color];

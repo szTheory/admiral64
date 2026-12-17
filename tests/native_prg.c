@@ -51,7 +51,7 @@ static void populate_ready_state(a64_machine *machine) {
     machine->vic.frame[pixel + 1U] = UINT8_C(0xFF);
     machine->vic.frame[pixel + 2U] = UINT8_C(0xFF);
   }
-  machine->vic.registers[0x11U] = UINT8_C(0x18);
+  machine->vic.registers[0x11U] = UINT8_C(0x1B); /* KERNAL default scroll. */
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->vic.background_color = UINT8_C(0x00);
 }
