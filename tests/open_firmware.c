@@ -4688,9 +4688,186 @@ done:
   return ok;
 }
 
+static int test_sbc_zero_page_x(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0xF5); /* SBC $F8,X */
+  kernal[0x1CE3U] = UINT8_C(0xF8);
+  kernal[0x1CE4U] = UINT8_C(0xF5); /* SBC $F9,X */
+  kernal[0x1CE5U] = UINT8_C(0xF9);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic SBC zero-page,X image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x00F8U] = UINT8_C(0x31);
+  machine->bus.ram[0x0008U] = UINT8_C(0x01);
+  machine->bus.ram[0x0108U] = UINT8_C(0x40);
+  machine->bus.ram[0x00F9U] = UINT8_C(0x42);
+  machine->bus.ram[0x0009U] = UINT8_C(0x7F);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "SBC zero-page,X completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x80);
+  machine->cpu.x = UINT8_C(0x10);
+  machine->cpu.y = UINT8_C(0x55);
+  machine->cpu.p = UINT8_C(0x25); /* Carry set: no borrow. */
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x7F) &&
+                             machine->cpu.x == UINT8_C(0x10) &&
+                             machine->cpu.y == UINT8_C(0x55) &&
+                             machine->cpu.p == UINT8_C(0x65) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4),
+                         "SBC zero-page,X wraps and sets carry and overflow")) {
+    report_cpu_stop(machine, "SBC zero-page,X overflow case did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x00) &&
+                             machine->cpu.p == UINT8_C(0x27) &&
+                             machine->cpu.pc == UINT16_C(0xFCE6) &&
+                             a64_machine_guest_cycles(machine) == 10U,
+                         "SBC zero-page,X reaches zero and clears overflow")) {
+    report_cpu_stop(machine, "SBC zero-page,X zero case did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[10] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x00F8), UINT16_C(0x0008),
+        UINT16_C(0xFCE4), UINT16_C(0xFCE5), UINT16_C(0x00F9),
+        UINT16_C(0x0009)};
+    static const uint8_t phases[10] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 10U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.requested_phase == phases[index],
+                             "SBC zero-page,X reads base then wrapped address")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int test_adc_zero_page_x(void) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_machine *machine = NULL;
+  int ok = 0;
+  memset(basic, 0, sizeof(basic));
+  memset(kernal, UINT8_C(0xEA), sizeof(kernal));
+  memset(character, 0, sizeof(character));
+  kernal[0x1CE2U] = UINT8_C(0x75); /* ADC $F8,X */
+  kernal[0x1CE3U] = UINT8_C(0xF8);
+  kernal[0x1CE4U] = UINT8_C(0x75); /* ADC $F9,X */
+  kernal[0x1CE5U] = UINT8_C(0xF9);
+  kernal[0x1FFCU] = UINT8_C(0xE2);
+  kernal[0x1FFDU] = UINT8_C(0xFC);
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  if (!require_condition(a64_machine_create(NULL, &machine) == A64_OK &&
+                             a64_machine_load_firmware(machine, &firmware) ==
+                                 A64_OK,
+                         "synthetic ADC zero-page,X image loads")) {
+    goto done;
+  }
+  machine->bus.ram[0x00F8U] = UINT8_C(0x31);
+  machine->bus.ram[0x0008U] = UINT8_C(0x01);
+  machine->bus.ram[0x0108U] = UINT8_C(0x40);
+  machine->bus.ram[0x00F9U] = UINT8_C(0x42);
+  machine->bus.ram[0x0009U] = UINT8_C(0x80);
+  if (!require_condition(a64_machine_advance_cycles(machine, 2U) == A64_OK,
+                         "ADC zero-page,X completes reset vector")) {
+    goto done;
+  }
+  machine->cpu.a = UINT8_C(0x7E);
+  machine->cpu.x = UINT8_C(0x10);
+  machine->cpu.y = UINT8_C(0x55);
+  machine->cpu.p = UINT8_C(0x25); /* Carry set: adds one. */
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x80) &&
+                             machine->cpu.x == UINT8_C(0x10) &&
+                             machine->cpu.y == UINT8_C(0x55) &&
+                             machine->cpu.p == UINT8_C(0xE4) &&
+                             machine->cpu.pc == UINT16_C(0xFCE4),
+                         "ADC zero-page,X wraps, adds carry and sets overflow")) {
+    report_cpu_stop(machine, "ADC zero-page,X overflow case did not complete");
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 4U) == A64_OK &&
+                             machine->cpu.halted == 0U &&
+                             machine->cpu.a == UINT8_C(0x00) &&
+                             machine->cpu.p == UINT8_C(0x67) &&
+                             machine->cpu.pc == UINT16_C(0xFCE6) &&
+                             a64_machine_guest_cycles(machine) == 10U,
+                         "ADC zero-page,X carries out to zero")) {
+    report_cpu_stop(machine, "ADC zero-page,X zero case did not complete");
+    goto done;
+  }
+  {
+    static const uint16_t addresses[10] = {
+        UINT16_C(0xFFFC), UINT16_C(0xFFFD), UINT16_C(0xFCE2),
+        UINT16_C(0xFCE3), UINT16_C(0x00F8), UINT16_C(0x0008),
+        UINT16_C(0xFCE4), UINT16_C(0xFCE5), UINT16_C(0x00F9),
+        UINT16_C(0x0009)};
+    static const uint8_t phases[10] = {
+        A64_CPU_PHASE_RESET_VECTOR, A64_CPU_PHASE_RESET_VECTOR,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ,
+        A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+        A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_READ};
+    size_t index;
+    for (index = 0U; index < 10U; ++index) {
+      a64_trace_event event;
+      if (!require_condition(a64_machine_test_trace_get(machine, index, &event) &&
+                                 event.address == addresses[index] &&
+                                 event.requested_phase == phases[index],
+                             "ADC zero-page,X reads base then wrapped address")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int test_zero_page_index_family(void) {
   return test_cpx_zero_page() && test_lda_zero_page_x() &&
-         test_ldy_zero_page_x() && test_ror_zero_page_x();
+         test_ldy_zero_page_x() && test_ror_zero_page_x() &&
+         test_sbc_zero_page_x() && test_adc_zero_page_x();
 }
 
 static int test_stx_zero_page(void) {
