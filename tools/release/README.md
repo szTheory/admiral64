@@ -1,4 +1,4 @@
-# admiral64 v0.1.0 (experimental prerelease)
+# admiral64 v0.2.0 (experimental prerelease)
 
 This file records no stock-firmware, frontend or Steam Deck acceptance.
 Qualification evidence is listed with the release.
@@ -6,7 +6,13 @@ Qualification evidence is listed with the release.
 ## Scope
 
 - Machine: PAL C64 Games System.
-- Content: the Beacon cartridge, a normal 8 KiB cartridge image.
+- Content: the Beacon cartridge, a normal 8 KiB cartridge image. Beacon is the
+  only game claimed to work. The core accepts other files of its supported
+  formats, and no compatibility is claimed for them.
+- Controllers: in cartridges the first controller drives C64 joystick port 2
+  and the second drives port 1. Cartridges ignore the keyboard.
+- Processor: all documented 6510 instructions run. An undocumented one stops
+  the machine, and the core sends your frontend an on-screen notice.
 - Core: a libretro core for Linux x86_64.
 
 The glibc version the core needs is the highest `GLIBC_x.y` in the version
@@ -22,14 +28,14 @@ Run this beside the downloaded archive and its `.sha256` file, before you
 extract or run anything:
 
 ```sh
-sha256sum -c admiral64-v0.1.0-linux-x86_64.tar.gz.sha256
+sha256sum -c admiral64-v0.2.0-linux-x86_64.tar.gz.sha256
 ```
 
 Then extract and check the files:
 
 ```sh
-tar -xzf admiral64-v0.1.0-linux-x86_64.tar.gz
-cd admiral64-v0.1.0-linux-x86_64
+tar -xzf admiral64-v0.2.0-linux-x86_64.tar.gz
+cd admiral64-v0.2.0-linux-x86_64
 sha256sum -c SHA256SUMS
 ```
 
@@ -52,7 +58,7 @@ backed up with the suffix `.a64-previous`.
 ## 3. Play
 
 1. Load `Beacon.crt` with the admiral64 core.
-2. Use the first controller. It drives C64 joystick port 2.
+2. Use the first controller. Beacon reads C64 joystick port 2 only.
 3. Press fire (RetroPad B, the south button) to start.
 4. Move with the D-pad. Release a direction before you press it again.
 5. Guide the spark to the beacon.

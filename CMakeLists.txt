@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(admiral64 VERSION 0.1.0 LANGUAGES C)
+project(admiral64 VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -47,6 +47,7 @@ if(A64_BUILD_LIBRETRO)
   target_include_directories(admiral64_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro")
   target_link_libraries(admiral64_libretro PRIVATE admiral64::machine)
+  target_compile_definitions(admiral64_libretro PRIVATE A64_VERSION="${PROJECT_VERSION}")
   target_compile_definitions(admiral64_libretro PRIVATE _POSIX_C_SOURCE=200809L)
   target_compile_options(admiral64_libretro PRIVATE -Wall -Wextra -Wpedantic)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -72,6 +73,8 @@ if(A64_BUILD_LIBRETRO)
       target_compile_definitions(libretro_abi_test PRIVATE _DARWIN_C_SOURCE)
     endif()
     target_link_libraries(libretro_abi_test PRIVATE "${CMAKE_DL_LIBS}")
+    target_compile_definitions(libretro_abi_test PRIVATE
+      A64_VERSION="${PROJECT_VERSION}")
     add_test(NAME libretro_abi_halt
       COMMAND libretro_abi_test halt "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_halt PROPERTIES TIMEOUT 45)

@@ -275,6 +275,16 @@ static int load_api(const char *path) {
   LOAD_FUNCTION(get_region, "retro_get_region");
   LOAD_FUNCTION(get_memory_data, "retro_get_memory_data");
   LOAD_FUNCTION(get_memory_size, "retro_get_memory_size");
+  {
+    struct retro_system_info info = {0};
+    api.get_system_info(&info);
+    if (info.library_version == NULL ||
+        strcmp(info.library_version, A64_VERSION) != 0) {
+      (void)fprintf(stderr, "FAIL: the core does not report version %s\n",
+                    A64_VERSION);
+      goto missing_symbol;
+    }
+  }
   return 1;
 
 missing_symbol:
