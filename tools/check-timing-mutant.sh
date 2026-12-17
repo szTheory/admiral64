@@ -36,6 +36,7 @@ stage_source_tree() {
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
   ln -s "$machine_file" "$source_root/src/machine.c"
   ln -s "$PROJECT_ROOT/src/cpu6510.c" "$source_root/src/cpu6510.c"
+  ln -s "$PROJECT_ROOT/src/sid.c" "$source_root/src/sid.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
     "$source_root/src/machine_internal.h"
 }

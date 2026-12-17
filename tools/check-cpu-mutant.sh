@@ -39,6 +39,7 @@ stage() {
   ln -s "$PROJECT_ROOT/src/machine.c" "$source_root/src/machine.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
     "$source_root/src/machine_internal.h"
+  ln -s "$PROJECT_ROOT/src/sid.c" "$source_root/src/sid.c"
   cp "$TRUSTED_CPU" "$source_root/src/cpu6510.c"
 }
 

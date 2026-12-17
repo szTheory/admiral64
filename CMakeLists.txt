@@ -12,7 +12,7 @@ set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
 option(A64_BUILD_SDL3 "Build the optional SDL3 desktop player" OFF)
 option(A64_BUILD_LIBRETRO "Build the opt-in libretro core for Linux x86_64 or macOS" OFF)
 
-add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
+add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c src/sid.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
