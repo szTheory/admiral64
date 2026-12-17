@@ -232,6 +232,17 @@ dependency_revision=$(git -C "$DEPENDENCY_SOURCE" rev-parse HEAD)
 run_checked cmake --install "$SDK_BUILD" --prefix "$PREFIX_ORIGINAL"
 check_notices "$PREFIX_ORIGINAL"
 
+# The witness defines every lf_admiral64_ symbol itself, so the archived
+# adapter object is not linked; only the machine comes from the archive.
+ln -s "$PROJECT_ROOT/integrations/libfuturo/halt_witness.c" \
+  "$SDK_SOURCE/src/halt_witness.c"
+SDK_ARCHIVE=$(find "$PREFIX_ORIGINAL" -name 'liblibfuturo.a' | head -n 1)
+[ -n "$SDK_ARCHIVE" ] || fail 'installed static archive is missing'
+run_checked cc -std=c17 -DLF_HAS_ADMIRAL64=1 -I"$SDK_SOURCE/src" -I"$SDK_SOURCE/include" \
+  "$SDK_SOURCE/src/halt_witness.c" "$SDK_ARCHIVE" \
+  -o "$TASK_ROOT/halt_witness"
+run_checked "$TASK_ROOT/halt_witness"
+
 mv "$SDK_SOURCE" "$TASK_ROOT/.sdk-src-hidden"
 mv "$SDK_BUILD" "$TASK_ROOT/.sdk-build-hidden"
 [ ! -e "$SDK_SOURCE" ] && [ ! -e "$SDK_BUILD" ] || \
@@ -253,7 +264,7 @@ mv "$PREFIX_ORIGINAL" "$PREFIX_MOVED"
 check_notices "$PREFIX_MOVED"
 run_consumer "$PREFIX_MOVED" "$CONSUMER_MOVED_BUILD" relocated
 
-printf 'check-libfuturo: sdk=%s nesturbator=%s producer_build_id=%s original_consumer=pass relocated_consumer=pass notices=libfuturo,nesturbator fingerprint_baseline=%s fingerprint_changed=%s fingerprint_restored=%s configure_seconds=%s compile_seconds=%s result=pass\n' \
+printf 'check-libfuturo: sdk=%s nesturbator=%s producer_build_id=%s original_consumer=pass relocated_consumer=pass halt_witness=pass notices=libfuturo,nesturbator fingerprint_baseline=%s fingerprint_changed=%s fingerprint_restored=%s configure_seconds=%s compile_seconds=%s result=pass\n' \
   "$actual_revision" "$dependency_revision" "$BASELINE_BUILD_ID" \
   "$BASELINE_BUILD_ID" "$MUTATED_BUILD_ID" "$RESTORED_BUILD_ID" \
   "$configure_seconds" "$compile_seconds"

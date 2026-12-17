@@ -801,8 +801,8 @@ static int test_video_audio_input_and_preflight(void) {
         "frame result reports complete work, bounded RGB24, and mono PCM metadata");
   CHECK(produced == 957U && samples_for_frame(2U) == 958U,
         "consecutive PAL frames declare literal PCM sample counts 957 then 958");
-  CHECK(subject_frame[0] == 0x00U && subject_frame[1] == 0xCCU &&
-            subject_frame[2] == 0x55U &&
+  CHECK(subject_frame[0] == 0x4FU && subject_frame[1] == 0xA3U &&
+            subject_frame[2] == 0x46U &&
             padding_is_untouched(subject_frame, 0x5A),
         "guest-visible port-one press changes the pixel while row padding stays intact");
   {
@@ -838,8 +838,8 @@ static int test_video_audio_input_and_preflight(void) {
         "released control instance advances its first frame");
   CHECK(control_result.sampled_buttons == 0U &&
             control_result.audio_produced_samples == produced &&
-            control_frame[0] == 0x88U && control_frame[1] == 0x00U &&
-            control_frame[2] == 0x00U &&
+            control_frame[0] == 0x88U && control_frame[1] == 0x37U &&
+            control_frame[2] == 0x3CU &&
             memcmp(subject_audio, control_audio,
                    produced * sizeof(subject_audio[0])) == 0,
         "released control keeps the original border pixel and matches SID samples");
@@ -853,8 +853,8 @@ static int test_video_audio_input_and_preflight(void) {
   ++frame_number;
   CHECK(subject_result.audio_produced_samples == samples_for_frame(frame_number) &&
             subject_result.cumulative_units == frame_number &&
-            subject_frame[0] == 0x88U && subject_frame[1] == 0x00U &&
-            subject_frame[2] == 0x00U,
+            subject_frame[0] == 0x88U && subject_frame[1] == 0x37U &&
+            subject_frame[2] == 0x3CU,
         "second consecutive frame reports 958 bounded samples and released border");
 
   for (bit = 0U; bit <= 12U; ++bit) {
@@ -878,8 +878,8 @@ static int test_video_audio_input_and_preflight(void) {
               padding_is_untouched(subject_frame, 0x5A),
           "advance samples the exact supported mask at the frame boundary");
     if (bit == 0U) {
-      CHECK(subject_frame[0] == 0x00U && subject_frame[1] == 0xCCU &&
-                subject_frame[2] == 0x55U,
+      CHECK(subject_frame[0] == 0x4FU && subject_frame[1] == 0xA3U &&
+                subject_frame[2] == 0x46U,
             "port-one up remains visible to the guest after a release edge");
     }
   }
@@ -983,7 +983,7 @@ int main(void) {
     return 1;
   }
   (void)printf(
-      "admiral64_installed: profile=%s configuration=%s build_id=%s frames=12 pixel=88,00,00 pcm=48000/1Hz-mono result=pass\n",
+      "admiral64_installed: profile=%s configuration=%s build_id=%s frames=12 pixel=88,37,3C pcm=48000/1Hz-mono result=pass\n",
       A64_PROFILE_ID, A64_CONFIGURATION_ID, EXPECTED_BUILD_ID);
   return 0;
 }

@@ -122,6 +122,15 @@ typedef enum a64_status {
   A64_NOT_LOADED = 4
 } a64_status;
 
+/* Record of the CPU stopping on an undocumented instruction. Every field is 0
+ * while the CPU is running. guest_cycle is the cycle of the opcode fetch. */
+typedef struct a64_cpu_halt {
+  uint8_t halted;
+  uint8_t opcode;
+  uint16_t address;
+  uint64_t guest_cycle;
+} a64_cpu_halt;
+
 /* Output is RGB24, row-major. The destination remains caller-owned. A short
  * buffer or invalid stride is rejected before any bytes are written. */
 a64_status a64_machine_create(const a64_allocator *allocator,
@@ -152,6 +161,11 @@ a64_status a64_machine_load_prg(a64_machine *machine, const uint8_t *prg_data,
                                  size_t prg_size_bytes,
                                  a64_media_diagnostic *out_diagnostic);
 a64_status a64_machine_reset(a64_machine *machine);
+/* Ask whether the CPU has halted. Advance calls still return A64_OK after a
+ * halt, and the video and audio devices keep running. a64_machine_reset clears
+ * the record. A null argument is rejected without writing to out_halt. */
+a64_status a64_machine_cpu_halt(const a64_machine *machine,
+                                a64_cpu_halt *out_halt);
 /* A call is bounded to at most one PAL frame of guest work. */
 a64_status a64_machine_advance_cycles(a64_machine *machine,
                                       uint64_t guest_cycles);
@@ -169,6 +183,10 @@ a64_status a64_machine_advance_av(a64_machine *machine,
                                   int16_t *audio_destination,
                                   size_t audio_capacity_samples,
                                   a64_advance_result *out_result);
+/* Copies the raster as drawn so far. It holds a complete frame when
+ * a64_machine_guest_cycles is a multiple of A64_PAL_CYCLES_PER_FRAME; the next
+ * cycle clears it. A host that advances in smaller pieces must stop on that
+ * boundary and copy there. */
 a64_status a64_machine_copy_frame_rgb24(const a64_machine *machine,
                                         uint8_t *destination,
                                         size_t capacity_bytes,

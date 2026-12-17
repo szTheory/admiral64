@@ -141,7 +141,7 @@ def screenshot():
 
 
 def pixel(image, row, column, glyph_x, glyph_y):
-    return image.getpixel((32 + column * 8 + glyph_x, 39 + row * 8 + glyph_y))
+    return image.getpixel((32 + column * 8 + glyph_x, 36 + row * 8 + glyph_y))
 
 
 def is_title(image):

@@ -76,6 +76,11 @@ static uint8_t character_rom[A64_CHARACTER_ROM_BYTES];
 static size_t assertions;
 static char scratch_directory[4096];
 static char last_core_error[256];
+static unsigned halt_log_count;
+static char halt_log[256];
+static unsigned message_count;
+static unsigned message_frames;
+static char last_message[256];
 
 static int check(int condition, const char *description) {
   ++assertions;
@@ -100,6 +105,10 @@ static void log_callback(enum retro_log_level level, const char *format, ...) {
     va_start(arguments, format);
     (void)vsnprintf(last_core_error, sizeof(last_core_error), format, arguments);
     va_end(arguments);
+    if (strstr(last_core_error, "CPU halted on") != NULL) {
+      ++halt_log_count;
+      (void)snprintf(halt_log, sizeof(halt_log), "%s", last_core_error);
+    }
   }
 }
 
@@ -108,6 +117,13 @@ static bool environment_callback(unsigned command, void *data) {
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
     *(const char **)data = system_directory;
     return true;
+  case RETRO_ENVIRONMENT_SET_MESSAGE: {
+    const struct retro_message *message = (const struct retro_message *)data;
+    ++message_count;
+    message_frames = message->frames;
+    (void)snprintf(last_message, sizeof(last_message), "%s", message->msg);
+    return true;
+  }
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
     pixel_format_set =
         *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
@@ -1069,7 +1085,8 @@ static int write_cartridge_firmware(const char *directory) {
 
 static uint32_t beacon_pixel(unsigned row, unsigned column,
                              unsigned glyph_x, unsigned glyph_y) {
-  const unsigned y = DISPLAY_Y + 3U + row * 8U + glyph_y;
+  /* Beacon scrolls by three, which puts row 0 at the top of the window. */
+  const unsigned y = DISPLAY_Y + row * 8U + glyph_y;
   const unsigned x = DISPLAY_X + column * 8U + glyph_x;
   return last_frame[(size_t)y * FRAME_WIDTH + x] & UINT32_C(0xFFFFFF);
 }
@@ -1201,6 +1218,126 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
   return 1;
 }
 
+/* Normal 8 KiB cartridge that sounds a held note, waits for fire on port 2
+ * and raster line $80, turns the border red and then executes $02. */
+static void build_halting_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
+  static const uint8_t header[] = {
+      'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
+      'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
+      0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
+      0x00U, 0x01U};
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t roml[] = {
+      /* $8000: cold and warm vectors, CBM80 */
+      0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+      /* $8009: volume, frequency, envelope, triangle with gate */
+      0xA9U, 0x0FU, 0x8DU, 0x18U, 0xD4U, 0xA9U, 0x20U, 0x8DU, 0x01U, 0xD4U,
+      0xA9U, 0x00U, 0x8DU, 0x05U, 0xD4U, 0xA9U, 0xF0U, 0x8DU, 0x06U, 0xD4U,
+      0xA9U, 0x11U, 0x8DU, 0x04U, 0xD4U,
+      /* $8022: wait for fire */
+      0xADU, 0x00U, 0xDCU, 0x29U, 0x10U, 0xD0U, 0xF9U,
+      /* $8029: wait for raster line $80 */
+      0xADU, 0x12U, 0xD0U, 0xC9U, 0x80U, 0xD0U, 0xF9U,
+      /* $8030: red border, then an undocumented opcode at $8035 */
+      0xA9U, 0x02U, 0x8DU, 0x20U, 0xD0U, 0x02U};
+  memset(cartridge, 0, BEACON_CRT_BYTES);
+  memcpy(cartridge, header, sizeof(header));
+  memcpy(cartridge + 64U, chip, sizeof(chip));
+  memcpy(cartridge + 80U, roml, sizeof(roml));
+}
+
+static int fire_until_halt(unsigned expected_messages) {
+  unsigned frame;
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  for (frame = 0U; frame < 10U && message_count < expected_messages; ++frame) {
+    if (!run_frames(1U)) {
+      return 0;
+    }
+  }
+  joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 0;
+  return message_count == expected_messages &&
+         halt_log_count == expected_messages;
+}
+
+static int sounds_before_fire(unsigned expected_messages) {
+  const uint64_t before = nonzero_audio_samples;
+  return run_frames(6U) && nonzero_audio_samples > before &&
+         message_count == expected_messages &&
+         halt_log_count == expected_messages;
+}
+
+static int test_halt(const char *core_path, const char *directory) {
+  uint8_t cartridge[BEACON_CRT_BYTES];
+  const struct retro_game_info game = {.data = cartridge,
+                                       .size = sizeof(cartridge)};
+  build_halting_cartridge(cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core");
+  CHECK(api.load_game(&game), "halting cartridge boots");
+  CHECK(sounds_before_fire(0U), "running cartridge sounds and reports nothing");
+  CHECK(fire_until_halt(1U), "halt gives one notice and one error log");
+  CHECK(message_frames > 0U && strstr(last_message, "$02") != NULL &&
+            strstr(last_message, "$8035") != NULL &&
+            strstr(halt_log, "$02") != NULL &&
+            strstr(halt_log, "$8035") != NULL,
+        "notice and log name the opcode and address");
+  const uint32_t top = last_frame[0];
+  const uint64_t halted_frame = frame_hash();
+  const uint64_t sounded = nonzero_audio_samples;
+  CHECK(last_frame[(size_t)(FRAME_HEIGHT - 1U) * FRAME_WIDTH] != top,
+        "halting frame differs between top and bottom border");
+  for (unsigned frame = 0U; frame < 10U; ++frame) {
+    CHECK(run_frames(1U) && last_frame[0] == top,
+          "halted picture keeps the halting frame top-left pixel");
+    CHECK(frame_hash() == halted_frame, "halted picture stays frozen");
+  }
+  CHECK(nonzero_audio_samples == sounded && message_count == 1U &&
+            halt_log_count == 1U && callback_error == 0,
+        "halted session is silent and reports once");
+  api.reset();
+  CHECK(sounds_before_fire(1U), "reset returns the audio");
+  CHECK(fire_until_halt(2U), "a halt after reset is reported again");
+  api.unload_game();
+  CHECK(api.load_game(&game) && sounds_before_fire(2U),
+        "reloading returns the audio");
+  CHECK(fire_until_halt(3U), "a halt after reload is reported again");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+static int run_halt_test(const char *core_path) {
+  static const char *const created[] = {"c64gs/390852-01.u4",
+                                        "c64gs/901225-01.u5", "c64gs", ""};
+  const char *temporary = getenv("TMPDIR");
+  char directory[1024];
+  char path[1100];
+  const int length = snprintf(
+      directory, sizeof(directory), "%s/a64-halt.XXXXXX",
+      temporary != NULL && temporary[0] != '\0' ? temporary : "/tmp");
+  if (length <= 0 || (size_t)length >= sizeof(directory) ||
+      mkdtemp(directory) == NULL) {
+    (void)fprintf(stderr, "FAIL: scratch directory\n");
+    return 0;
+  }
+  const int result = write_cartridge_firmware(directory) &&
+                     test_halt(core_path, directory);
+  if (core_handle != NULL) {
+    api.deinit();
+    (void)dlclose(core_handle);
+    core_handle = NULL;
+  }
+  for (size_t i = 0U; i < sizeof(created) / sizeof(created[0]); ++i) {
+    (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
+    (void)remove(path);
+  }
+  return result;
+}
+
 int main(int argc, char **argv) {
   const char *emit_path = NULL;
   if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware") == 0) {
@@ -1209,6 +1346,9 @@ int main(int argc, char **argv) {
       return 1;
     }
     return 0;
+  }
+  if (argc == 3 && strcmp(argv[1], "halt") == 0) {
+    return run_halt_test(argv[2]) != 0 ? 0 : 1;
   }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
@@ -1236,6 +1376,7 @@ int main(int argc, char **argv) {
                   "usage: libretro_abi_test tracer CORE ROM_DIR [--emit-relay FILE]\n"
                   "       libretro_abi_test lifecycle CORE ROM_DIR\n"
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
+                  "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n");
     return 2;
   }

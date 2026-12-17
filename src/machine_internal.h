@@ -9,7 +9,16 @@
 #define A64_TRACE_CAPACITY A64_PAL_CYCLES_PER_FRAME
 #define A64_DISPLAY_X UINT32_C(32)
 #define A64_DISPLAY_Y UINT32_C(36)
-#define A64_DISPLAY_FIRST_RASTER UINT32_C(56)
+/* PAL raster lines: the 25-row window is 51..250 and bad lines can occur on
+ * $30..$F7. YSCROLL places text row 0 on line 48 + YSCROLL. */
+#define A64_DISPLAY_FIRST_RASTER UINT32_C(51)
+#define A64_VIC_FIRST_MATRIX_LINE UINT32_C(48)
+#define A64_VIC_LAST_MATRIX_LINE UINT32_C(247)
+
+/* Frame row of a text row's first line; YSCROLL 3 fills the window exactly. */
+static inline uint32_t a64_text_row_frame_y(uint32_t row, uint32_t y_scroll) {
+  return A64_DISPLAY_Y + row * 8U + y_scroll - 3U;
+}
 
 typedef enum a64_bus_owner {
   A64_BUS_OWNER_NONE = 0,
@@ -74,6 +83,10 @@ typedef enum a64_cpu_state {
   A64_CPU_INDIRECT_Y_OPERAND,
   A64_CPU_INDIRECT_Y_LOW,
   A64_CPU_INDIRECT_Y_HIGH,
+  A64_CPU_INDIRECT_X_OPERAND,
+  A64_CPU_INDIRECT_X_DUMMY,
+  A64_CPU_INDIRECT_X_LOW,
+  A64_CPU_INDIRECT_X_HIGH,
   A64_CPU_ABSOLUTE_LOW,
   A64_CPU_ABSOLUTE_HIGH,
   A64_CPU_JMP_INDIRECT_TARGET_LOW,
@@ -106,6 +119,7 @@ typedef enum a64_cpu_state {
   A64_CPU_BRANCH_DUMMY,
   A64_CPU_BRANCH_PAGE_CROSS_DUMMY,
   A64_CPU_IMPLIED,
+  A64_CPU_BRK_PADDING,
   A64_CPU_IRQ_DUMMY_ONE,
   A64_CPU_IRQ_DUMMY_TWO,
   A64_CPU_IRQ_PUSH_HIGH,
@@ -113,7 +127,6 @@ typedef enum a64_cpu_state {
   A64_CPU_IRQ_PUSH_STATUS,
   A64_CPU_IRQ_VECTOR_LOW,
   A64_CPU_IRQ_VECTOR_HIGH,
-  A64_CPU_RTI_DUMMY,
   A64_CPU_RTI_STACK_DUMMY,
   A64_CPU_RTI_STATUS,
   A64_CPU_RTI_LOW,
@@ -137,6 +150,8 @@ typedef struct a64_cpu {
   uint8_t phase;
   uint8_t halted;
   uint8_t nmi_seen;
+  /* The B bit of the next interrupt-sequence status push: 1 for BRK. */
+  uint8_t push_break;
 } a64_cpu;
 
 typedef struct a64_cia {

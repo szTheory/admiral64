@@ -101,6 +101,8 @@ jobs:
         run: tools/check-release-scripts.sh
       - name: Prove a failing, killed or missing case fails the shard run
         run: tools/check-release-sharding.sh
+      - name: Check the CPU vector fixture against its pinned digests
+        run: python3 -I tools/extract-65x02-vectors.py --self-test
       - name: Run native PAL gate with stage timings
         run: tools/check-pal.sh
       - name: Run one-cycle timing mutation with elapsed time
@@ -118,3 +120,5 @@ jobs:
             printf 'Timing mutation elapsed: %ss\n' "$elapsed" \
               >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Prove the CPU vectors catch result, cycle and bus mutations
+        run: tools/check-cpu-mutant.sh

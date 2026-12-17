@@ -44,6 +44,7 @@ Run the remaining native, timing, SDK, and public-tree checks with:
 
 ```sh
 tools/check-timing-mutant.sh
+tools/check-cpu-mutant.sh
 tools/check-libfuturo.sh --fingerprint-control
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
@@ -60,6 +61,67 @@ that the package fingerprint follows the source and remains stable after
 relocation. `--public-checkout` clones the local committed source into a clean
 checkout, checks that private paths are absent, then runs the native suite
 there. These checks do not push a branch or run a hosted workflow.
+
+## CPU coverage and halts
+
+The core runs all 151 documented 6510 instructions. Each of the other 105
+opcodes stops the machine. `a64_machine_cpu_halt` then reports the opcode, its
+address and the guest cycle of its fetch, until a reset. This adds no game
+compatibility claim.
+
+In the libretro core, a halt during play shows one notice, logs one line, keeps
+the halting frame and goes silent. Reset, reload and quit work as usual. The
+libfuturo adapter sets the stop reason `LF_STOP_CORE_HALTED`, and the desktop
+front end logs one line, keeps the picture and goes silent.
+
+| Test | What it checks |
+|---|---|
+| `cpu_vectors` | Registers, memory, cycle count and bus accesses of documented instructions against selected reference cases |
+| `cpu_brk` | BRK and its return, and its order against IRQ and NMI |
+| `cpu_stalls` | The same reference cases with VIC bus stalls |
+| `cpu_undocumented` | All 105 undocumented opcodes halt |
+| `native_cartridge_halt` | The halt query, and BRK, on the whole machine |
+| `libretro_abi_halt` | The notice, log line, frozen picture and silence |
+
+```sh
+tools/check-pal.sh -R '^cpu_|^native_cartridge_halt$'
+tools/check-cpu-mutant.sh
+cmake -S . -B /path/outside/checkout/libretro-build -DA64_BUILD_LIBRETRO=ON
+cmake --build /path/outside/checkout/libretro-build
+ctest --test-dir /path/outside/checkout/libretro-build -R '^libretro_abi_halt$'
+```
+
+`libretro_abi_halt` needs the libretro build, which supports macOS and Linux
+x86_64. `tools/check-cpu-mutant.sh` requires three one-line CPU mutations to fail their named
+witnesses. `tools/check-libfuturo.sh` prints `halt_witness=pass` when the
+adapter reports the halt. In an SDL3 build with ROM inputs or without,
+`desktop_play_halt` checks that the desktop front end holds the halting picture,
+and `desktop_play_present` checks that it presents complete frames. Both use
+dummy drivers, so a real display, audio device and RetroArch or ES-DE notice
+have no automated check.
+
+The reference cases in `tests/fixtures/nmos_cpu_vectors.h` come from the pinned
+SingleStepTests/65x02 commit named in `tests/fixtures/NOTICE-65X02.md`. To
+regenerate the header, give the extractor a cache directory outside the
+checkout. It refuses a source file that does not match its SHA-256 in
+`tools/65x02-v1.sha256`. `--self-test` needs no source files: it checks the
+refusals and that the committed header matches its digest there, so update that
+line after an intended regeneration.
+
+```sh
+python3 -I tools/extract-65x02-vectors.py \
+  --source /path/outside/checkout/65x02-cache --fetch \
+  --out tests/fixtures/nmos_cpu_vectors.h
+python3 -I tools/extract-65x02-vectors.py --self-test
+```
+
+Two behaviors are not modelled:
+
+- An NMI that arrives during a running BRK or IRQ sequence does not redirect
+  it. The sequence finishes and the NMI is taken at the next instruction
+  boundary.
+- A change to the I flag affects IRQ polling at the next instruction boundary,
+  with no one-instruction delay.
 
 ## Firmware roles and cold boot
 

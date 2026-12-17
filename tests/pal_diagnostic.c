@@ -176,7 +176,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   uint8_t *basic = payload + A64_DIAGNOSTIC_HEADER_BYTES;
   uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES +
                     A64_BASIC_ROM_BYTES;
-  const size_t program_offset = 3U + 1763U;
+  const size_t program_offset = 3U + 1511U; /* Write lands on line $30. */
   a64_machine *machine;
   size_t i;
   int ok = 0;
@@ -221,7 +221,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
     a64_trace_event event;
     if (a64_machine_test_trace_get(machine, i, &event) &&
-        event.guest_cycle == UINT64_C(3540)) {
+        event.guest_cycle == UINT64_C(48) * UINT64_C(63) + UINT64_C(12)) {
       if (!require_condition(event.ba_low == 1U,
                              "PAL_VIC_BA_CYCLE_12: BA falls at cycle 12")) {
         goto done;
@@ -270,7 +270,7 @@ static int run_timed_bus_probe(uint8_t *payload) {
   for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
     a64_trace_event event;
     if (a64_machine_test_trace_get(machine, i, &event) &&
-        event.guest_cycle == (uint64_t)(56U * 63U + 15U)) {
+        event.guest_cycle == (uint64_t)(48U * 63U + 15U)) {
       if (!require_condition(event.aec_low == 1U &&
                                  event.owner == A64_BUS_OWNER_VIC &&
                                  event.address == UINT16_C(0x0400),
@@ -780,7 +780,7 @@ static int run_cia_sid_test(void) {
   }
   {
     const size_t pixel =
-        ((size_t)(A64_DISPLAY_Y) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
+        ((size_t)(A64_DISPLAY_Y + 4U) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
     if (!require_condition(frame[pixel] == 0x4FU && frame[pixel + 1U] == 0xA3U &&
                                frame[pixel + 2U] == 0x46U &&
                                check_pressed_and_released_border(frame),
@@ -885,7 +885,7 @@ static int advance_partition(a64_machine *machine, uint64_t cycles,
 
 static int check_known_frame(const uint8_t *frame, const char *message) {
   const size_t display_pixel =
-      ((size_t)A64_DISPLAY_Y * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
+      ((size_t)(A64_DISPLAY_Y + 4U) * A64_FRAME_WIDTH + A64_DISPLAY_X) * 3U;
   return require_condition(check_pressed_and_released_border(frame) &&
                                frame[display_pixel] == 0x4FU &&
                                frame[display_pixel + 1U] == 0xA3U &&
@@ -1284,6 +1284,347 @@ static int run_nmos_branch_vectors(void) {
   return 1;
 }
 
+static int run_zero_page_indexed_store(uint8_t opcode, uint8_t base,
+                                       uint8_t index, uint16_t destination,
+                                       uint8_t stored_value) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t payload_size = 0U;
+  const uint16_t pc = UINT16_C(0x0200);
+  const uint8_t original_p = UINT8_C(0xE5);
+  int ok = 0;
+
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &payload_size) &&
+              payload_size == sizeof(payload),
+          "indexed store fixture generates")) {
+    return 0;
+  }
+  a64_machine *machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "indexed store fixture loads")) {
+    return 0;
+  }
+
+  machine->cpu = (a64_cpu){
+      .pc = pc, .a = 0x00U, .x = index, .y = 0x35U, .p = original_p,
+      .state = (uint8_t)A64_CPU_FETCH,
+  };
+  machine->trace_count = 0U;
+  machine->bus.ram[pc] = opcode;
+  machine->bus.ram[pc + 1U] = base;
+  machine->bus.ram[pc + 2U] = 0xEAU;
+  machine->bus.ram[base] = 0xABU;
+  machine->bus.ram[destination] = 0xCDU;
+
+  const uint16_t addresses[] = {pc, pc + 1U, base, destination, pc + 2U};
+  const uint8_t values[] = {opcode, base, 0xABU, stored_value, 0xEAU};
+  const a64_cpu_phase phases[] = {
+      A64_CPU_PHASE_OPCODE_FETCH, A64_CPU_PHASE_OPERAND,
+      A64_CPU_PHASE_DUMMY_READ, A64_CPU_PHASE_DATA_WRITE,
+      A64_CPU_PHASE_OPCODE_FETCH,
+  };
+  const size_t cycle_count = sizeof(addresses) / sizeof(addresses[0]);
+  if (!require_condition(a64_machine_advance_cycles(machine, cycle_count) ==
+                             A64_OK &&
+                             a64_machine_test_trace_count(machine) == cycle_count,
+                         "indexed store and next fetch consume five cycles")) {
+    goto done;
+  }
+  for (size_t i = 0U; i < cycle_count; ++i) {
+    a64_trace_event event = {0};
+    if (!require_condition(a64_machine_test_trace_get(machine, i, &event) &&
+                               event.owner == A64_BUS_OWNER_CPU &&
+                               event.requested_phase == phases[i] &&
+                               event.address == addresses[i] &&
+                               event.value == values[i],
+                           "indexed store bus sequence matches")) {
+      (void)fprintf(stderr, "  opcode=%02X cycle=%zu actual=%04X/%02X/phase%u\n",
+                    opcode, i + 1U, event.address, event.value,
+                    event.requested_phase);
+      goto done;
+    }
+  }
+  ok = require_condition(machine->bus.ram[base] == 0xABU &&
+                             machine->bus.ram[destination] == stored_value &&
+                             machine->cpu.p == original_p,
+                         "indexed store writes only the target and preserves flags");
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_zero_page_indexed_stores(void) {
+  const int sty = run_zero_page_indexed_store(0x94U, 0x40U, 5U, 0x0045U, 0x35U);
+  const int sta = run_zero_page_indexed_store(0x95U, 0xFDU, 8U, 0x0005U, 0x00U);
+  return sty && sta;
+}
+
+static int frame_pixel_is(const uint8_t *frame, size_t x, size_t y,
+                          const uint8_t color[3]) {
+  return memcmp(frame + y * FRAME_STRIDE + x * 3U, color, 3U) == 0;
+}
+
+static int run_vic_sprites(void) {
+  static const uint8_t black[] = {0U, 0U, 0U};
+  static const uint8_t white[] = {255U, 255U, 255U};
+  static const uint8_t red[] = {0x88U, 0x37U, 0x3CU};
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t frame[FRAME_BYTES];
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xDD00U, 2U);
+  a64_bus_write_cpu(machine, 0xDD02U, 3U); /* VIC bank 1. */
+  a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+  a64_bus_write_cpu(machine, 0xD016U, 0x08U);
+  a64_bus_write_cpu(machine, 0xD018U, 0x48U); /* Matrix at $5000. */
+  a64_bus_write_cpu(machine, 0xD020U, 2U);
+  a64_bus_write_cpu(machine, 0xD021U, 0U);
+  a64_bus_write_cpu(machine, 0x53F8U, 0x20U);
+  a64_bus_write_cpu(machine, 0x53F9U, 0x21U);
+  a64_bus_write_cpu(machine, 0x4800U, 0xA1U);
+  a64_bus_write_cpu(machine, 0x4802U, 0x80U);
+  a64_bus_write_cpu(machine, 0x483CU, 0x80U); /* Sprite 0 row 20. */
+  a64_bus_write_cpu(machine, 0x483FU, 0x80U); /* Padding is outside the image. */
+  a64_bus_write_cpu(machine, 0x4840U, 0xC0U);
+  a64_bus_write_cpu(machine, 0xD000U, 1U);
+  a64_bus_write_cpu(machine, 0xD001U, 80U);
+  a64_bus_write_cpu(machine, 0xD002U, 1U);
+  a64_bus_write_cpu(machine, 0xD003U, 80U);
+  a64_bus_write_cpu(machine, 0xD010U, 3U);
+  a64_bus_write_cpu(machine, 0xD015U, 3U);
+  a64_bus_write_cpu(machine, 0xD027U, 1U);
+  a64_bus_write_cpu(machine, 0xD028U, 2U);
+
+  if (!require_condition(
+          a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+              a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                            FRAME_STRIDE) == A64_OK,
+          "sprite fixture produces a complete frame")) {
+    goto done;
+  }
+  /* VIC X=24 starts at frame X=32. VIC raster 15 starts frame row zero. */
+  if (!require_condition(
+          frame_pixel_is(frame, 265U, 65U, black) &&
+              frame_pixel_is(frame, 265U, 66U, white) &&
+              frame_pixel_is(frame, 266U, 66U, red) &&
+              frame_pixel_is(frame, 268U, 66U, black) &&
+              frame_pixel_is(frame, 272U, 66U, white) &&
+              frame_pixel_is(frame, 281U, 66U, white) &&
+              frame_pixel_is(frame, 265U, 86U, white) &&
+              frame_pixel_is(frame, 265U, 87U, black),
+          "sprite pointers, ninth X bit, transparency, row extent and overlap match")) {
+    goto done;
+  }
+
+  a64_bus_write_cpu(machine, 0xD000U, 86U); /* Move sprite 0 to X=342. */
+  a64_bus_write_cpu(machine, 0xD015U, 1U);
+  ok = require_condition(
+      a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+          a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                        FRAME_STRIDE) == A64_OK &&
+          frame_pixel_is(frame, 265U, 66U, black) &&
+          frame_pixel_is(frame, 266U, 66U, black) &&
+          frame_pixel_is(frame, 350U, 66U, white) &&
+          frame_pixel_is(frame, 352U, 66U, red),
+      "moved sprite clears its old pixels, respects enable and clips at the border");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int advance_two_frames(a64_machine *machine) {
+  return a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+         a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK;
+}
+
+/* Real PAL geometry, stated in raster lines so it does not depend on the core's
+ * own constants: the 25-row window is lines 51..250, text row 0 starts on line
+ * 48 + YSCROLL, and a sprite's first row is shown on line Y + 1. The 272-line
+ * frame centres the window, so frame row = raster line - 15. */
+static int run_vic_sprite_text_alignment(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  uint8_t frame[FRAME_BYTES];
+  static const uint8_t black[3] = {0x00U, 0x00U, 0x00U};
+  static const uint8_t white[3] = {0xFFU, 0xFFU, 0xFFU};
+  static const uint8_t red[3] = {0x88U, 0x37U, 0x3CU};
+  static const uint8_t green[3] = {0x4FU, 0xA3U, 0x46U};
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "alignment fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xDD00U, 2U);
+  a64_bus_write_cpu(machine, 0xDD02U, 3U); /* VIC bank 1: RAM charset. */
+  a64_bus_write_cpu(machine, 0xD018U, 0x40U); /* Matrix $5000, charset $4000. */
+  a64_bus_write_cpu(machine, 0xD020U, 2U);
+  a64_bus_write_cpu(machine, 0xD021U, 0U);
+  for (unsigned line = 0U; line < 8U; ++line) {
+    a64_bus_write_cpu(machine, (uint16_t)(0x4008U + line), 0xFFU);
+  }
+  /* Solid cells: row 0 beside and clear of the sprite, and row 24. */
+  a64_bus_write_cpu(machine, 0x5000U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0xD800U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0x5000U + 24U * 40U + 4U, 1U);
+  a64_bus_write_cpu(machine, 0xD800U + 24U * 40U + 4U, 1U);
+  for (unsigned byte = 0U; byte < 63U; ++byte) {
+    a64_bus_write_cpu(machine, (uint16_t)(0x4800U + byte), 0xFFU);
+  }
+  a64_bus_write_cpu(machine, 0x53F8U, 0x20U);
+  a64_bus_write_cpu(machine, 0xD000U, 24U); /* Left edge of the window. */
+  a64_bus_write_cpu(machine, 0xD027U, 5U);
+  a64_bus_write_cpu(machine, 0xD015U, 1U);
+
+  for (unsigned y_scroll = 0U; y_scroll < 8U; ++y_scroll) {
+    a64_bus_write_cpu(machine, 0xD011U, (uint8_t)(0x18U + y_scroll));
+    a64_bus_write_cpu(machine, 0xD001U, 50U);
+    if (!require_condition(
+            advance_two_frames(machine) &&
+                a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                             FRAME_STRIDE) == A64_OK,
+            "alignment frame completes")) {
+      goto done;
+    }
+    for (unsigned raster = 40U; raster <= 262U; ++raster) {
+      const unsigned row = raster - 15U;
+      const int window = raster >= 51U && raster <= 250U;
+      const unsigned first = 48U + y_scroll;
+      const int text = (raster >= first && raster < first + 8U) ||
+                       (raster >= first + 192U && raster < first + 200U);
+      const int sprite = window && raster >= 51U && raster <= 71U;
+      const uint8_t *cell = !window ? red : text ? white : black;
+      const uint8_t *left = !window ? red : sprite ? green : black;
+      if (!frame_pixel_is(frame, 32U + 32U, row, cell) ||
+          !frame_pixel_is(frame, 32U, row, left)) {
+        (void)fprintf(stderr, "YSCROLL %u raster %u\n", y_scroll, raster);
+        (void)require_condition(0, "sprite and text share one vertical origin");
+        goto done;
+      }
+    }
+  }
+
+  /* The window, not the matrix, clips a sprite: ten lines of Y=40 and Y=240. */
+  for (unsigned pass = 0U; pass < 2U; ++pass) {
+    const unsigned y = pass == 0U ? 40U : 240U;
+    const unsigned top = pass == 0U ? 51U : 241U;
+    const unsigned bottom = pass == 0U ? 61U : 250U;
+    a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+    a64_bus_write_cpu(machine, 0xD001U, (uint8_t)y);
+    if (!require_condition(
+            advance_two_frames(machine) &&
+                a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                             FRAME_STRIDE) == A64_OK &&
+                frame_pixel_is(frame, 32U, top - 15U, green) &&
+                frame_pixel_is(frame, 32U, bottom - 15U, green) &&
+                frame_pixel_is(frame, 32U, top - 16U, pass == 0U ? red : black) &&
+                frame_pixel_is(frame, 32U, bottom - 14U,
+                               pass == 0U ? black : red),
+            "sprites clip at raster 51 and 250")) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int collision_frame_reads(a64_machine *machine, uint8_t expected) {
+  return a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK &&
+         a64_bus_read_cpu(machine, 0xD01EU) == expected;
+}
+
+static int run_vic_sprite_collisions(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  a64_machine *machine;
+  int ok = 0;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "collision fixture loads")) {
+    return 0;
+  }
+
+  a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+  a64_bus_write_cpu(machine, 0xD016U, 0x08U);
+  a64_bus_write_cpu(machine, 0xD018U, 0x14U); /* Matrix at $0400. */
+  a64_bus_write_cpu(machine, 0x07F8U, 0x80U); /* Sprite 0 image at $2000. */
+  a64_bus_write_cpu(machine, 0x07F9U, 0x81U); /* Sprite 1 image at $2040. */
+  a64_bus_write_cpu(machine, 0x07FAU, 0x80U);
+  a64_bus_write_cpu(machine, 0x2001U, 0x40U); /* Sprite 0: pixel 9 only. */
+  a64_bus_write_cpu(machine, 0x2040U, 0x80U); /* Sprite 1: pixel 0 only. */
+  a64_bus_write_cpu(machine, 0xD000U, 100U);
+  a64_bus_write_cpu(machine, 0xD001U, 80U);
+  a64_bus_write_cpu(machine, 0xD002U, 100U);
+  a64_bus_write_cpu(machine, 0xD003U, 80U);
+  a64_bus_write_cpu(machine, 0xD004U, 200U);
+  a64_bus_write_cpu(machine, 0xD005U, 80U);
+  a64_bus_write_cpu(machine, 0xD015U, 7U);
+
+  if (!require_condition(collision_frame_reads(machine, 0U),
+                         "overlapping boxes with transparent pixels do not collide")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 109U); /* Pixel 0 meets pixel 9. */
+  if (!require_condition(collision_frame_reads(machine, 3U),
+                         "opaque overlap latches both sprites and no others") ||
+      !require_condition(a64_bus_read_cpu(machine, 0xD01EU) == 0U,
+                         "reading the collision latch clears it") ||
+      !require_condition(collision_frame_reads(machine, 3U),
+                         "a continuing overlap latches again")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) == A64_OK,
+          "overlap frame completes")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 130U);
+  if (!require_condition(collision_frame_reads(machine, 3U),
+                         "an unread collision stays latched after separation") ||
+      !require_condition(collision_frame_reads(machine, 0U),
+                         "separated sprites do not latch")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD01EU, 0xFFU);
+  if (!require_condition(a64_bus_read_cpu(machine, 0xD01EU) == 0U,
+                         "the collision latch ignores writes")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD002U, 109U);
+  a64_bus_write_cpu(machine, 0xD010U, 2U);
+  if (!require_condition(collision_frame_reads(machine, 0U),
+                         "the ninth X bit separates sprites")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD010U, 0U);
+  a64_bus_write_cpu(machine, 0xD015U, 5U);
+  ok = require_condition(collision_frame_reads(machine, 0U),
+                         "a disabled sprite does not collide");
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1293,6 +1634,15 @@ int main(int argc, char **argv) {
       (void)printf("pal_cpu_vic: reset/bus/raster/IRQ witnesses=pass\n");
     }
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
+    return run_vic_sprites() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-text-alignment") == 0) {
+    return run_vic_sprite_text_alignment() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-collisions") == 0) {
+    return run_vic_sprite_collisions() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();
@@ -1307,6 +1657,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--cpu-branch") == 0) {
     return run_nmos_branch_vectors() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--zero-page-indexed-stores") == 0) {
+    return run_zero_page_indexed_stores() ? 0 : 1;
   }
   if (!run_independent_machine(first_frame) ||
       !run_independent_machine(second_frame)) {

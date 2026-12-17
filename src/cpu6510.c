@@ -11,6 +11,256 @@
 #define FLAG_OVERFLOW UINT8_C(0x40)
 #define FLAG_NEGATIVE UINT8_C(0x80)
 
+typedef enum a64_mode {
+  MODE_NONE = 0,
+  MODE_IMPLIED,
+  MODE_ACCUMULATOR,
+  MODE_IMMEDIATE,
+  MODE_ZERO_PAGE,
+  MODE_ZERO_PAGE_X,
+  MODE_ZERO_PAGE_Y,
+  MODE_ABSOLUTE,
+  MODE_ABSOLUTE_X,
+  MODE_ABSOLUTE_Y,
+  MODE_INDIRECT,
+  MODE_INDIRECT_X,
+  MODE_INDIRECT_Y,
+  MODE_RELATIVE,
+  MODE_JSR,
+  MODE_RTS,
+  MODE_PUSH,
+  MODE_PULL,
+  MODE_BRK
+} a64_mode;
+
+typedef enum a64_access {
+  ACCESS_NONE = 0,
+  ACCESS_READ,
+  ACCESS_WRITE,
+  ACCESS_RMW
+} a64_access;
+
+typedef enum a64_operation {
+  OP_NONE = 0,
+  OP_ADC,
+  OP_AND,
+  OP_ASL,
+  OP_BCC,
+  OP_BCS,
+  OP_BEQ,
+  OP_BIT,
+  OP_BMI,
+  OP_BNE,
+  OP_BPL,
+  OP_BRK,
+  OP_BVC,
+  OP_BVS,
+  OP_CLC,
+  OP_CLD,
+  OP_CLI,
+  OP_CLV,
+  OP_CMP,
+  OP_CPX,
+  OP_CPY,
+  OP_DEC,
+  OP_DEX,
+  OP_DEY,
+  OP_EOR,
+  OP_INC,
+  OP_INX,
+  OP_INY,
+  OP_JMP,
+  OP_JSR,
+  OP_LDA,
+  OP_LDX,
+  OP_LDY,
+  OP_LSR,
+  OP_NOP,
+  OP_ORA,
+  OP_PHA,
+  OP_PHP,
+  OP_PLA,
+  OP_PLP,
+  OP_ROL,
+  OP_ROR,
+  OP_RTI,
+  OP_RTS,
+  OP_SBC,
+  OP_SEC,
+  OP_SED,
+  OP_SEI,
+  OP_STA,
+  OP_STX,
+  OP_STY,
+  OP_TAX,
+  OP_TAY,
+  OP_TSX,
+  OP_TXA,
+  OP_TXS,
+  OP_TYA
+} a64_operation;
+
+/* MODE_NONE is zero, so every index without an entry is undocumented. */
+typedef struct a64_decode {
+  uint8_t mode;
+  uint8_t access;
+  uint8_t op;
+} a64_decode;
+
+static const a64_decode decode_table[256] = {
+    [0x00] = {MODE_BRK, ACCESS_NONE, OP_BRK},
+    [0x01] = {MODE_INDIRECT_X, ACCESS_READ, OP_ORA},
+    [0x05] = {MODE_ZERO_PAGE, ACCESS_READ, OP_ORA},
+    [0x06] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ASL},
+    [0x08] = {MODE_PUSH, ACCESS_NONE, OP_PHP},
+    [0x09] = {MODE_IMMEDIATE, ACCESS_READ, OP_ORA},
+    [0x0A] = {MODE_ACCUMULATOR, ACCESS_NONE, OP_ASL},
+    [0x0D] = {MODE_ABSOLUTE, ACCESS_READ, OP_ORA},
+    [0x0E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_ASL},
+    [0x10] = {MODE_RELATIVE, ACCESS_NONE, OP_BPL},
+    [0x11] = {MODE_INDIRECT_Y, ACCESS_READ, OP_ORA},
+    [0x15] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_ORA},
+    [0x16] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_ASL},
+    [0x18] = {MODE_IMPLIED, ACCESS_NONE, OP_CLC},
+    [0x19] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_ORA},
+    [0x1D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_ORA},
+    [0x1E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ASL},
+    [0x20] = {MODE_JSR, ACCESS_NONE, OP_JSR},
+    [0x21] = {MODE_INDIRECT_X, ACCESS_READ, OP_AND},
+    [0x24] = {MODE_ZERO_PAGE, ACCESS_READ, OP_BIT},
+    [0x25] = {MODE_ZERO_PAGE, ACCESS_READ, OP_AND},
+    [0x26] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ROL},
+    [0x28] = {MODE_PULL, ACCESS_NONE, OP_PLP},
+    [0x29] = {MODE_IMMEDIATE, ACCESS_READ, OP_AND},
+    [0x2A] = {MODE_ACCUMULATOR, ACCESS_NONE, OP_ROL},
+    [0x2C] = {MODE_ABSOLUTE, ACCESS_READ, OP_BIT},
+    [0x2D] = {MODE_ABSOLUTE, ACCESS_READ, OP_AND},
+    [0x2E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_ROL},
+    [0x30] = {MODE_RELATIVE, ACCESS_NONE, OP_BMI},
+    [0x31] = {MODE_INDIRECT_Y, ACCESS_READ, OP_AND},
+    [0x35] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_AND},
+    [0x36] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_ROL},
+    [0x38] = {MODE_IMPLIED, ACCESS_NONE, OP_SEC},
+    [0x39] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_AND},
+    [0x3D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_AND},
+    [0x3E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ROL},
+    [0x40] = {MODE_IMPLIED, ACCESS_NONE, OP_RTI},
+    [0x41] = {MODE_INDIRECT_X, ACCESS_READ, OP_EOR},
+    [0x45] = {MODE_ZERO_PAGE, ACCESS_READ, OP_EOR},
+    [0x46] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_LSR},
+    [0x48] = {MODE_PUSH, ACCESS_NONE, OP_PHA},
+    [0x49] = {MODE_IMMEDIATE, ACCESS_READ, OP_EOR},
+    [0x4A] = {MODE_ACCUMULATOR, ACCESS_NONE, OP_LSR},
+    [0x4C] = {MODE_ABSOLUTE, ACCESS_NONE, OP_JMP},
+    [0x4D] = {MODE_ABSOLUTE, ACCESS_READ, OP_EOR},
+    [0x4E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_LSR},
+    [0x50] = {MODE_RELATIVE, ACCESS_NONE, OP_BVC},
+    [0x51] = {MODE_INDIRECT_Y, ACCESS_READ, OP_EOR},
+    [0x55] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_EOR},
+    [0x56] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_LSR},
+    [0x58] = {MODE_IMPLIED, ACCESS_NONE, OP_CLI},
+    [0x59] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_EOR},
+    [0x5D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_EOR},
+    [0x5E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_LSR},
+    [0x60] = {MODE_RTS, ACCESS_NONE, OP_RTS},
+    [0x61] = {MODE_INDIRECT_X, ACCESS_READ, OP_ADC},
+    [0x65] = {MODE_ZERO_PAGE, ACCESS_READ, OP_ADC},
+    [0x66] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ROR},
+    [0x68] = {MODE_PULL, ACCESS_NONE, OP_PLA},
+    [0x69] = {MODE_IMMEDIATE, ACCESS_READ, OP_ADC},
+    [0x6A] = {MODE_ACCUMULATOR, ACCESS_NONE, OP_ROR},
+    [0x6C] = {MODE_INDIRECT, ACCESS_NONE, OP_JMP},
+    [0x6D] = {MODE_ABSOLUTE, ACCESS_READ, OP_ADC},
+    [0x6E] = {MODE_ABSOLUTE, ACCESS_RMW, OP_ROR},
+    [0x70] = {MODE_RELATIVE, ACCESS_NONE, OP_BVS},
+    [0x71] = {MODE_INDIRECT_Y, ACCESS_READ, OP_ADC},
+    [0x75] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_ADC},
+    [0x76] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_ROR},
+    [0x78] = {MODE_IMPLIED, ACCESS_NONE, OP_SEI},
+    [0x79] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_ADC},
+    [0x7D] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_ADC},
+    [0x7E] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_ROR},
+    [0x81] = {MODE_INDIRECT_X, ACCESS_WRITE, OP_STA},
+    [0x84] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STY},
+    [0x85] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STA},
+    [0x86] = {MODE_ZERO_PAGE, ACCESS_WRITE, OP_STX},
+    [0x88] = {MODE_IMPLIED, ACCESS_NONE, OP_DEY},
+    [0x8A] = {MODE_IMPLIED, ACCESS_NONE, OP_TXA},
+    [0x8C] = {MODE_ABSOLUTE, ACCESS_WRITE, OP_STY},
+    [0x8D] = {MODE_ABSOLUTE, ACCESS_WRITE, OP_STA},
+    [0x8E] = {MODE_ABSOLUTE, ACCESS_WRITE, OP_STX},
+    [0x90] = {MODE_RELATIVE, ACCESS_NONE, OP_BCC},
+    [0x91] = {MODE_INDIRECT_Y, ACCESS_WRITE, OP_STA},
+    [0x94] = {MODE_ZERO_PAGE_X, ACCESS_WRITE, OP_STY},
+    [0x95] = {MODE_ZERO_PAGE_X, ACCESS_WRITE, OP_STA},
+    [0x96] = {MODE_ZERO_PAGE_Y, ACCESS_WRITE, OP_STX},
+    [0x98] = {MODE_IMPLIED, ACCESS_NONE, OP_TYA},
+    [0x99] = {MODE_ABSOLUTE_Y, ACCESS_WRITE, OP_STA},
+    [0x9A] = {MODE_IMPLIED, ACCESS_NONE, OP_TXS},
+    [0x9D] = {MODE_ABSOLUTE_X, ACCESS_WRITE, OP_STA},
+    [0xA0] = {MODE_IMMEDIATE, ACCESS_READ, OP_LDY},
+    [0xA1] = {MODE_INDIRECT_X, ACCESS_READ, OP_LDA},
+    [0xA2] = {MODE_IMMEDIATE, ACCESS_READ, OP_LDX},
+    [0xA4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_LDY},
+    [0xA5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_LDA},
+    [0xA6] = {MODE_ZERO_PAGE, ACCESS_READ, OP_LDX},
+    [0xA8] = {MODE_IMPLIED, ACCESS_NONE, OP_TAY},
+    [0xA9] = {MODE_IMMEDIATE, ACCESS_READ, OP_LDA},
+    [0xAA] = {MODE_IMPLIED, ACCESS_NONE, OP_TAX},
+    [0xAC] = {MODE_ABSOLUTE, ACCESS_READ, OP_LDY},
+    [0xAD] = {MODE_ABSOLUTE, ACCESS_READ, OP_LDA},
+    [0xAE] = {MODE_ABSOLUTE, ACCESS_READ, OP_LDX},
+    [0xB0] = {MODE_RELATIVE, ACCESS_NONE, OP_BCS},
+    [0xB1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_LDA},
+    [0xB4] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_LDY},
+    [0xB5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_LDA},
+    [0xB6] = {MODE_ZERO_PAGE_Y, ACCESS_READ, OP_LDX},
+    [0xB8] = {MODE_IMPLIED, ACCESS_NONE, OP_CLV},
+    [0xB9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_LDA},
+    [0xBA] = {MODE_IMPLIED, ACCESS_NONE, OP_TSX},
+    [0xBC] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_LDY},
+    [0xBD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_LDA},
+    [0xBE] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_LDX},
+    [0xC0] = {MODE_IMMEDIATE, ACCESS_READ, OP_CPY},
+    [0xC1] = {MODE_INDIRECT_X, ACCESS_READ, OP_CMP},
+    [0xC4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CPY},
+    [0xC5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CMP},
+    [0xC6] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_DEC},
+    [0xC8] = {MODE_IMPLIED, ACCESS_NONE, OP_INY},
+    [0xC9] = {MODE_IMMEDIATE, ACCESS_READ, OP_CMP},
+    [0xCA] = {MODE_IMPLIED, ACCESS_NONE, OP_DEX},
+    [0xCC] = {MODE_ABSOLUTE, ACCESS_READ, OP_CPY},
+    [0xCD] = {MODE_ABSOLUTE, ACCESS_READ, OP_CMP},
+    [0xCE] = {MODE_ABSOLUTE, ACCESS_RMW, OP_DEC},
+    [0xD0] = {MODE_RELATIVE, ACCESS_NONE, OP_BNE},
+    [0xD1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_CMP},
+    [0xD5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_CMP},
+    [0xD6] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_DEC},
+    [0xD8] = {MODE_IMPLIED, ACCESS_NONE, OP_CLD},
+    [0xD9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_CMP},
+    [0xDD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_CMP},
+    [0xDE] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_DEC},
+    [0xE0] = {MODE_IMMEDIATE, ACCESS_READ, OP_CPX},
+    [0xE1] = {MODE_INDIRECT_X, ACCESS_READ, OP_SBC},
+    [0xE4] = {MODE_ZERO_PAGE, ACCESS_READ, OP_CPX},
+    [0xE5] = {MODE_ZERO_PAGE, ACCESS_READ, OP_SBC},
+    [0xE6] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_INC},
+    [0xE8] = {MODE_IMPLIED, ACCESS_NONE, OP_INX},
+    [0xE9] = {MODE_IMMEDIATE, ACCESS_READ, OP_SBC},
+    [0xEA] = {MODE_IMPLIED, ACCESS_NONE, OP_NOP},
+    [0xEC] = {MODE_ABSOLUTE, ACCESS_READ, OP_CPX},
+    [0xED] = {MODE_ABSOLUTE, ACCESS_READ, OP_SBC},
+    [0xEE] = {MODE_ABSOLUTE, ACCESS_RMW, OP_INC},
+    [0xF0] = {MODE_RELATIVE, ACCESS_NONE, OP_BEQ},
+    [0xF1] = {MODE_INDIRECT_Y, ACCESS_READ, OP_SBC},
+    [0xF5] = {MODE_ZERO_PAGE_X, ACCESS_READ, OP_SBC},
+    [0xF6] = {MODE_ZERO_PAGE_X, ACCESS_RMW, OP_INC},
+    [0xF8] = {MODE_IMPLIED, ACCESS_NONE, OP_SED},
+    [0xF9] = {MODE_ABSOLUTE_Y, ACCESS_READ, OP_SBC},
+    [0xFD] = {MODE_ABSOLUTE_X, ACCESS_READ, OP_SBC},
+    [0xFE] = {MODE_ABSOLUTE_X, ACCESS_RMW, OP_INC},
+};
+
 static int cpu_read(a64_machine *machine, uint16_t address,
                     a64_cpu_phase phase, uint8_t ba_low, uint8_t aec_low,
                     uint8_t *value) {
@@ -142,269 +392,180 @@ static void test_bit(a64_cpu *cpu, uint8_t value) {
   }
 }
 
-static uint8_t calculate_rmw_result(const a64_cpu *cpu, uint8_t value) {
-  switch (cpu->opcode) {
-  case UINT8_C(0xE6):
-  case UINT8_C(0xEE):
+static uint8_t calculate_rmw_result(const a64_cpu *cpu, uint8_t op,
+                                    uint8_t value) {
+  const unsigned carry = (cpu->p & FLAG_CARRY) != 0U ? 1U : 0U;
+  switch ((a64_operation)op) {
+  case OP_INC:
     return (uint8_t)(value + UINT8_C(1));
-  case UINT8_C(0xC6):
-  case UINT8_C(0xCE):
+  case OP_DEC:
     return (uint8_t)(value - UINT8_C(1));
-  case UINT8_C(0x06):
-  case UINT8_C(0x0E):
-  case UINT8_C(0x0A):
+  case OP_ASL:
     return (uint8_t)(value << 1U);
-  case UINT8_C(0x2A):
-  case UINT8_C(0x26):
-  case UINT8_C(0x2E):
-    return (uint8_t)((value << 1U) |
-                     ((cpu->p & FLAG_CARRY) != 0U ? UINT8_C(0x01)
-                                                  : UINT8_C(0x00)));
-  case UINT8_C(0x46):
-  case UINT8_C(0x4E):
-  case UINT8_C(0x4A):
+  case OP_ROL:
+    return (uint8_t)((value << 1U) | carry);
+  case OP_LSR:
     return (uint8_t)(value >> 1U);
-  case UINT8_C(0x6A):
-  case UINT8_C(0x66):
-  case UINT8_C(0x6E):
-    return (uint8_t)((value >> 1U) |
-                     ((cpu->p & FLAG_CARRY) != 0U ? UINT8_C(0x80)
-                                                  : UINT8_C(0x00)));
+  case OP_ROR:
+    return (uint8_t)((value >> 1U) | (carry << 7U));
   default:
     return value;
   }
 }
 
-static void complete_rmw(a64_cpu *cpu, uint8_t before, uint8_t after) {
-  uint8_t carry;
-  switch (cpu->opcode) {
-  case UINT8_C(0x06):
-  case UINT8_C(0x0E):
-  case UINT8_C(0x0A):
-  case UINT8_C(0x2A):
-  case UINT8_C(0x26):
-  case UINT8_C(0x2E):
-    carry = (uint8_t)((before >> 7U) & UINT8_C(0x01));
+static void complete_rmw(a64_cpu *cpu, uint8_t op, uint8_t before,
+                         uint8_t after) {
+  if (op == (uint8_t)OP_ASL || op == (uint8_t)OP_ROL) {
+    const uint8_t carry = (uint8_t)((before >> 7U) & UINT8_C(0x01));
     cpu->p = (uint8_t)((cpu->p & (uint8_t)~FLAG_CARRY) | carry);
-    break;
-  case UINT8_C(0x46):
-  case UINT8_C(0x4E):
-  case UINT8_C(0x4A):
-  case UINT8_C(0x6A):
-  case UINT8_C(0x66):
-  case UINT8_C(0x6E):
-    carry = (uint8_t)(before & UINT8_C(0x01));
+  } else if (op == (uint8_t)OP_LSR || op == (uint8_t)OP_ROR) {
+    const uint8_t carry = (uint8_t)(before & UINT8_C(0x01));
     cpu->p = (uint8_t)((cpu->p & (uint8_t)~FLAG_CARRY) | carry);
-    break;
-  default:
-    break;
   }
   set_nz(cpu, after);
 }
 
-static int branch_condition(const a64_cpu *cpu) {
-  switch (cpu->opcode) {
-  case UINT8_C(0x10):
+static int branch_condition(const a64_cpu *cpu, uint8_t op) {
+  switch ((a64_operation)op) {
+  case OP_BPL:
     return (cpu->p & FLAG_NEGATIVE) == 0U;
-  case UINT8_C(0x30):
+  case OP_BMI:
     return (cpu->p & FLAG_NEGATIVE) != 0U;
-  case UINT8_C(0x50):
+  case OP_BVC:
     return (cpu->p & FLAG_OVERFLOW) == 0U;
-  case UINT8_C(0x70):
+  case OP_BVS:
     return (cpu->p & FLAG_OVERFLOW) != 0U;
-  case UINT8_C(0x90):
+  case OP_BCC:
     return (cpu->p & FLAG_CARRY) == 0U;
-  case UINT8_C(0xB0):
+  case OP_BCS:
     return (cpu->p & FLAG_CARRY) != 0U;
-  case UINT8_C(0xD0):
+  case OP_BNE:
     return (cpu->p & FLAG_ZERO) == 0U;
-  case UINT8_C(0xF0):
+  case OP_BEQ:
     return (cpu->p & FLAG_ZERO) != 0U;
   default:
     return 0;
   }
 }
 
-static void apply_immediate(a64_cpu *cpu, uint8_t value) {
-  switch (cpu->opcode) {
-  case UINT8_C(0xA9):
+/* The one place a value read by an instruction takes effect. */
+static void apply_read(a64_cpu *cpu, uint8_t op, uint8_t value) {
+  switch ((a64_operation)op) {
+  case OP_LDA:
     cpu->a = value;
     set_nz(cpu, cpu->a);
     break;
-  case UINT8_C(0xA2):
+  case OP_LDX:
     cpu->x = value;
     set_nz(cpu, cpu->x);
     break;
-  case UINT8_C(0xA0):
+  case OP_LDY:
     cpu->y = value;
     set_nz(cpu, cpu->y);
     break;
-  case UINT8_C(0x29):
+  case OP_AND:
     and_accumulator(cpu, value);
     break;
-  case UINT8_C(0x09):
+  case OP_ORA:
     cpu->a = (uint8_t)(cpu->a | value);
     set_nz(cpu, cpu->a);
     break;
-  case UINT8_C(0x49):
+  case OP_EOR:
     eor_accumulator(cpu, value);
     break;
-  case UINT8_C(0xC9): {
-    compare_register(cpu, cpu->a, value);
-    break;
-  }
-  case UINT8_C(0xE0):
-    compare_register(cpu, cpu->x, value);
-    break;
-  case UINT8_C(0xC0):
-    compare_register(cpu, cpu->y, value);
-    break;
-  case UINT8_C(0x69):
+  case OP_ADC:
     add_accumulator(cpu, value);
     break;
-  case UINT8_C(0xE9):
+  case OP_SBC:
     subtract_accumulator(cpu, value);
+    break;
+  case OP_CMP:
+    compare_register(cpu, cpu->a, value);
+    break;
+  case OP_CPX:
+    compare_register(cpu, cpu->x, value);
+    break;
+  case OP_CPY:
+    compare_register(cpu, cpu->y, value);
+    break;
+  case OP_BIT:
+    test_bit(cpu, value);
     break;
   default:
     break;
   }
 }
 
+static uint8_t index_register(const a64_cpu *cpu, uint8_t mode) {
+  return mode == (uint8_t)MODE_ZERO_PAGE_Y ||
+                 mode == (uint8_t)MODE_ABSOLUTE_Y ||
+                 mode == (uint8_t)MODE_INDIRECT_Y
+             ? cpu->y
+             : cpu->x;
+}
+
+/* The state that follows a zero-page effective address. */
+static uint8_t zero_page_access_state(uint8_t access) {
+  if (access == (uint8_t)ACCESS_READ) {
+    return (uint8_t)A64_CPU_DATA_READ;
+  }
+  if (access == (uint8_t)ACCESS_RMW) {
+    return (uint8_t)A64_CPU_ZERO_PAGE_RMW_READ;
+  }
+  return (uint8_t)A64_CPU_DATA_WRITE;
+}
+
 static void decode_opcode(a64_cpu *cpu) {
-  switch (cpu->opcode) {
-  case UINT8_C(0xA9):
-  case UINT8_C(0xA2):
-  case UINT8_C(0xA0):
-  case UINT8_C(0x29):
-  case UINT8_C(0x09):
-  case UINT8_C(0x49):
-  case UINT8_C(0x69):
-  case UINT8_C(0xE9):
-  case UINT8_C(0xC9):
-  case UINT8_C(0xE0):
-  case UINT8_C(0xC0):
-    cpu->state = (uint8_t)A64_CPU_IMMEDIATE;
-    break;
-  case UINT8_C(0xAD):
-  case UINT8_C(0xAE):
-  case UINT8_C(0xAC):
-  case UINT8_C(0x2D):
-  case UINT8_C(0x4D):
-  case UINT8_C(0x0D):
-  case UINT8_C(0x2C):
-  case UINT8_C(0xEC):
-  case UINT8_C(0xCC):
-  case UINT8_C(0xCD):
-  case UINT8_C(0xED):
-  case UINT8_C(0x6D):
-  case UINT8_C(0x8D):
-  case UINT8_C(0x8E):
-  case UINT8_C(0x8C):
-  case UINT8_C(0x4C):
-  case UINT8_C(0x6C):
-  case UINT8_C(0xEE):
-  case UINT8_C(0xCE):
-  case UINT8_C(0x6E):
-  case UINT8_C(0x0E):
-  case UINT8_C(0x2E):
-  case UINT8_C(0x4E):
-    cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
-    break;
-  case UINT8_C(0xBD):
-  case UINT8_C(0x7D):
-  case UINT8_C(0xB9):
-  case UINT8_C(0xDD):
-  case UINT8_C(0xD9):
-  case UINT8_C(0xF9):
-  case UINT8_C(0x19):
-  case UINT8_C(0x99):
-  case UINT8_C(0x9D):
-    cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
-    break;
-  case UINT8_C(0xB1):
-  case UINT8_C(0x71):
-  case UINT8_C(0xF1):
-  case UINT8_C(0xD1):
-  case UINT8_C(0x91):
-    cpu->state = (uint8_t)A64_CPU_INDIRECT_Y_OPERAND;
-    break;
-  case UINT8_C(0x84):
-  case UINT8_C(0x85):
-  case UINT8_C(0x86):
-  case UINT8_C(0x24):
-  case UINT8_C(0xA4):
-  case UINT8_C(0x65):
-  case UINT8_C(0x05):
-  case UINT8_C(0x25):
-  case UINT8_C(0x45):
-  case UINT8_C(0xC4):
-  case UINT8_C(0xC5):
-  case UINT8_C(0xE4):
-  case UINT8_C(0xE5):
-  case UINT8_C(0xE6):
-  case UINT8_C(0xC6):
-  case UINT8_C(0x06):
-  case UINT8_C(0x26):
-  case UINT8_C(0x46):
-  case UINT8_C(0x66):
-  case UINT8_C(0xA5):
-  case UINT8_C(0xA6):
-  case UINT8_C(0xB5):
-    cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_ADDRESS;
-    break;
-  case UINT8_C(0x20):
-    cpu->state = (uint8_t)A64_CPU_JSR_LOW;
-    break;
-  case UINT8_C(0x60):
-    cpu->state = (uint8_t)A64_CPU_RTS_DUMMY_PC;
-    break;
-  case UINT8_C(0x48):
-    cpu->state = (uint8_t)A64_CPU_PHA_DUMMY;
-    break;
-  case UINT8_C(0x68):
-    cpu->state = (uint8_t)A64_CPU_PLA_DUMMY_PC;
-    break;
-  case UINT8_C(0x08):
-    cpu->state = (uint8_t)A64_CPU_PHP_DUMMY;
-    break;
-  case UINT8_C(0x28):
-    cpu->state = (uint8_t)A64_CPU_PLP_DUMMY_PC;
-    break;
-  case UINT8_C(0x10):
-  case UINT8_C(0x30):
-  case UINT8_C(0x50):
-  case UINT8_C(0x70):
-  case UINT8_C(0x90):
-  case UINT8_C(0xB0):
-  case UINT8_C(0xD0):
-  case UINT8_C(0xF0):
-    cpu->state = (uint8_t)A64_CPU_BRANCH_OFFSET;
-    break;
-  case UINT8_C(0x18):
-  case UINT8_C(0x38):
-  case UINT8_C(0x58):
-  case UINT8_C(0x78):
-  case UINT8_C(0x8A):
-  case UINT8_C(0x98):
-  case UINT8_C(0xA8):
-  case UINT8_C(0xAA):
-  case UINT8_C(0xBA):
-  case UINT8_C(0x9A):
-  case UINT8_C(0xCA):
-  case UINT8_C(0x88):
-  case UINT8_C(0x0A):
-  case UINT8_C(0x2A):
-  case UINT8_C(0x4A):
-  case UINT8_C(0x6A):
-  case UINT8_C(0xE8):
-  case UINT8_C(0xC8):
-  case UINT8_C(0xEA):
-  case UINT8_C(0xD8):
-  case UINT8_C(0xF8):
-  case UINT8_C(0x40):
+  const a64_decode entry = decode_table[cpu->opcode];
+  switch ((a64_mode)entry.mode) {
+  case MODE_IMPLIED:
+  case MODE_ACCUMULATOR:
     cpu->state = (uint8_t)A64_CPU_IMPLIED;
     break;
-  default:
+  case MODE_IMMEDIATE:
+    cpu->state = (uint8_t)A64_CPU_IMMEDIATE;
+    break;
+  case MODE_ZERO_PAGE:
+  case MODE_ZERO_PAGE_X:
+  case MODE_ZERO_PAGE_Y:
+    cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_ADDRESS;
+    break;
+  case MODE_ABSOLUTE:
+  case MODE_ABSOLUTE_X:
+  case MODE_ABSOLUTE_Y:
+  case MODE_INDIRECT:
+    cpu->state = (uint8_t)A64_CPU_ABSOLUTE_LOW;
+    break;
+  case MODE_INDIRECT_X:
+    cpu->state = (uint8_t)A64_CPU_INDIRECT_X_OPERAND;
+    break;
+  case MODE_INDIRECT_Y:
+    cpu->state = (uint8_t)A64_CPU_INDIRECT_Y_OPERAND;
+    break;
+  case MODE_RELATIVE:
+    cpu->state = (uint8_t)A64_CPU_BRANCH_OFFSET;
+    break;
+  case MODE_JSR:
+    cpu->state = (uint8_t)A64_CPU_JSR_LOW;
+    break;
+  case MODE_RTS:
+    cpu->state = (uint8_t)A64_CPU_RTS_DUMMY_PC;
+    break;
+  case MODE_PUSH:
+    cpu->state = (uint8_t)(entry.op == (uint8_t)OP_PHA ? A64_CPU_PHA_DUMMY
+                                                       : A64_CPU_PHP_DUMMY);
+    break;
+  case MODE_PULL:
+    cpu->state = (uint8_t)(entry.op == (uint8_t)OP_PLA ? A64_CPU_PLA_DUMMY_PC
+                                                       : A64_CPU_PLP_DUMMY_PC);
+    break;
+  case MODE_BRK:
+    /* NMI hijack of a running BRK sequence is not modelled. */
+    cpu->push_break = 1U;
+    cpu->effective_address = UINT16_C(0xFFFE);
+    cpu->state = (uint8_t)A64_CPU_BRK_PADDING;
+    break;
+  case MODE_NONE:
     cpu->halted = 1U;
     cpu->state = (uint8_t)A64_CPU_HALTED;
     break;
@@ -425,6 +586,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
   uint8_t value;
   uint8_t write_value;
   uint16_t stack_address;
+  a64_decode entry;
 
   if (cpu->state == (uint8_t)A64_CPU_HALTED) {
     return;
@@ -435,13 +597,18 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       machine->nmi_pending = 0U;
       cpu->nmi_seen = 1U;
       cpu->effective_address = UINT16_C(0xFFFA);
+      cpu->push_break = 0U;
       cpu->state = (uint8_t)A64_CPU_IRQ_DUMMY_ONE;
     } else if (machine->irq_asserted != 0U &&
                (cpu->p & FLAG_INTERRUPT) == 0U) {
       cpu->effective_address = UINT16_C(0xFFFE);
+      cpu->push_break = 0U;
       cpu->state = (uint8_t)A64_CPU_IRQ_DUMMY_ONE;
     }
   }
+
+  /* The executing instruction. The fetch state decodes its own new opcode. */
+  entry = decode_table[cpu->opcode];
 
   switch ((a64_cpu_state)cpu->state) {
   case A64_CPU_RESET_LOW:
@@ -471,7 +638,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
                  &value)) {
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
-      apply_immediate(cpu, value);
+      apply_read(cpu, entry.op, value);
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
@@ -479,42 +646,21 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
                  &value)) {
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
-      if (cpu->opcode == UINT8_C(0xB5)) {
-        cpu->operand_low = value;
-        cpu->effective_address = (uint16_t)(uint8_t)(value + cpu->x);
-        cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_INDEXED_DUMMY;
-      } else {
+      if (entry.mode == (uint8_t)MODE_ZERO_PAGE) {
         cpu->effective_address = (uint16_t)value;
-      }
-      if (cpu->opcode == UINT8_C(0xB5)) {
-        break;
-      } else if (cpu->opcode == UINT8_C(0x05) ||
-          cpu->opcode == UINT8_C(0x25) ||
-          cpu->opcode == UINT8_C(0x45) ||
-          cpu->opcode == UINT8_C(0x24) ||
-          cpu->opcode == UINT8_C(0x65) ||
-          cpu->opcode == UINT8_C(0xC4) || cpu->opcode == UINT8_C(0xC5) ||
-          cpu->opcode == UINT8_C(0xE4) ||
-          cpu->opcode == UINT8_C(0xE5) ||
-          cpu->opcode == UINT8_C(0xA5) ||
-          cpu->opcode == UINT8_C(0xA6) || cpu->opcode == UINT8_C(0xA4)) {
-        cpu->state = (uint8_t)A64_CPU_DATA_READ;
-      } else if (cpu->opcode == UINT8_C(0xE6) ||
-                 cpu->opcode == UINT8_C(0xC6) ||
-                 cpu->opcode == UINT8_C(0x06) ||
-                 cpu->opcode == UINT8_C(0x26) ||
-                 cpu->opcode == UINT8_C(0x46) ||
-                 cpu->opcode == UINT8_C(0x66)) {
-        cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_RMW_READ;
+        cpu->state = zero_page_access_state(entry.access);
       } else {
-        cpu->state = (uint8_t)A64_CPU_DATA_WRITE;
+        cpu->operand_low = value;
+        cpu->effective_address =
+            (uint16_t)(uint8_t)(value + index_register(cpu, entry.mode));
+        cpu->state = (uint8_t)A64_CPU_ZERO_PAGE_INDEXED_DUMMY;
       }
     }
     break;
   case A64_CPU_ZERO_PAGE_INDEXED_DUMMY:
     if (cpu_read(machine, (uint16_t)cpu->operand_low,
                  A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low, &value)) {
-      cpu->state = (uint8_t)A64_CPU_DATA_READ;
+      cpu->state = zero_page_access_state(entry.access);
     }
     break;
   case A64_CPU_ZERO_PAGE_RMW_READ:
@@ -531,10 +677,10 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     }
     break;
   case A64_CPU_ZERO_PAGE_RMW_WRITE_NEW:
-    write_value = calculate_rmw_result(cpu, cpu->operand_high);
+    write_value = calculate_rmw_result(cpu, entry.op, cpu->operand_high);
     if (cpu_write(machine, cpu->effective_address, write_value,
                   A64_CPU_PHASE_DATA_WRITE, aec_low)) {
-      complete_rmw(cpu, cpu->operand_high, write_value);
+      complete_rmw(cpu, entry.op, cpu->operand_high, write_value);
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
@@ -552,11 +698,44 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     }
     break;
   case A64_CPU_ABSOLUTE_RMW_WRITE_NEW:
-    write_value = calculate_rmw_result(cpu, cpu->operand_high);
+    write_value = calculate_rmw_result(cpu, entry.op, cpu->operand_high);
     if (cpu_write(machine, cpu->effective_address, write_value,
                   A64_CPU_PHASE_DATA_WRITE, aec_low)) {
-      complete_rmw(cpu, cpu->operand_high, write_value);
+      complete_rmw(cpu, entry.op, cpu->operand_high, write_value);
       cpu->state = (uint8_t)A64_CPU_FETCH;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_OPERAND:
+    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_OPERAND, ba_low, aec_low,
+                 &value)) {
+      cpu->operand_low = value;
+      cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_DUMMY;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_DUMMY:
+    if (cpu_read(machine, (uint16_t)cpu->operand_low,
+                 A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low, &value)) {
+      cpu->operand_low = (uint8_t)(cpu->operand_low + cpu->x);
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_LOW;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_LOW:
+    if (cpu_read(machine, (uint16_t)cpu->operand_low,
+                 A64_CPU_PHASE_DATA_READ, ba_low, aec_low, &value)) {
+      cpu->operand_high = value;
+      cpu->state = (uint8_t)A64_CPU_INDIRECT_X_HIGH;
+    }
+    break;
+  case A64_CPU_INDIRECT_X_HIGH:
+    if (cpu_read(machine,
+                 (uint16_t)(uint8_t)(cpu->operand_low + UINT8_C(1)),
+                 A64_CPU_PHASE_DATA_READ, ba_low, aec_low, &value)) {
+      cpu->effective_address = (uint16_t)((uint16_t)cpu->operand_high |
+                                          ((uint16_t)value << 8U));
+      cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_READ
+                                 ? A64_CPU_DATA_READ
+                                 : A64_CPU_DATA_WRITE);
     }
     break;
   case A64_CPU_INDIRECT_Y_OPERAND:
@@ -583,9 +762,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->operand_low = (uint8_t)base;
       cpu->operand_high = (uint8_t)(base >> 8U);
       cpu->effective_address = (uint16_t)(base + (uint16_t)cpu->y);
-      cpu->state = (uint8_t)(cpu->opcode == UINT8_C(0x91)
-                                 ? A64_CPU_ABSOLUTE_INDEXED_WRITE_DUMMY
-                                 : A64_CPU_ABSOLUTE_INDEXED_READ);
+      cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_READ
+                                 ? A64_CPU_ABSOLUTE_INDEXED_READ
+                                 : A64_CPU_ABSOLUTE_INDEXED_WRITE_DUMMY);
     }
     break;
   case A64_CPU_ABSOLUTE_LOW:
@@ -604,46 +783,20 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->effective_address =
           (uint16_t)((uint16_t)cpu->operand_low |
                      ((uint16_t)cpu->operand_high << 8U));
-      if (cpu->opcode == UINT8_C(0x4C)) {
+      if (entry.mode == (uint8_t)MODE_INDIRECT) {
+        cpu->state = (uint8_t)A64_CPU_JMP_INDIRECT_TARGET_LOW;
+      } else if (entry.mode != (uint8_t)MODE_ABSOLUTE) {
+        cpu->effective_address = (uint16_t)(cpu->effective_address +
+                                            index_register(cpu, entry.mode));
+        cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_READ
+                                   ? A64_CPU_ABSOLUTE_INDEXED_READ
+                                   : A64_CPU_ABSOLUTE_INDEXED_WRITE_DUMMY);
+      } else if (entry.op == (uint8_t)OP_JMP) {
         cpu->pc = cpu->effective_address;
         cpu->state = (uint8_t)A64_CPU_FETCH;
-      } else if (cpu->opcode == UINT8_C(0x6C)) {
-        cpu->state = (uint8_t)A64_CPU_JMP_INDIRECT_TARGET_LOW;
-      } else if (cpu->opcode == UINT8_C(0xEE) ||
-                 cpu->opcode == UINT8_C(0xCE) ||
-                 cpu->opcode == UINT8_C(0x6E) ||
-                 cpu->opcode == UINT8_C(0x0E) ||
-                 cpu->opcode == UINT8_C(0x2E) ||
-                 cpu->opcode == UINT8_C(0x4E)) {
+      } else if (entry.access == (uint8_t)ACCESS_RMW) {
         cpu->state = (uint8_t)A64_CPU_ABSOLUTE_RMW_READ;
-      } else if (cpu->opcode == UINT8_C(0xBD) ||
-                 cpu->opcode == UINT8_C(0x7D) ||
-                 cpu->opcode == UINT8_C(0xB9) ||
-                 cpu->opcode == UINT8_C(0xDD) ||
-                 cpu->opcode == UINT8_C(0xD9) ||
-                 cpu->opcode == UINT8_C(0xF9) ||
-                 cpu->opcode == UINT8_C(0x19)) {
-        const uint16_t base = cpu->effective_address;
-        const uint8_t index = cpu->opcode == UINT8_C(0xB9) ||
-                                      cpu->opcode == UINT8_C(0xD9) ||
-                                      cpu->opcode == UINT8_C(0xF9) ||
-                                      cpu->opcode == UINT8_C(0x19)
-                                  ? cpu->y
-                                  : cpu->x;
-        cpu->effective_address =
-            (uint16_t)(base + (uint16_t)index);
-        cpu->state = (uint8_t)A64_CPU_ABSOLUTE_INDEXED_READ;
-      } else if (cpu->opcode == UINT8_C(0x99) ||
-                 cpu->opcode == UINT8_C(0x9D)) {
-        const uint16_t base = cpu->effective_address;
-        const uint8_t index =
-            cpu->opcode == UINT8_C(0x9D) ? cpu->x : cpu->y;
-        cpu->effective_address =
-            (uint16_t)(base + (uint16_t)index);
-        cpu->state = (uint8_t)A64_CPU_ABSOLUTE_INDEXED_WRITE_DUMMY;
-      } else if (cpu->opcode == UINT8_C(0x8D) ||
-                 cpu->opcode == UINT8_C(0x8E) ||
-                 cpu->opcode == UINT8_C(0x8C)) {
+      } else if (entry.access == (uint8_t)ACCESS_WRITE) {
         cpu->state = (uint8_t)A64_CPU_DATA_WRITE;
       } else {
         cpu->state = (uint8_t)A64_CPU_DATA_READ;
@@ -673,16 +826,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     const uint16_t base =
         (uint16_t)((uint16_t)cpu->operand_low |
                    ((uint16_t)cpu->operand_high << 8U));
-    const uint8_t index = cpu->opcode == UINT8_C(0xB1) ||
-                                  cpu->opcode == UINT8_C(0x71) ||
-                                  cpu->opcode == UINT8_C(0xB9) ||
-                                  cpu->opcode == UINT8_C(0xD9) ||
-                                  cpu->opcode == UINT8_C(0xF9) ||
-                                  cpu->opcode == UINT8_C(0xF1) ||
-                                  cpu->opcode == UINT8_C(0xD1) ||
-                                  cpu->opcode == UINT8_C(0x19)
-                              ? cpu->y
-                              : cpu->x;
+    const uint8_t index = index_register(cpu, entry.mode);
     const uint16_t provisional =
         (uint16_t)((base & UINT16_C(0xFF00)) |
                    (uint8_t)(cpu->operand_low + index));
@@ -693,29 +837,13 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       }
     } else if (cpu_read(machine, cpu->effective_address,
                         A64_CPU_PHASE_DATA_READ, ba_low, aec_low, &value)) {
-      if (cpu->opcode == UINT8_C(0xDD) || cpu->opcode == UINT8_C(0xD9) ||
-          cpu->opcode == UINT8_C(0xD1)) {
-        compare_register(cpu, cpu->a, value);
-      } else if (cpu->opcode == UINT8_C(0xF9) ||
-                 cpu->opcode == UINT8_C(0xF1)) {
-        subtract_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x7D) ||
-                 cpu->opcode == UINT8_C(0x71)) {
-        add_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x19)) {
-        cpu->a = (uint8_t)(cpu->a | value);
-        set_nz(cpu, cpu->a);
-      } else {
-        cpu->a = value;
-        set_nz(cpu, cpu->a);
-      }
+      apply_read(cpu, entry.op, value);
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
   }
   case A64_CPU_ABSOLUTE_INDEXED_WRITE_DUMMY: {
-    const uint8_t index =
-        cpu->opcode == UINT8_C(0x9D) ? cpu->x : cpu->y;
+    const uint8_t index = index_register(cpu, entry.mode);
     const uint16_t base =
         (uint16_t)((uint16_t)cpu->operand_low |
                    ((uint16_t)cpu->operand_high << 8U));
@@ -724,7 +852,9 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                    (uint8_t)(cpu->operand_low + index));
     if (cpu_read(machine, provisional, A64_CPU_PHASE_DUMMY_READ, ba_low,
                  aec_low, &value)) {
-      cpu->state = (uint8_t)A64_CPU_DATA_WRITE;
+      cpu->state = (uint8_t)(entry.access == (uint8_t)ACCESS_RMW
+                                 ? A64_CPU_ABSOLUTE_RMW_READ
+                                 : A64_CPU_DATA_WRITE);
     }
     break;
   }
@@ -889,83 +1019,14 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
   case A64_CPU_DATA_READ:
     if (cpu_read(machine, cpu->effective_address, A64_CPU_PHASE_DATA_READ,
                  ba_low, aec_low, &value)) {
-      if (cpu->opcode == UINT8_C(0xAD) || cpu->opcode == UINT8_C(0xBD) ||
-          cpu->opcode == UINT8_C(0xB1) || cpu->opcode == UINT8_C(0xB9) ||
-          cpu->opcode == UINT8_C(0xA5) || cpu->opcode == UINT8_C(0xB5)) {
-        cpu->a = value;
-        set_nz(cpu, cpu->a);
-      } else if (cpu->opcode == UINT8_C(0x2D) ||
-                 cpu->opcode == UINT8_C(0x25)) {
-        and_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x4D) ||
-                 cpu->opcode == UINT8_C(0x45)) {
-        eor_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x19)) {
-        cpu->a = (uint8_t)(cpu->a | value);
-        set_nz(cpu, cpu->a);
-      } else if (cpu->opcode == UINT8_C(0x0D)) {
-        cpu->a = (uint8_t)(cpu->a | value);
-        set_nz(cpu, cpu->a);
-      } else if (cpu->opcode == UINT8_C(0xDD)) {
-        compare_register(cpu, cpu->a, value);
-      } else if (cpu->opcode == UINT8_C(0xCD)) {
-        compare_register(cpu, cpu->a, value);
-      } else if (cpu->opcode == UINT8_C(0xD9) ||
-                 cpu->opcode == UINT8_C(0xD1)) {
-        compare_register(cpu, cpu->a, value);
-      } else if (cpu->opcode == UINT8_C(0xEC)) {
-        compare_register(cpu, cpu->x, value);
-      } else if (cpu->opcode == UINT8_C(0xE4)) {
-        compare_register(cpu, cpu->x, value);
-      } else if (cpu->opcode == UINT8_C(0xCC)) {
-        compare_register(cpu, cpu->y, value);
-      } else if (cpu->opcode == UINT8_C(0xC4)) {
-        compare_register(cpu, cpu->y, value);
-      } else if (cpu->opcode == UINT8_C(0xC5)) {
-        compare_register(cpu, cpu->a, value);
-      } else if (cpu->opcode == UINT8_C(0x65)) {
-        add_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x6D)) {
-        add_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x7D)) {
-        add_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x71)) {
-        add_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0x05)) {
-        cpu->a = (uint8_t)(cpu->a | value);
-        set_nz(cpu, cpu->a);
-      } else if (cpu->opcode == UINT8_C(0xED)) {
-        subtract_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0xF9) ||
-                 cpu->opcode == UINT8_C(0xF1)) {
-        subtract_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0xE5)) {
-        subtract_accumulator(cpu, value);
-      } else if (cpu->opcode == UINT8_C(0xAE) ||
-                 cpu->opcode == UINT8_C(0xA6)) {
-        cpu->x = value;
-        set_nz(cpu, cpu->x);
-      } else if (cpu->opcode == UINT8_C(0xAC)) {
-        cpu->y = value;
-        set_nz(cpu, cpu->y);
-      } else if (cpu->opcode == UINT8_C(0xA4)) {
-        cpu->y = value;
-        set_nz(cpu, cpu->y);
-      } else if (cpu->opcode == UINT8_C(0x2C) ||
-                 cpu->opcode == UINT8_C(0x24)) {
-        test_bit(cpu, value);
-      }
+      apply_read(cpu, entry.op, value);
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
   case A64_CPU_DATA_WRITE:
-    write_value = cpu->opcode == UINT8_C(0x86) ||
-                          cpu->opcode == UINT8_C(0x8E)
+    write_value = entry.op == (uint8_t)OP_STX
                       ? cpu->x
-                      : (cpu->opcode == UINT8_C(0x84) ||
-                                 cpu->opcode == UINT8_C(0x8C)
-                             ? cpu->y
-                             : cpu->a);
+                      : (entry.op == (uint8_t)OP_STY ? cpu->y : cpu->a);
     if (cpu_write(machine, cpu->effective_address, write_value,
                   A64_CPU_PHASE_DATA_WRITE, aec_low)) {
       cpu->state = (uint8_t)A64_CPU_FETCH;
@@ -976,7 +1037,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                  &value)) {
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
       cpu->operand_low = value;
-      if (branch_condition(cpu) != 0) {
+      if (branch_condition(cpu, entry.op) != 0) {
         cpu->effective_address =
             (uint16_t)(cpu->pc + (int8_t)cpu->operand_low);
         cpu->state = (uint8_t)A64_CPU_BRANCH_DUMMY;
@@ -1012,85 +1073,87 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
                  &value)) {
       (void)value;
-      switch (cpu->opcode) {
-      case UINT8_C(0x18):
+      if (entry.mode == (uint8_t)MODE_ACCUMULATOR) {
+        const uint8_t before = cpu->a;
+        const uint8_t after = calculate_rmw_result(cpu, entry.op, before);
+        cpu->a = after;
+        complete_rmw(cpu, entry.op, before, after);
+      }
+      switch ((a64_operation)entry.op) {
+      case OP_CLC:
         cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_CARRY);
         break;
-      case UINT8_C(0x38):
+      case OP_SEC:
         cpu->p = (uint8_t)(cpu->p | FLAG_CARRY);
         break;
-      case UINT8_C(0x58):
+      case OP_CLI:
         cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_INTERRUPT);
         break;
-      case UINT8_C(0x78):
+      case OP_SEI:
         cpu->p = (uint8_t)(cpu->p | FLAG_INTERRUPT);
         break;
-      case UINT8_C(0x8A):
+      case OP_TXA:
         cpu->a = cpu->x;
         set_nz(cpu, cpu->a);
         break;
-      case UINT8_C(0x98):
+      case OP_TYA:
         cpu->a = cpu->y;
         set_nz(cpu, cpu->a);
         break;
-      case UINT8_C(0xA8):
+      case OP_TAY:
         cpu->y = cpu->a;
         set_nz(cpu, cpu->y);
         break;
-      case UINT8_C(0xAA):
+      case OP_TAX:
         cpu->x = cpu->a;
         set_nz(cpu, cpu->x);
         break;
-      case UINT8_C(0xBA):
+      case OP_TSX:
         cpu->x = cpu->sp;
         set_nz(cpu, cpu->x);
         break;
-      case UINT8_C(0x9A):
+      case OP_TXS:
         cpu->sp = cpu->x;
         break;
-      case UINT8_C(0x0A):
-      case UINT8_C(0x2A):
-      case UINT8_C(0x4A):
-      case UINT8_C(0x6A): {
-        const uint8_t before = cpu->a;
-        const uint8_t after = calculate_rmw_result(cpu, before);
-        cpu->a = after;
-        complete_rmw(cpu, before, after);
-        break;
-      }
-      case UINT8_C(0xCA):
+      case OP_DEX:
         cpu->x = (uint8_t)(cpu->x - UINT8_C(1));
         set_nz(cpu, cpu->x);
         break;
-      case UINT8_C(0x88):
+      case OP_DEY:
         cpu->y = (uint8_t)(cpu->y - UINT8_C(1));
         set_nz(cpu, cpu->y);
         break;
-      case UINT8_C(0xE8):
+      case OP_INX:
         cpu->x = (uint8_t)(cpu->x + UINT8_C(1));
         set_nz(cpu, cpu->x);
         break;
-      case UINT8_C(0xC8):
+      case OP_INY:
         cpu->y = (uint8_t)(cpu->y + UINT8_C(1));
         set_nz(cpu, cpu->y);
         break;
-      case UINT8_C(0xEA):
+      case OP_CLV:
+        cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_OVERFLOW);
         break;
-      case UINT8_C(0xD8):
+      case OP_CLD:
         cpu->p = (uint8_t)(cpu->p & (uint8_t)~FLAG_DECIMAL);
         break;
-      case UINT8_C(0xF8):
+      case OP_SED:
         cpu->p = (uint8_t)(cpu->p | FLAG_DECIMAL);
-        break;
-      case UINT8_C(0x40):
-        cpu->state = (uint8_t)A64_CPU_RTI_STACK_DUMMY;
         break;
       default:
         break;
       }
-      if (cpu->opcode != UINT8_C(0x40)) {
-        cpu->state = (uint8_t)A64_CPU_FETCH;
-      }
+      cpu->state = (uint8_t)(entry.op == (uint8_t)OP_RTI
+                                 ? A64_CPU_RTI_STACK_DUMMY
+                                 : A64_CPU_FETCH);
+    }
+    break;
+  case A64_CPU_BRK_PADDING:
+    /* The byte after BRK is read and skipped, then the interrupt pushes. */
+    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
+                 &value)) {
+      cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
+      cpu->state = (uint8_t)A64_CPU_IRQ_PUSH_HIGH;
     }
     break;
   case A64_CPU_IRQ_DUMMY_ONE:
@@ -1123,8 +1186,11 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     break;
   case A64_CPU_IRQ_PUSH_STATUS:
     stack_address = (uint16_t)(UINT16_C(0x0100) | cpu->sp);
-    if (cpu_write(machine, stack_address,
-                  (uint8_t)((cpu->p | FLAG_UNUSED) & (uint8_t)~FLAG_BREAK),
+    write_value = (uint8_t)((cpu->p | FLAG_UNUSED) & (uint8_t)~FLAG_BREAK);
+    if (cpu->push_break != 0U) {
+      write_value = (uint8_t)(write_value | FLAG_BREAK);
+    }
+    if (cpu_write(machine, stack_address, write_value,
                   A64_CPU_PHASE_STACK, aec_low)) {
       cpu->sp = (uint8_t)(cpu->sp - UINT8_C(1));
       cpu->p = (uint8_t)(cpu->p | FLAG_INTERRUPT);
@@ -1152,20 +1218,16 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->state = (uint8_t)A64_CPU_FETCH;
     }
     break;
-  case A64_CPU_RTI_DUMMY:
-    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
-                 &value)) {
-      cpu->state = (uint8_t)A64_CPU_RTI_STACK_DUMMY;
-    }
-    break;
-  case A64_CPU_RTI_STACK_DUMMY:
-    stack_address = (uint16_t)(UINT16_C(0x0100) |
-                               (uint8_t)(cpu->sp + UINT8_C(1)));
-    if (cpu_read(machine, stack_address, A64_CPU_PHASE_STACK, ba_low, aec_low,
-                 &value)) {
+  case A64_CPU_RTI_STACK_DUMMY: {
+    /* The stack dummy read is at the unincremented stack address. */
+    const uint8_t rti_dummy_sp = cpu->sp;
+    stack_address = (uint16_t)(UINT16_C(0x0100) | rti_dummy_sp);
+    if (cpu_read(machine, stack_address, A64_CPU_PHASE_DUMMY_READ, ba_low,
+                 aec_low, &value)) {
       cpu->state = (uint8_t)A64_CPU_RTI_STATUS;
     }
     break;
+  }
   case A64_CPU_RTI_STATUS:
     stack_address = (uint16_t)(UINT16_C(0x0100) |
                                (uint8_t)(cpu->sp + UINT8_C(1)));

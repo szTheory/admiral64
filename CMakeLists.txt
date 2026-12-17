@@ -72,6 +72,9 @@ if(A64_BUILD_LIBRETRO)
       target_compile_definitions(libretro_abi_test PRIVATE _DARWIN_C_SOURCE)
     endif()
     target_link_libraries(libretro_abi_test PRIVATE "${CMAKE_DL_LIBS}")
+    add_test(NAME libretro_abi_halt
+      COMMAND libretro_abi_test halt "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_halt PROPERTIES TIMEOUT 45)
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
         COMMAND libretro_abi_test tracer
@@ -93,10 +96,43 @@ if(BUILD_TESTING)
     add_link_options("/STACK:8388608")
   endif()
 
+  # Compiles the CPU core with the test's own bus, so it must not also link
+  # admiral64::machine.
+  add_executable(cpu_vectors_test tests/cpu_vectors.c src/cpu6510.c)
+  target_include_directories(cpu_vectors_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  if(A64_BUILD_SDL3)
+    # Authored firmware only, so these run without the pinned ROM directory.
+    add_executable(desktop_present_test tests/desktop_present.c)
+    target_link_libraries(desktop_present_test
+      PRIVATE admiral64_sdl3_frontend)
+    add_test(NAME desktop_play_present COMMAND desktop_present_test)
+    set_tests_properties(desktop_play_present PROPERTIES
+      ENVIRONMENT
+        "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+      TIMEOUT 30)
+    add_test(NAME desktop_play_halt COMMAND desktop_present_test --halt)
+    set_tests_properties(desktop_play_halt PROPERTIES
+      ENVIRONMENT
+        "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+      TIMEOUT 30)
+  endif()
+
+  add_test(NAME cpu_vectors COMMAND cpu_vectors_test)
+  set_tests_properties(cpu_vectors PROPERTIES TIMEOUT 10)
+  add_test(NAME cpu_brk COMMAND cpu_vectors_test --brk)
+  set_tests_properties(cpu_brk PROPERTIES TIMEOUT 10)
+  add_test(NAME cpu_stalls COMMAND cpu_vectors_test --stalls)
+  set_tests_properties(cpu_stalls PROPERTIES TIMEOUT 10)
+  add_test(NAME cpu_undocumented COMMAND cpu_vectors_test --undocumented)
+  set_tests_properties(cpu_undocumented PROPERTIES TIMEOUT 10)
+
   add_executable(native_cartridge_test tests/native_cartridge.c)
   target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
   set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
+  add_test(NAME native_cartridge_halt COMMAND native_cartridge_test --halt)
+  set_tests_properties(native_cartridge_halt PROPERTIES TIMEOUT 5)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
@@ -112,8 +148,18 @@ if(BUILD_TESTING)
   set_tests_properties(pal_reset_pixel PROPERTIES TIMEOUT 5)
   add_test(NAME pal_nmos_branch COMMAND pal_diagnostic_test --cpu-branch)
   set_tests_properties(pal_nmos_branch PROPERTIES TIMEOUT 5)
+  add_test(NAME pal_zero_page_indexed_stores
+    COMMAND pal_diagnostic_test --zero-page-indexed-stores)
+  set_tests_properties(pal_zero_page_indexed_stores PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cpu_vic COMMAND pal_diagnostic_test --cpu-vic)
   set_tests_properties(pal_cpu_vic PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_vic_sprites COMMAND pal_diagnostic_test --vic-sprites)
+  set_tests_properties(pal_vic_sprites PROPERTIES TIMEOUT 5)
+  add_test(NAME pal_vic_sprite_text_alignment
+    COMMAND pal_diagnostic_test --vic-sprite-text-alignment)
+  add_test(NAME pal_vic_sprite_collisions
+    COMMAND pal_diagnostic_test --vic-sprite-collisions)
+  set_tests_properties(pal_vic_sprite_collisions PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cia_sid COMMAND pal_diagnostic_test --cia-sid)
   set_tests_properties(pal_cia_sid PROPERTIES TIMEOUT 10)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)

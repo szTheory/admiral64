@@ -56,6 +56,8 @@ typedef struct a64_sdl3_app {
   bool input_dirty;
   bool gamepad_focused;
   bool capture_rendered_pixels;
+  bool halt_reported;
+  bool halt_frame_presented;
 } a64_sdl3_app;
 
 bool a64_sdl3_app_open(a64_sdl3_app *app, const char *firmware_directory,
