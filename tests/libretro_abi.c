@@ -81,6 +81,14 @@ static char halt_log[256];
 static unsigned message_count;
 static unsigned message_frames;
 static char last_message[256];
+#define DESCRIPTOR_CAPACITY 16U
+static struct retro_input_descriptor descriptors[DESCRIPTOR_CAPACITY];
+static unsigned descriptor_count;
+static int descriptors_terminated;
+/* A frontend that hands each press to the core one retro_run late. */
+static int input_delay;
+static int16_t polled_joypad[2][16];
+static int16_t delivered_joypad[2][16];
 
 static int check(int condition, const char *description) {
   ++assertions;
@@ -122,6 +130,18 @@ static bool environment_callback(unsigned command, void *data) {
     ++message_count;
     message_frames = message->frames;
     (void)snprintf(last_message, sizeof(last_message), "%s", message->msg);
+    return true;
+  }
+  case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
+    const struct retro_input_descriptor *entry =
+        (const struct retro_input_descriptor *)data;
+    descriptor_count = 0U;
+    while (descriptor_count < DESCRIPTOR_CAPACITY &&
+           entry[descriptor_count].description != NULL) {
+      descriptors[descriptor_count] = entry[descriptor_count];
+      ++descriptor_count;
+    }
+    descriptors_terminated = descriptor_count < DESCRIPTOR_CAPACITY;
     return true;
   }
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
@@ -184,7 +204,11 @@ static size_t audio_batch_callback(const int16_t *data, size_t frames) {
   return frames;
 }
 
-static void input_poll_callback(void) { ++poll_count; }
+static void input_poll_callback(void) {
+  ++poll_count;
+  memcpy(delivered_joypad, polled_joypad, sizeof(delivered_joypad));
+  memcpy(polled_joypad, joypad, sizeof(polled_joypad));
+}
 
 static int16_t input_state_callback(unsigned port, unsigned device,
                                     unsigned index, unsigned id) {
@@ -196,7 +220,7 @@ static int16_t input_state_callback(unsigned port, unsigned device,
     return keyboard[id];
   }
   if (device == RETRO_DEVICE_JOYPAD && port < 2U && index == 0U && id < 16U) {
-    return joypad[port][id];
+    return input_delay != 0 ? delivered_joypad[port][id] : joypad[port][id];
   }
   return 0;
 }
@@ -1352,6 +1376,7 @@ static void build_pads_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
 #define BAND_RIGHT UINT32_C(0xCACD5A)
 #define BAND_RELEASED UINT32_C(0xFFFFFF)
 #define BAND_FIRE UINT32_C(0x000000)
+#define BAND_UP_LEFT UINT32_C(0xB8666B)
 
 static int bands_are(uint32_t port1, uint32_t port1_fire, uint32_t port2,
                      uint32_t port2_fire) {
@@ -1384,6 +1409,57 @@ static void hold_every_control(unsigned port) {
   }
 }
 
+static int descriptors_name_both_pads(void) {
+  static const unsigned ids[] = {
+      RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN,
+      RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
+      RETRO_DEVICE_ID_JOYPAD_B};
+  const size_t per_port = sizeof(ids) / sizeof(ids[0]);
+  if (!descriptors_terminated || descriptor_count != 2U * per_port) {
+    return 0;
+  }
+  for (unsigned port = 0U; port < 2U; ++port) {
+    for (size_t i = 0U; i < per_port; ++i) {
+      unsigned found = 0U;
+      for (unsigned entry = 0U; entry < descriptor_count; ++entry) {
+        const struct retro_input_descriptor *d = &descriptors[entry];
+        found += d->port == port && d->device == RETRO_DEVICE_JOYPAD &&
+                 d->index == 0U && d->id == ids[i] && d->description[0] != '\0';
+      }
+      if (found != 1U) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+/* Primes a neutral frame, presses fire, runs one call and reports whether the
+ * pressed pad's band changed in that call's frame. */
+static int press_shows_in_same_call(unsigned port, int delayed, int *changed) {
+  const uint32_t port1_fire = port == 1U ? BAND_FIRE : BAND_RELEASED;
+  const uint32_t port2_fire = port == 0U ? BAND_FIRE : BAND_RELEASED;
+  memset(joypad, 0, sizeof(joypad));
+  input_delay = delayed;
+  if (!run_frames(2U) || !bands_neutral()) {
+    return 0;
+  }
+  joypad[port][RETRO_DEVICE_ID_JOYPAD_B] = 1;
+  const int polls_before = poll_count;
+  const uint64_t before = frame_hash();
+  if (!run_frames(1U) || poll_count != polls_before + 1) {
+    return 0;
+  }
+  *changed = frame_hash() != before;
+  if (*changed &&
+      !bands_are(BAND_IDLE, port1_fire, BAND_IDLE, port2_fire)) {
+    return 0;
+  }
+  joypad[port][RETRO_DEVICE_ID_JOYPAD_B] = 0;
+  input_delay = 0;
+  return 1;
+}
+
 static int test_pads(const char *core_path, const char *directory) {
   static const struct {
     unsigned id;
@@ -1407,6 +1483,8 @@ static int test_pads(const char *core_path, const char *directory) {
         "frontend initializes the core");
   CHECK(api.load_game(&game) && run_frames(6U) && bands_neutral(),
         "two-port cartridge shows both ports neutral");
+  CHECK(descriptors_name_both_pads(),
+        "both pads are described with Up, Down, Left, Right and Fire");
   for (size_t i = 0U; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
     (void)fprintf(stdout, "input %s\n", inputs[i].name);
     joypad[1][inputs[i].id] = 1;
@@ -1434,7 +1512,8 @@ static int test_pads(const char *core_path, const char *directory) {
     CHECK(run_frames(2U) && bands_neutral(),
           "pad 2 set to a non-joypad device reads neutral on port 1");
     api.set_controller_port_device(1U, RETRO_DEVICE_JOYPAD);
-    CHECK(run_frames(2U) && !bands_neutral(),
+    CHECK(run_frames(2U) && bands_are(BAND_UP_LEFT, BAND_FIRE, BAND_IDLE,
+                                      BAND_RELEASED),
           "setting the joypad device again restores pad 2");
     memset(joypad, 0, sizeof(joypad));
     CHECK(run_frames(2U) && bands_neutral(), "release reads neutral");
@@ -1445,6 +1524,14 @@ static int test_pads(const char *core_path, const char *directory) {
         "the keyboard is never read for a cartridge");
   keyboard[RETROK_RETURN] = 0;
   keyboard[RETROK_w] = 0;
+  for (unsigned port = 0U; port < 2U; ++port) {
+    int changed = 0;
+    CHECK(press_shows_in_same_call(port, 0, &changed) && changed,
+          "a press changes the frame of the same retro_run call");
+    CHECK(press_shows_in_same_call(port, 1, &changed) && !changed,
+          "control: a press delivered one call late is caught");
+  }
+  CHECK(run_frames(2U) && bands_neutral(), "release reads neutral");
   CHECK(callback_error == 0, "frontend received valid video and audio");
   api.unload_game();
   api.deinit();
