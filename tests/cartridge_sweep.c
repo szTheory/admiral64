@@ -16,6 +16,7 @@
 #include <admiral64/machine.h>
 
 #include <dlfcn.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -86,6 +87,11 @@ static const char *system_directory;
 static outcome *live;
 static unsigned pad_state;
 static char last_error[FAULT_BYTES];
+static int scheduled;
+
+/* Set only by the self-test: cartridges whose child must end abnormally. */
+static const char *planted_signal;
+static const char *planted_status;
 
 static void log_callback(enum retro_log_level level, const char *format, ...) {
   if (level == RETRO_LOG_ERROR) {
@@ -93,6 +99,7 @@ static void log_callback(enum retro_log_level level, const char *format, ...) {
     va_start(arguments, format);
     (void)vsnprintf(last_error, sizeof(last_error), format, arguments);
     va_end(arguments);
+    last_error[strcspn(last_error, "\t\n")] = '\0';
   }
 }
 
@@ -112,6 +119,32 @@ static bool environment_callback(unsigned command, void *data) {
   default:
     return false;
   }
+}
+
+/* The core reports a halt once, as an error that names opcode and address. */
+static void record_halt(void) {
+  const char *halt = strstr(last_error, "undocumented opcode $");
+  unsigned opcode = 0U;
+  unsigned address = 0U;
+  if (halt != NULL && strcmp(live->fault, "none") == 0 &&
+      sscanf(halt, "undocumented opcode $%2X at $%4X", &opcode, &address) ==
+          2) {
+    (void)snprintf(live->fault, sizeof(live->fault), "halted $%02X@$%04X",
+                   opcode, address);
+  }
+}
+
+static void record_refusal(void) {
+  const char *reason = last_error;
+  static const char *const prefixes[] = {"admiral64: ", "CRT refused: "};
+  for (size_t i = 0U; i < ARRAY_LENGTH(prefixes); ++i) {
+    const size_t length = strlen(prefixes[i]);
+    if (strncmp(reason, prefixes[i], length) == 0) {
+      reason += length;
+    }
+  }
+  (void)snprintf(live->fault, sizeof(live->fault), "refused: %.200s",
+                 *reason != '\0' ? reason : "no reason given");
 }
 
 static void video_callback(const void *data, unsigned width, unsigned height,
@@ -227,9 +260,38 @@ static uint8_t *read_cartridge(const char *path, size_t *size) {
   return bytes;
 }
 
+/* Cold-load the cartridge and run every frame, either following the schedule
+ * or with the pad always released. */
+static int run_pass(const struct retro_game_info *game, unsigned long frames) {
+  last_error[0] = '\0';
+  live->video_hash = HASH_SEED;
+  live->audio_hash = HASH_SEED;
+  if (!api.load_game(game)) {
+    return 0;
+  }
+  live->admitted = 1;
+  for (unsigned long frame = 0U; frame < frames; ++frame) {
+    pad_state = scheduled != 0 ? scheduled_pad(frame) : 0U;
+    api.run();
+    if (scheduled != 0) {
+      record_halt();
+    }
+  }
+  api.unload_game();
+  return 1;
+}
+
 static void run_cartridge(const sweep_options *options, const char *path) {
+  const char *name = strrchr(path, '/');
   size_t size = 0U;
   uint8_t *bytes = read_cartridge(path, &size);
+  name = name == NULL ? path : name + 1;
+  if (planted_signal != NULL && strcmp(name, planted_signal) == 0) {
+    (void)raise(SIGKILL);
+  }
+  if (planted_status != NULL && strcmp(name, planted_status) == 0) {
+    _exit(3);
+  }
   if (bytes == NULL || !load_api(options->core_path)) {
     (void)snprintf(live->fault, sizeof(live->fault), "refused: unreadable");
     free(bytes);
@@ -245,15 +307,18 @@ static void run_cartridge(const sweep_options *options, const char *path) {
   api.set_input_poll(input_poll_callback);
   api.set_input_state(input_state_callback);
   api.init();
-  if (api.load_game(&game)) {
-    live->admitted = 1;
-    for (unsigned long frame = 0U; frame < options->frames; ++frame) {
-      pad_state = scheduled_pad(frame);
-      api.run();
-    }
-    api.unload_game();
+  scheduled = 1;
+  if (run_pass(&game, options->frames)) {
+    /* The control decides "input": the same run with the pad released must
+     * give another picture. The scheduled run keeps its flags and hashes. */
+    const outcome first = *live;
+    scheduled = 0;
+    const int control = run_pass(&game, options->frames);
+    const uint64_t control_hash = live->video_hash;
+    *live = first;
+    live->input = control != 0 && control_hash != first.video_hash;
   } else {
-    (void)snprintf(live->fault, sizeof(live->fault), "refused: load");
+    record_refusal();
   }
   api.deinit();
   free(bytes);
@@ -286,12 +351,17 @@ static void sweep_one(const sweep_options *options, const char *path,
     run_cartridge(options, path);
     _exit(0);
   }
-  if (child < 0 || waitpid(child, &status, 0) != child ||
-      !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    (void)snprintf(result->fault, sizeof(result->fault), "crash");
-    result->video_hash = 0U;
-    result->audio_hash = 0U;
+  const int waited = child > 0 && waitpid(child, &status, 0) == child;
+  if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+    return;
   }
+  (void)snprintf(result->fault, sizeof(result->fault), "%s",
+                 waited && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM
+                     ? "timeout"
+                     : "crash");
+  /* How far a killed child got depends on the host, so keep no hash. */
+  result->video_hash = 0U;
+  result->audio_hash = 0U;
 }
 
 static void write_row(FILE *results, const char *path, const outcome *result) {
@@ -534,6 +604,8 @@ static int self_test_cases(const char *core_path, const char *directory) {
                            .frames = 300UL,
                            .cartridges = cartridges,
                            .count = CASE_COUNT};
+  planted_signal = case_names[SIGNALS];
+  planted_status = case_names[EXITS];
   passed &= expect(sweep(&options) == 0, "the authored set is swept");
   passed &= expect(row_has(directory, "stick.crt", "input", "none",
                            "\t1\t1\t1\t0\t1"),

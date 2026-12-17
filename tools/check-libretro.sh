@@ -190,6 +190,7 @@ mkdir /work/cartridge-system
 /work/build/libretro_abi_test emit-cartridge-firmware /work/cartridge-system
 timeout 45s /work/build/libretro_abi_test cartridge "$core" /work/cartridge-system "$candidate/beacon.crt"
 timeout 45s /work/build/libretro_abi_test halt "$core"
+timeout 120s /work/build/cartridge_sweep --self-test "$core"
 [ "$core_before" = "$(sha256sum < "$core")" ]
 [ "$crt_before" = "$(sha256sum < "$candidate/beacon.crt")" ] || {
   printf '%s\n' 'check-libretro: Beacon CRT changed during the ABI checks' >&2
