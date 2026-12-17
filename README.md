@@ -5,6 +5,10 @@ is the PAL C64 Games System, played through a libretro core. It is
 experimental: stock-firmware and Steam Deck checks are tracked separately from
 the development checks in this repository.
 
+All 151 documented 6510 instructions run. An undocumented one stops the
+machine, which is reported through `a64_machine_cpu_halt` and, in the libretro
+core, by an on-screen notice. This makes no new game compatibility claim.
+
 ## Play
 
 - [Beacon on the C64 Games System](docs/c64gs-play.md)
