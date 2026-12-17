@@ -107,6 +107,8 @@ if(BUILD_TESTING)
   target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
   set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
+  add_test(NAME native_cartridge_halt COMMAND native_cartridge_test --halt)
+  set_tests_properties(native_cartridge_halt PROPERTIES TIMEOUT 5)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)

@@ -283,7 +283,21 @@ static bool boot_and_load(a64_sdl3_app *app, char *error,
       }
     }
   }
+  app->halt_reported = false;
   return true;
+}
+
+/* Log once that the guest CPU has stopped. */
+static void report_halt(a64_sdl3_app *app) {
+  a64_cpu_halt halt;
+  if (app->halt_reported ||
+      a64_machine_cpu_halt(app->machine, &halt) != A64_OK || halt.halted == 0U) {
+    return;
+  }
+  app->halt_reported = true;
+  SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+               "admiral64: CPU halted on undocumented opcode $%02X at $%04X",
+               (unsigned)halt.opcode, (unsigned)halt.address);
 }
 
 static bool initialize_sdl(a64_sdl3_app *app, bool hidden_window,
@@ -785,6 +799,7 @@ bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
   int16_t audio[A64_SDL3_MAX_FRAME_AUDIO_SAMPLES];
   a64_advance_result result = {0U, 0U, 0U};
   a64_status status;
+  bool frozen;
   if (app == NULL || app->machine == NULL || app->audio_stream == NULL ||
       app->renderer == NULL || app->texture == NULL || guest_cycles == 0U ||
       guest_cycles > (uint64_t)A64_PAL_CYCLES_PER_FRAME) {
@@ -793,6 +808,8 @@ bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
   if (!schedule_host_input(app, error, error_capacity)) {
     return false;
   }
+  /* The halting frame is still presented; later frames keep it and are silent. */
+  frozen = app->halt_reported;
   status = a64_machine_advance_av(app->machine, guest_cycles, audio,
                                   sizeof(audio) / sizeof(audio[0]), &result);
   if (status != A64_OK || result.elapsed_guest_cycles != guest_cycles ||
@@ -800,12 +817,17 @@ bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
     return set_error(error, error_capacity,
                      "machine AV advance failed with status %d", (int)status);
   }
+  report_halt(app);
+  if (frozen) {
+    memset(audio, 0, result.audio_samples_produced * sizeof(audio[0]));
+  }
   if (!queue_audio(app, audio, result.audio_samples_produced, error,
                    error_capacity)) {
     return false;
   }
   if (result.frame_valid != 0U) {
-    if (a64_machine_copy_frame_rgb24(app->machine, app->frame_rgb24,
+    if (!frozen &&
+        a64_machine_copy_frame_rgb24(app->machine, app->frame_rgb24,
                                      sizeof(app->frame_rgb24),
                                      (size_t)A64_FRAME_WIDTH * (size_t)3U) !=
         A64_OK) {

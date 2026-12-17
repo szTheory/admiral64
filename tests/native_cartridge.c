@@ -258,9 +258,120 @@ done:
   return passed;
 }
 
+static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
+  return left->halted == right->halted && left->opcode == right->opcode &&
+         left->address == right->address &&
+         left->guest_cycle == right->guest_cycle;
+}
+
+/* True when BRK reached its handler and RTI came back to BRK+2, in order. */
+static int traced_brk_return(const a64_machine *machine) {
+  static const uint16_t fetches[] = {0x8009U, 0x8040U, 0x800BU};
+  size_t position = 0U;
+  for (size_t index = 0U; index < a64_machine_test_trace_count(machine);
+       ++index) {
+    a64_trace_event event;
+    if (a64_machine_test_trace_get(machine, index, &event) &&
+        event.owner == A64_BUS_OWNER_CPU &&
+        event.requested_phase == A64_CPU_PHASE_OPCODE_FETCH &&
+        event.address == fetches[position] &&
+        ++position == sizeof(fetches) / sizeof(fetches[0])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int test_halt(void) {
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES] = {
+      0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+      0x00U, 0x02U,                      /* $8009: BRK and signature byte */
+      0xADU, 0x00U, 0xDCU, 0x29U, 0x10U, /* $800B: wait for fire */
+      0xD0U, 0xF9U, 0x02U,               /* undocumented opcode at $8012 */
+  };
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  const a64_cpu_halt running = {0};
+  const a64_cpu_halt untouched = {0xAAU, 0xAAU, 0xAAAAU, 0xAAU};
+  a64_cpu_halt report = untouched;
+  a64_cpu_halt halted;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+
+  roml[0x40U] = 0x40U; /* RTI */
+  a64_cartridge_firmware_initialize(system, character);
+  system[0x3FFEU] = 0x40U;
+  system[0x3FFFU] = 0x80U;
+  if (!require(a64_machine_create(NULL, &machine) == A64_OK &&
+                   a64_machine_cpu_halt(NULL, &report) ==
+                       A64_INVALID_ARGUMENT &&
+                   same_halt(&report, &untouched) &&
+                   a64_machine_cpu_halt(machine, NULL) == A64_INVALID_ARGUMENT,
+               "halt query rejects null arguments without writing") ||
+      !require(a64_machine_cpu_halt(machine, &report) == A64_OK &&
+                   same_halt(&report, &running),
+               "an unloaded machine reports no halt") ||
+      !require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), NULL) == A64_OK &&
+                   play_frames(machine, 0U, &heard) &&
+                   machine->cpu.pc >= 0x800BU && machine->cpu.pc <= 0x8012U &&
+                   a64_machine_cpu_halt(machine, &report) == A64_OK &&
+                   same_halt(&report, &running),
+               "cartridge runs on after BRK") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   a64_machine_advance_cycles(machine, 200U) == A64_OK &&
+                   traced_brk_return(machine),
+               "BRK reaches its handler and RTI returns to BRK+2")) {
+    goto done;
+  }
+  const a64_input_state fire = {.joystick_port2 = 16U};
+  if (!require(a64_machine_schedule_input(
+                   machine, a64_machine_guest_cycles(machine), &fire) == A64_OK,
+               "fire is scheduled")) {
+    goto done;
+  }
+  uint64_t fetch_cycle = 0U;
+  for (unsigned cycle = 0U;
+       cycle < A64_PAL_CYCLES_PER_FRAME && report.halted == 0U; ++cycle) {
+    fetch_cycle = a64_machine_guest_cycles(machine);
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK ||
+        a64_machine_cpu_halt(machine, &report) != A64_OK) {
+      goto done;
+    }
+  }
+  halted = report;
+  passed =
+      require(halted.halted == 1U && halted.opcode == 0x02U &&
+                  halted.address == 0x8012U &&
+                  halted.guest_cycle == fetch_cycle,
+              "halt reports opcode, address and fetch cycle") &&
+      require(a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) ==
+                      A64_OK &&
+                  a64_machine_cpu_halt(machine, &report) == A64_OK &&
+                  same_halt(&report, &halted),
+              "a halted machine still advances and keeps its report") &&
+      require(a64_machine_reset(machine) == A64_OK &&
+                  a64_machine_cpu_halt(machine, &report) == A64_OK &&
+                  same_halt(&report, &running),
+              "reset clears the halt report");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 int main(int argc, char **argv) {
   if (argc == 1) {
     return test_boot() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--halt") == 0) {
+    return test_halt() ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }
