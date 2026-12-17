@@ -1002,6 +1002,307 @@ static int run_sid_voices_test(void) {
   return ok;
 }
 
+static void sid_program_voice3(a64_machine *machine, uint8_t control) {
+  a64_bus_write_cpu(machine, 0xD40EU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD40FU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD410U, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD411U, UINT8_C(0x08));
+  a64_bus_write_cpu(machine, 0xD412U, control);
+  a64_bus_write_cpu(machine, 0xD413U, UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, 0xD414U, UINT8_C(0xFF));
+}
+
+static int run_sid_readback_waveform(uint8_t control) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t first;
+  uint8_t second;
+  int ok = 0;
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "readback idle fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "readback machine loads")) {
+    return 0;
+  }
+  sid_program_voice3(machine, control);
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         "readback envelope saturates")) {
+    goto done;
+  }
+  if (!require_condition(machine->sid.voices[2].envelope == UINT16_MAX,
+                         "readback voice-3 envelope reaches full scale")) {
+    goto done;
+  }
+  first = a64_bus_read_cpu(machine, 0xD41BU);
+  if (!require_condition(first != 0U &&
+                             a64_bus_read_cpu(machine, 0xD41CU) ==
+                                 (uint8_t)(machine->sid.voices[2].envelope >> 8U),
+                         "live $D41B and $D41C name voice-3 state")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 32U) == A64_OK,
+                         "readback phase advances")) {
+    goto done;
+  }
+  second = a64_bus_read_cpu(machine, 0xD41BU);
+  if (!require_condition(second != 0U && second != first,
+                         "live $D41B follows the voice-3 phase")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_sid_readback_state(const char *name, int release_gate,
+                                  int volume_zero, uint8_t volume_value) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t d41b_before;
+  uint8_t d41c_before;
+  int ok = 0;
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "readback state fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "readback state machine loads")) {
+    return 0;
+  }
+  sid_program_voice3(machine, UINT8_C(0x21));
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         name)) {
+    goto done;
+  }
+  if (release_gate != 0) {
+    a64_bus_write_cpu(machine, 0xD412U, UINT8_C(0x20));
+  }
+  if (volume_zero != 0) {
+    a64_bus_write_cpu(machine, 0xD418U, volume_value);
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         name)) {
+    goto done;
+  }
+  d41b_before = a64_bus_read_cpu(machine, 0xD41BU);
+  d41c_before = a64_bus_read_cpu(machine, 0xD41CU);
+  if (!require_condition(
+          d41c_before == (uint8_t)(machine->sid.voices[2].envelope >> 8U) &&
+              d41c_before != 0U &&
+              d41b_before == (uint8_t)(machine->sid.voices[2].phase >> 16U) &&
+              d41b_before != 0U,
+          name)) {
+    goto done;
+  }
+  /* Writes to both live registers are ignored and do not disturb the reads. */
+  a64_bus_write_cpu(machine, 0xD41BU, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD41BU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD41CU, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD41CU, UINT8_C(0xFF));
+  if (!require_condition(
+          machine->sid.registers[0x1BU] == 0U &&
+              machine->sid.registers[0x1CU] == 0U &&
+              a64_bus_read_cpu(machine, 0xD41BU) == d41b_before &&
+              a64_bus_read_cpu(machine, 0xD41CU) == d41c_before,
+          "writes to $D41B and $D41C are ignored")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_sid_readback_test(void) {
+  if (!run_sid_readback_waveform(UINT8_C(0x21))) {
+    return require_condition(0, "sawtooth voice-3 reads are live");
+  }
+  if (!run_sid_readback_waveform(UINT8_C(0x11))) {
+    return require_condition(0, "triangle voice-3 reads are live");
+  }
+  if (!run_sid_readback_state("live reads survive gate-off", 1, 0, 0U)) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive volume zero", 0, 1,
+                              UINT8_C(0x00))) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive $D418 bit 7", 0, 1,
+                              UINT8_C(0x8F))) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive gate-off, volume and bit 7",
+                              1, 1, UINT8_C(0x80))) {
+    return 0;
+  }
+  (void)printf("pal_sid_readback: d41b=live d41c=live writes=ignored result=pass\n");
+  return 1;
+}
+
+static void sid_program_voice(a64_machine *machine, unsigned voice,
+                              uint8_t sustain_release, uint8_t control) {
+  const uint16_t base = (uint16_t)(UINT16_C(0xD400) + 7U * voice);
+  a64_bus_write_cpu(machine, (uint16_t)(base + 0U), UINT8_C(0x44));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 1U), UINT8_C(0x1D));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 2U), UINT8_C(0x00));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 3U), UINT8_C(0x08));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 5U), UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 6U), sustain_release);
+  a64_bus_write_cpu(machine, (uint16_t)(base + 4U), control);
+}
+
+static int run_sid_mix_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  int16_t audio[1024];
+  int16_t silent[1024];
+  int16_t pcm_a[1024];
+  int16_t pcm_b[1024];
+  a64_advance_result result = {0};
+  a64_machine *machine = NULL;
+  a64_machine *disconnected = NULL;
+  a64_machine *voice3_muted = NULL;
+  size_t i;
+  size_t saturated_run = 0U;
+  size_t longest_run = 0U;
+  int32_t maximum = INT32_MIN;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "mix idle fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "mix machine loads")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x0F));
+  for (unsigned voice = 0U; voice < 3U; ++voice) {
+    sid_program_voice(machine, voice, UINT8_C(0xFF), UINT8_C(0x41));
+  }
+  memset(audio, 0, sizeof(audio));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 audio, sizeof(audio) / sizeof(audio[0]),
+                                 &result) == A64_OK &&
+              result.audio_samples_produced ==
+                  expected_samples_from_cycle(0U, A64_PAL_CYCLES_PER_FRAME),
+          "mix frame produces the exact PAL sample count")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    const int32_t sample = audio[i];
+    if (sample < -32768 || sample > 32767) {
+      (void)require_condition(0, "mix stays inside the int16 range");
+      goto done;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample == 32767) {
+      ++saturated_run;
+      if (saturated_run > longest_run) {
+        longest_run = saturated_run;
+      }
+    } else {
+      saturated_run = 0U;
+    }
+  }
+  if (!require_condition(maximum == 32767 && longest_run >= 8U,
+                         "three loud voices clip at exact positive saturation")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x00));
+  memset(silent, 0x5A, sizeof(silent));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 silent, sizeof(silent) / sizeof(silent[0]),
+                                 &result) == A64_OK,
+          "volume-zero frame advances")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    if (!require_condition(silent[i] == 0,
+                           "master volume zero is silent")) {
+      goto done;
+    }
+  }
+
+  /* $D418 bit 7 removes voice 3 from the sum without stopping it. */
+  memset(payload, 0, sizeof(payload));
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written)) {
+    goto done;
+  }
+  disconnected = load_machine(payload);
+  if (disconnected == NULL || !a64_sid_idle_generate(payload, sizeof(payload),
+                                                     &written)) {
+    goto done;
+  }
+  voice3_muted = load_machine(payload);
+  if (!require_condition(disconnected != NULL && voice3_muted != NULL,
+                         "both disconnect machines load")) {
+    goto done;
+  }
+  a64_bus_write_cpu(disconnected, 0xD418U, UINT8_C(0x8F));
+  a64_bus_write_cpu(voice3_muted, 0xD418U, UINT8_C(0x0F));
+  for (unsigned voice = 0U; voice < 2U; ++voice) {
+    sid_program_voice(disconnected, voice, UINT8_C(0xFF), UINT8_C(0x41));
+    sid_program_voice(voice3_muted, voice, UINT8_C(0xFF), UINT8_C(0x41));
+  }
+  /* Voice 3 stays gated and audible in A but decays slowly; B never gates it. */
+  sid_program_voice(disconnected, 2U, UINT8_C(0x00), UINT8_C(0x41));
+  a64_bus_write_cpu(voice3_muted, 0xD412U, UINT8_C(0x00));
+  if (!require_condition(
+          a64_machine_advance_av(disconnected,
+                                 (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_a,
+                                 sizeof(pcm_a) / sizeof(pcm_a[0]),
+                                 &result) == A64_OK &&
+              a64_machine_advance_av(voice3_muted,
+                                     (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_b,
+                                     sizeof(pcm_b) / sizeof(pcm_b[0]),
+                                     &result) == A64_OK,
+          "both disconnect frames advance")) {
+    goto done;
+  }
+  if (!require_condition(memcmp(pcm_a, pcm_b,
+                                result.audio_samples_produced *
+                                    sizeof(pcm_a[0])) == 0,
+                         "$D418 bit 7 removes voice 3 from the mix")) {
+    goto done;
+  }
+  {
+    const uint32_t phase_before = disconnected->sid.voices[2].phase;
+    const uint16_t envelope_before = disconnected->sid.voices[2].envelope;
+    if (!require_condition(envelope_before != 0U &&
+                               a64_machine_advance_av(
+                                   disconnected,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_a,
+                                   sizeof(pcm_a) / sizeof(pcm_a[0]),
+                                   &result) == A64_OK,
+                           "disconnect machine advances a second frame")) {
+      goto done;
+    }
+    if (!require_condition(disconnected->sid.voices[2].phase != phase_before &&
+                               disconnected->sid.voices[2].envelope !=
+                                   envelope_before,
+                           "bit 7 leaves voice 3 oscillating and enveloping")) {
+      goto done;
+    }
+  }
+  (void)printf("pal_sid_mix: saturation=32767 volume0=silent bit7=disconnect result=pass\n");
+  ok = 1;
+done:
+  a64_machine_destroy(&voice3_muted);
+  a64_machine_destroy(&disconnected);
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int advance_partition(a64_machine *machine, uint64_t cycles,
                              int16_t *pcm, size_t pcm_capacity,
                              size_t *pcm_used, a64_advance_result *out) {
@@ -1901,6 +2202,12 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--sid-voices") == 0) {
     return run_sid_voices_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-readback") == 0) {
+    return run_sid_readback_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-mix") == 0) {
+    return run_sid_mix_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
     const int result = run_partition_test();
