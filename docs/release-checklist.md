@@ -38,10 +38,11 @@ it names creates a tag, a release or an upload.
    Record `candidate_manifest`, `candidate_source_revision`, `core_sha256` and
    `beacon_crt_sha256`, and note `packaging_revision`.
 
-5. **macOS and Windows.** Pull requests are gated on Linux only, so a release
-   needs its own platforms run for `candidate_source_revision`. Start one on a
-   pushed branch or tag that points at that revision, wait for it to finish, and
-   then ask for the receipt. Pushing that ref is a separate decision.
+5. **macOS, Windows and Linux.** Pull requests are gated on Linux only, so a
+   release needs its own platforms run for `candidate_source_revision`. Start
+   one on a pushed branch or tag that points at that revision, wait for it to
+   finish, and then ask for the receipt. Pushing that ref is a separate
+   decision.
 
    ```sh
    gh workflow run platforms.yml --ref BRANCH_OR_TAG
@@ -49,9 +50,16 @@ it names creates a tag, a release or an upload.
    tools/check-platform-gate.sh CANDIDATE_SOURCE_REVISION > .local/receipts/platforms.txt
    ```
 
-   Passes with exit status 0 and a receipt that says `result=pass`. It accepts a
-   run only if the macOS and Windows jobs both succeeded; a skipped, cancelled
-   or missing job, or a pull request run, does not count.
+   Passes with exit status 0 and a receipt that says `result=pass`. The gate
+   also needs Linux: a `public-history.yml` run for the same revision whose
+   `ci-required` job succeeded, such as the run for a push to `main` or a tag,
+   or one started with `gh workflow run public-history.yml --ref BRANCH_OR_TAG`.
+   The macOS, Windows and `ci-required` jobs must all have succeeded; a failed,
+   skipped, cancelled or missing job, or a pull request run, does not count.
+
+   The SDL3 desktop front end is deliberately not built on pull requests;
+   `platforms-macos` gates it here. Its ROM-dependent tests run only locally,
+   through `tools/check-open-inputs.sh --desktop`.
 
 6. **Archive digest against the evidence record.** Read the archive SHA-256
    from the `.sha256` file, not from `PROVENANCE.txt`, and compare it with the

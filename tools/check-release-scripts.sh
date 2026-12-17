@@ -907,8 +907,10 @@ case_promotion_platforms() {
   refuses 1 "$2" promote
 }
 
-# A gh that serves canned lines. $CASE/runs holds "ID SHA EVENT" and
-# $CASE/jobs-ID holds "NAME CONCLUSION", as the real --jq filters print them.
+# A gh that serves canned lines. $CASE/runs (platforms) and $CASE/linux-runs
+# (public-history, a passing run 9 unless a case replaces it) hold
+# "ID SHA EVENT" and $CASE/jobs-ID holds "NAME CONCLUSION", as the real --jq
+# filters print them.
 stub_gh() {
   mkdir -p "$CASE/shim"
   cat > "$CASE/shim/gh" <<STUB
@@ -916,6 +918,7 @@ stub_gh() {
 for argument; do
   case "\$argument" in
     repos/*/actions/workflows/platforms.yml/runs\?head_sha=*) exec cat '$CASE/runs' ;;
+    repos/*/actions/workflows/public-history.yml/runs\?head_sha=*) exec cat '$CASE/linux-runs' ;;
     repos/*/actions/runs/*/jobs\?*)
       id=\${argument#*/actions/runs/}
       exec cat '$CASE/jobs-'"\${id%%/*}" ;;
@@ -924,6 +927,15 @@ done
 exit 1
 STUB
   chmod +x "$CASE/shim/gh"
+  printf '9 %s push\n' "$HEAD_REVISION" > "$CASE/linux-runs"
+  linux_job success
+}
+
+# linux_job CONCLUSION: the jobs of public-history run 9; "absent" leaves
+# ci-required out.
+linux_job() {
+  printf '%s\n' 'pal-native success' > "$CASE/jobs-9"
+  [ "$1" = absent ] || printf 'ci-required %s\n' "$1" >> "$CASE/jobs-9"
 }
 
 # jobs ID MACOS WINDOWS: "absent" leaves that job out.
@@ -988,6 +1000,84 @@ case_platform_gate_errors() {
   refuses 1 'could not list the jobs of run 7' platform_gate
   refuses 2 'Usage:' "$PROJECT_ROOT/tools/check-platform-gate.sh"
   refuses 2 'Usage:' "$PROJECT_ROOT/tools/check-platform-gate.sh" HEAD
+}
+
+# Platforms passed, so only the Linux evidence can refuse.
+linux_refused() {
+  refuses 1 'no public-history run passed ci-required' platform_gate
+  if grep -F 'receipt=' "$CASE/out"; then die 'a receipt was printed'; fi
+}
+
+new_passing_platforms() {
+  new_release
+  stub_gh
+  printf '7 %s workflow_dispatch\n' "$HEAD_REVISION" > "$CASE/runs"
+  jobs 7 success success
+}
+
+case_platform_gate_linux_job() {
+  new_passing_platforms
+  linux_job "$1"
+  linux_refused
+}
+
+# $1 is the public-history run list.
+case_platform_gate_linux_run() {
+  new_passing_platforms
+  printf '%s' "$1" > "$CASE/linux-runs"
+  linux_refused
+}
+
+case_platform_gate_linux_pull_request() {
+  new_passing_platforms
+  printf '9 %s pull_request\n' "$HEAD_REVISION" > "$CASE/linux-runs"
+  linux_refused
+}
+
+case_platform_gate_linux_errors() {
+  new_passing_platforms
+  rm "$CASE/linux-runs"
+  refuses 1 'could not list the public-history runs' platform_gate
+  printf '10 %s push\n' "$HEAD_REVISION" > "$CASE/linux-runs"
+  refuses 1 'could not list the jobs of run 10' platform_gate
+}
+
+# The real workflow: every job is in ci-required's needs list.
+case_ci_required_real() {
+  "$PROJECT_ROOT/tools/check-ci-required.sh" \
+    "$PROJECT_ROOT/.github/workflows/public-history.yml"
+}
+
+# A copy of the real workflow with one planted fault. $1 names it, $2 is the
+# expected message.
+case_ci_required_planted() {
+  new_release
+  planted="$CASE/workflow.yml"
+  cp "$PROJECT_ROOT/.github/workflows/public-history.yml" "$planted"
+  case "$1" in
+    new-job)
+      printf '\n  planted-job:\n    runs-on: ubuntu-latest\n' >> "$planted" ;;
+    dropped)
+      edit "$planted" 's/^\(    needs: .*\), pal-native\]$/\1]/' ;;
+    no-needs)
+      edit "$planted" '/^    needs: /d' ;;
+    no-gate)
+      edit "$planted" 's/^  ci-required:$/  renamed:/' ;;
+    odd-job)
+      printf '\n  "quoted-job":\n    runs-on: ubuntu-latest\n' >> "$planted" ;;
+  esac
+  refuses 1 "$2" "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
+}
+
+case_ci_required_block_list() {
+  new_release
+  planted="$CASE/workflow.yml"
+  printf '%s\n' 'jobs:' '  ci-required:' '    needs:' '      - one # why' \
+    '      - two' '    if: always()' '  one:' '    runs-on: x' '  two:' \
+    '    runs-on: x' > "$planted"
+  "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
+  edit "$planted" '/^      - two$/d'
+  refuses 1 'job two is missing' "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
 }
 
 case_promotion_blank_form() {
@@ -1708,6 +1798,30 @@ check 'platform gate refuses a run of another revision' \
   case_platform_gate_run "7 $(printf '%040d' 0) schedule"
 check 'platform gate refuses a pull request run' case_platform_gate_pull_request
 check 'platform gate refuses gh failures and bad arguments' case_platform_gate_errors
+for conclusion in failure skipped absent; do
+  check "platform gate refuses a $conclusion Linux ci-required job" \
+    case_platform_gate_linux_job "$conclusion"
+done
+check 'platform gate refuses a revision without public-history runs' \
+  case_platform_gate_linux_run ''
+check 'platform gate refuses a public-history run of another revision' \
+  case_platform_gate_linux_run "9 $(printf '%040d' 0) push"
+check 'platform gate refuses a public-history pull request run' \
+  case_platform_gate_linux_pull_request
+check 'platform gate refuses gh failures on the public-history runs' \
+  case_platform_gate_linux_errors
+check 'ci-required needs every job of public-history.yml' case_ci_required_real
+check 'ci-required check refuses a planted job outside needs' \
+  case_ci_required_planted new-job 'job planted-job is missing'
+check 'ci-required check refuses a job dropped from needs' \
+  case_ci_required_planted dropped 'job pal-native is missing'
+check 'ci-required check refuses a gate without needs' \
+  case_ci_required_planted no-needs 'job private-paths is missing'
+check 'ci-required check refuses a workflow without the gate' \
+  case_ci_required_planted no-gate 'no ci-required job'
+check 'ci-required check refuses a job line it cannot read' \
+  case_ci_required_planted odd-job 'cannot read'
+check 'ci-required check reads a block needs list' case_ci_required_block_list
 check 'gate refuses an absent receipt file' case_promotion_missing absent-file
 for kind in stock deck; do
   check "gate refuses authored firmware in the $kind receipt" \
