@@ -292,6 +292,7 @@ lf_status lf_admiral64_advance(lf_admiral64_state *state,
   size_t video_extent = 0U;
   a64_input_state input_state = {0};
   a64_advance_result machine_result;
+  a64_cpu_halt halt;
   a64_status machine_status;
   uint64_t current_cycles;
   lf_status extent_status;
@@ -349,7 +350,8 @@ lf_status lf_admiral64_advance(lf_admiral64_state *state,
   machine_status = a64_machine_copy_frame_rgb24(
       state->machine, request->video_data, request->video_capacity_bytes,
       request->video_stride_bytes);
-  if (machine_status != A64_OK) {
+  if (machine_status != A64_OK ||
+      a64_machine_cpu_halt(state->machine, &halt) != A64_OK) {
     return LF_LIMIT_EXCEEDED;
   }
   *out = (lf_run_result){
@@ -365,7 +367,8 @@ lf_status lf_admiral64_advance(lf_admiral64_state *state,
       .cumulative_core_ticks = 0U,
       .time_unit = LF_TIME_FRAME,
       .core_tick_time_unit = LF_TIME_FRAME,
-      .stop_reason = LF_STOP_BUDGET_REACHED,
+      .stop_reason = halt.halted != 0U ? LF_STOP_CORE_HALTED
+                                       : LF_STOP_BUDGET_REACHED,
       .video_format = LF_VIDEO_RGB24,
       .audio_encoding = LF_AUDIO_S16_NATIVE,
       .audio_layout = LF_AUDIO_INTERLEAVED,
