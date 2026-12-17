@@ -92,6 +92,10 @@ static int scheduled;
 /* Set only by the self-test: cartridges whose child must end abnormally. */
 static const char *planted_signal;
 static const char *planted_status;
+/* Cartridges whose child must end during the control pass, after that pass
+ * has observed sound. */
+static const char *planted_control[2];
+static int planted_in_control;
 
 static void log_callback(enum retro_log_level level, const char *format, ...) {
   if (level == RETRO_LOG_ERROR) {
@@ -273,6 +277,10 @@ static int run_pass(const struct retro_game_info *game, unsigned long frames) {
   for (unsigned long frame = 0U; frame < frames; ++frame) {
     pad_state = scheduled != 0 ? scheduled_pad(frame) : 0U;
     api.run();
+    if (scheduled == 0 && planted_in_control != 0) {
+      audio_frame(1, 1);
+      (void)raise(SIGKILL);
+    }
     if (scheduled != 0) {
       record_halt();
     }
@@ -292,6 +300,11 @@ static void run_cartridge(const sweep_options *options, const char *path) {
   if (planted_status != NULL && strcmp(name, planted_status) == 0) {
     _exit(3);
   }
+  for (size_t i = 0U; i < ARRAY_LENGTH(planted_control); ++i) {
+    if (planted_control[i] != NULL && strcmp(name, planted_control[i]) == 0) {
+      planted_in_control = 1;
+    }
+  }
   if (bytes == NULL || !load_api(options->core_path)) {
     (void)snprintf(live->fault, sizeof(live->fault), "refused: unreadable");
     free(bytes);
@@ -310,13 +323,17 @@ static void run_cartridge(const sweep_options *options, const char *path) {
   scheduled = 1;
   if (run_pass(&game, options->frames)) {
     /* The control decides "input": the same run with the pad released must
-     * give another picture. The scheduled run keeps its flags and hashes. */
-    const outcome first = *live;
+     * give another picture. It writes to a private record, so the shared row
+     * holds the scheduled run even if this child dies during the control. */
+    static outcome control_outcome;
+    outcome *shared = live;
+    control_outcome = *shared;
+    live = &control_outcome;
     scheduled = 0;
     const int control = run_pass(&game, options->frames);
-    const uint64_t control_hash = live->video_hash;
-    *live = first;
-    live->input = control != 0 && control_hash != first.video_hash;
+    live = shared;
+    live->input =
+        control != 0 && control_outcome.video_hash != live->video_hash;
   } else {
     record_refusal();
   }
@@ -355,10 +372,13 @@ static void sweep_one(const sweep_options *options, const char *path,
   if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
     return;
   }
-  (void)snprintf(result->fault, sizeof(result->fault), "%s",
-                 waited && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM
-                     ? "timeout"
-                     : "crash");
+  /* A halt the child recorded before it ended stays the first fault. */
+  if (strcmp(result->fault, "none") == 0) {
+    (void)snprintf(result->fault, sizeof(result->fault), "%s",
+                   waited && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM
+                       ? "timeout"
+                       : "crash");
+  }
   /* How far a killed child got depends on the host, so keep no hash. */
   result->video_hash = 0U;
   result->audio_hash = 0U;
@@ -538,11 +558,22 @@ static int same_file(const char *first, const char *second) {
   return same;
 }
 
-enum { STICK, ANIMATES, HALTS, BAD_SIGNATURE, SIGNALS, EXITS, CASE_COUNT };
+enum {
+  STICK,
+  ANIMATES,
+  HALTS,
+  BAD_SIGNATURE,
+  SIGNALS,
+  EXITS,
+  CONTROL_CRASH,
+  HALT_CRASH,
+  CASE_COUNT
+};
 
 static const char *const case_names[CASE_COUNT] = {
     "stick.crt",      "animates.crt",     "halts.crt",
-    "bad-header.crt", "crash-signal.crt", "crash-status.crt"};
+    "bad-header.crt", "crash-signal.crt", "crash-status.crt",
+    "crash-control.crt", "crash-halted.crt"};
 
 static int write_cases(const char *directory) {
   /* LDA #$1B, STA $D011, LDA #6, STA $D021: screen on, blue background.
@@ -568,7 +599,8 @@ static int write_cases(const char *directory) {
   } programs[CASE_COUNT] = {
       {reads_stick, sizeof(reads_stick)}, {animates, sizeof(animates)},
       {halts, sizeof(halts)},             {reads_stick, sizeof(reads_stick)},
-      {reads_stick, sizeof(reads_stick)}, {reads_stick, sizeof(reads_stick)}};
+      {reads_stick, sizeof(reads_stick)}, {reads_stick, sizeof(reads_stick)},
+      {reads_stick, sizeof(reads_stick)}, {halts, sizeof(halts)}};
   uint8_t cartridge[CRT_BYTES];
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     build_cartridge(cartridge, programs[i].program, programs[i].size);
@@ -606,6 +638,8 @@ static int self_test_cases(const char *core_path, const char *directory) {
                            .count = CASE_COUNT};
   planted_signal = case_names[SIGNALS];
   planted_status = case_names[EXITS];
+  planted_control[0] = case_names[CONTROL_CRASH];
+  planted_control[1] = case_names[HALT_CRASH];
   passed &= expect(sweep(&options) == 0, "the authored set is swept");
   passed &= expect(row_has(directory, "stick.crt", "input", "none",
                            "\t1\t1\t1\t0\t1"),
@@ -627,6 +661,13 @@ static int self_test_cases(const char *core_path, const char *directory) {
   passed &= expect(row_has(directory, "crash-status.crt", "refused", "crash",
                            "\t0\t0\t0\t0\t0"),
                    "a child with a non-zero status is a crash");
+
+  passed &= expect(row_has(directory, "crash-control.crt", "non-uniform",
+                           "crash", "\t1\t1\t1\t0\t0"),
+                   "the control pass adds nothing to the row");
+  passed &= expect(row_has(directory, "crash-halted.crt", "audio",
+                           "halted $02@$8035", "\t1\t1\t1\t1\t0"),
+                   "a halt stays the fault when the child is then killed");
 
   (void)snprintf(again, sizeof(again), "%s/again", directory);
   options.out_directory = again;
