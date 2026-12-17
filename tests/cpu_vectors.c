@@ -176,11 +176,15 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
   log_access(machine, address, value, 1U);
 }
 
+/* Names the running mode in every vector failure. */
+static const char *vector_failure = "CPU_VECTOR";
+static unsigned stalled_writes;
+
 static int mismatch(const a64_cpu_vector *vector, const char *field,
                     unsigned expected, unsigned actual) {
-  printf("FAIL: CPU_VECTOR opcode=$%02X case=%s field=%s expected=%u "
-         "actual=%u\n",
-         (unsigned)vector->opcode, vector->name, field, expected, actual);
+  printf("FAIL: %s opcode=$%02X case=%s field=%s expected=%u actual=%u\n",
+         vector_failure, (unsigned)vector->opcode, vector->name, field,
+         expected, actual);
   return 0;
 }
 
@@ -201,13 +205,38 @@ static int labels_allowed(const a64_cpu_vector *vector) {
   if (strcmp(expected, label_log) == 0) {
     return 1;
   }
-  printf("FAIL: CPU_VECTOR opcode=$%02X case=%s field=phase expected=%s "
-         "actual=%s\n",
-         (unsigned)vector->opcode, vector->name, expected, label_log);
+  printf("FAIL: %s opcode=$%02X case=%s field=phase expected=%s actual=%s\n",
+         vector_failure, (unsigned)vector->opcode, vector->name, expected,
+         label_log);
   return 0;
 }
 
-static int run_vector(a64_machine *machine, const a64_cpu_vector *vector) {
+/*
+ * One real CPU cycle behind VIC stalls. With BA and AEC low nothing may reach
+ * the bus. With only BA low a write may, and that is then the real cycle.
+ */
+static int stalled_cycle(a64_machine *machine, const a64_cpu_vector *vector) {
+  size_t before = access_count;
+
+  a64_cpu6510_cycle(machine, 1U, 1U);
+  if (access_count != before) {
+    return mismatch(vector, "aec_access", (unsigned)before,
+                    (unsigned)access_count);
+  }
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (access_count == before) {
+    a64_cpu6510_cycle(machine, 0U, 0U);
+    return 1;
+  }
+  if (access_count != before + 1U || access_log[before].write == 0U) {
+    return mismatch(vector, "ba_access", 1U, 0U);
+  }
+  ++stalled_writes;
+  return 1;
+}
+
+static int run_vector(a64_machine *machine, const a64_cpu_vector *vector,
+                      int stalls) {
   const a64_cpu_vector_registers *start = &vector->initial;
   const a64_cpu_vector_registers *end = &vector->final;
   unsigned cycles = 0U;
@@ -228,7 +257,11 @@ static int run_vector(a64_machine *machine, const a64_cpu_vector *vector) {
                            .state = (uint8_t)A64_CPU_FETCH};
 
   do {
-    a64_cpu6510_cycle(machine, 0U, 0U);
+    if (stalls == 0) {
+      a64_cpu6510_cycle(machine, 0U, 0U);
+    } else if (!stalled_cycle(machine, vector)) {
+      return 0;
+    }
     ++cycles;
   } while (machine->cpu.state != (uint8_t)A64_CPU_FETCH &&
            machine->cpu.state != (uint8_t)A64_CPU_HALTED &&
@@ -431,7 +464,90 @@ static int run_brk(a64_machine *machine) {
   return passed != 0 ? 0 : 1;
 }
 
-static int run_vectors(a64_machine *machine) {
+/*
+ * The opcodes that must halt, stated by hand and never derived from the core's
+ * decode table.
+ */
+static const uint8_t undocumented_opcodes[] = {
+    0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72,
+    0x92, 0xB2, 0xD2, 0xF2, 0x82, 0xC2, 0xE2,
+    0x03, 0x07, 0x0B, 0x0F, 0x13, 0x17, 0x1B, 0x1F,
+    0x23, 0x27, 0x2B, 0x2F, 0x33, 0x37, 0x3B, 0x3F,
+    0x43, 0x47, 0x4B, 0x4F, 0x53, 0x57, 0x5B, 0x5F,
+    0x63, 0x67, 0x6B, 0x6F, 0x73, 0x77, 0x7B, 0x7F,
+    0x83, 0x87, 0x8B, 0x8F, 0x93, 0x97, 0x9B, 0x9F,
+    0xA3, 0xA7, 0xAB, 0xAF, 0xB3, 0xB7, 0xBB, 0xBF,
+    0xC3, 0xC7, 0xCB, 0xCF, 0xD3, 0xD7, 0xDB, 0xDF,
+    0xE3, 0xE7, 0xEB, 0xEF, 0xF3, 0xF7, 0xFB, 0xFF,
+    0x80,
+    0x04, 0x14, 0x34, 0x44, 0x54, 0x64, 0x74, 0xD4,
+    0xF4,
+    0x89,
+    0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA,
+    0x0C, 0x1C, 0x3C, 0x5C, 0x7C, 0x9C, 0xDC, 0xFC,
+    0x9E,
+};
+
+#define UNDOCUMENTED_COUNT                                                     \
+  (sizeof(undocumented_opcodes) / sizeof(undocumented_opcodes[0]))
+
+_Static_assert(UNDOCUMENTED_COUNT == 105U, "105 opcodes are undocumented");
+
+/* One fetch read, then a halted CPU that never touches the bus again. */
+static int halts(a64_machine *machine, uint8_t opcode) {
+  memset(memory, 0, sizeof(memory));
+  memory[0x2000] = opcode;
+  access_count = 0U;
+  machine->cpu = (a64_cpu){.pc = 0x2000U,
+                           .p = 0x24U,
+                           .sp = 0xFFU,
+                           .state = (uint8_t)A64_CPU_FETCH};
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (access_count != 1U || access_log[0].write != 0U ||
+      access_log[0].address != 0x2000U ||
+      machine->cpu.state != (uint8_t)A64_CPU_HALTED ||
+      machine->cpu.halted == 0U) {
+    return 0;
+  }
+  for (unsigned cycle = 0U; cycle < 8U; ++cycle) {
+    a64_cpu6510_cycle(machine, 0U, 0U);
+  }
+  return access_count == 1U && machine->cpu.halted != 0U;
+}
+
+static int run_undocumented(a64_machine *machine) {
+  const size_t vectors = sizeof(a64_cpu_vectors) / sizeof(a64_cpu_vectors[0]);
+  uint8_t documented[256] = {0};
+  uint8_t listed[256] = {0};
+  unsigned failures = 0U;
+
+  for (size_t index = 0; index < vectors; ++index) {
+    documented[a64_cpu_vectors[index].opcode] = 1U;
+  }
+  for (size_t index = 0; index < UNDOCUMENTED_COUNT; ++index) {
+    const uint8_t opcode = undocumented_opcodes[index];
+    ++listed[opcode];
+    if (!halts(machine, opcode)) {
+      printf("FAIL: CPU_UNDOCUMENTED opcode=$%02X did not halt after one "
+             "read\n",
+             (unsigned)opcode);
+      ++failures;
+    }
+  }
+  for (unsigned opcode = 0U; opcode < 256U; ++opcode) {
+    if (documented[opcode] + listed[opcode] != 1) {
+      printf("FAIL: CPU_UNDOCUMENTED opcode=$%02X is not exactly one of "
+             "documented and undocumented\n",
+             opcode);
+      ++failures;
+    }
+  }
+  printf("cpu_undocumented: opcodes=%zu failed=%u\n", UNDOCUMENTED_COUNT,
+         failures);
+  return failures == 0U ? 0 : 1;
+}
+
+static int run_vectors(a64_machine *machine, int stalls) {
   const size_t count = sizeof(a64_cpu_vectors) / sizeof(a64_cpu_vectors[0]);
   uint8_t seen[256] = {0};
   uint8_t failed[256] = {0};
@@ -444,15 +560,20 @@ static int run_vectors(a64_machine *machine) {
       seen[vector->opcode] = 1U;
       ++opcodes;
     }
-    if (failed[vector->opcode] == 0U && !run_vector(machine, vector)) {
+    if (failed[vector->opcode] == 0U && !run_vector(machine, vector, stalls)) {
       failed[vector->opcode] = 1U;
       ++failures;
     }
   }
-  printf("cpu_vectors: opcodes=%u vectors=%zu failed=%u\n", opcodes, count,
-         failures);
+  if (stalls == 0) {
+    printf("cpu_vectors: opcodes=%u vectors=%zu failed=%u\n", opcodes, count,
+           failures);
+  } else {
+    printf("cpu_stalls: opcodes=%u vectors=%zu stalled_writes=%u failed=%u\n",
+           opcodes, count, stalled_writes, failures);
+  }
   if (opcodes != EXPECTED_OPCODES) {
-    printf("FAIL: CPU_VECTOR coverage expected=%u actual=%u\n",
+    printf("FAIL: %s coverage expected=%u actual=%u\n", vector_failure,
            EXPECTED_OPCODES, opcodes);
     return 1;
   }
@@ -465,7 +586,7 @@ int main(int argc, char **argv) {
   int result = 2;
 
   if (argc > 2) {
-    fputs("usage: cpu_vectors_test [--brk]\n", stderr);
+    fputs("usage: cpu_vectors_test [--brk|--stalls|--undocumented]\n", stderr);
     return 2;
   }
   machine = calloc(1U, sizeof(*machine));
@@ -474,11 +595,16 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (argc == 1) {
-    result = run_vectors(machine);
+    result = run_vectors(machine, 0);
   } else if (strcmp(mode, "--brk") == 0) {
     result = run_brk(machine);
+  } else if (strcmp(mode, "--stalls") == 0) {
+    vector_failure = "CPU_STALL";
+    result = run_vectors(machine, 1);
+  } else if (strcmp(mode, "--undocumented") == 0) {
+    result = run_undocumented(machine);
   } else {
-    fputs("usage: cpu_vectors_test [--brk]\n", stderr);
+    fputs("usage: cpu_vectors_test [--brk|--stalls|--undocumented]\n", stderr);
   }
   free(machine);
   return result;
