@@ -756,7 +756,7 @@ static int run_relay_game(uint8_t joystick_port, uint64_t partition_cycles,
                                         UINT16_C(0x0400)) &&
                              relay_marker_position(machine) ==
                                  (int)A64_RELAY_TRACK_GOAL &&
-                             machine->sid.gate != 0U,
+                             machine->sid.voices[0].gate != 0U,
                          "goal displays WIN and gates the SID cue")) {
     goto done;
   }

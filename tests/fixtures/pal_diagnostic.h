@@ -216,4 +216,89 @@ static inline int a64_pal_diagnostic_matches(const uint8_t *payload,
   return written == size_bytes && memcmp(payload, expected, size_bytes) == 0;
 }
 
+/* An idle KERNAL: JMP $E000 plus reset, IRQ and NMI vectors all pointing at
+ * $E000. Basic and character are blank. It makes no SID writes, so a caller
+ * owns the register state it observes. */
+static inline int a64_sid_idle_generate(uint8_t *destination,
+                                        size_t capacity_bytes,
+                                        size_t *written_bytes) {
+  const size_t offset_basic = A64_DIAGNOSTIC_HEADER_BYTES;
+  const size_t offset_kernal = offset_basic + (size_t)8192U;
+  const size_t offset_character = offset_kernal + (size_t)8192U;
+  uint8_t *kernal;
+  if (destination == NULL || written_bytes == NULL ||
+      capacity_bytes < A64_DIAGNOSTIC_PAYLOAD_BYTES) {
+    return 0;
+  }
+  destination[0] = (uint8_t)'A';
+  destination[1] = (uint8_t)'6';
+  destination[2] = (uint8_t)'4';
+  destination[3] = (uint8_t)'D';
+  destination[4] = (uint8_t)(A64_DIAGNOSTIC_VERSION & UINT16_C(0xFF));
+  destination[5] = (uint8_t)(A64_DIAGNOSTIC_VERSION >> 8U);
+  destination[6] = 0U;
+  destination[7] = 0U;
+  memset(destination + offset_basic, 0, (size_t)8192U);
+  memset(destination + offset_kernal, 0, (size_t)8192U);
+  memset(destination + offset_character, 0, (size_t)4096U);
+  kernal = destination + offset_kernal;
+  kernal[0] = UINT8_C(0x4C); /* JMP $E000 */
+  kernal[1] = UINT8_C(0x00);
+  kernal[2] = UINT8_C(0xE0);
+  kernal[0x1FFAU] = UINT8_C(0x00);
+  kernal[0x1FFBU] = UINT8_C(0xE0);
+  kernal[0x1FFCU] = UINT8_C(0x00);
+  kernal[0x1FFDU] = UINT8_C(0xE0);
+  kernal[0x1FFEU] = UINT8_C(0x00);
+  kernal[0x1FFFU] = UINT8_C(0xE0);
+  *written_bytes = A64_DIAGNOSTIC_PAYLOAD_BYTES;
+  return 1;
+}
+
+/* The idle payload plus a short program that gates one SID voice with a
+ * fast-attack, full-sustain sawtooth at about 440 Hz and then spins. Voice
+ * index 1 is the SID's second voice (base $D407); index 2 is the third
+ * ($D40E). */
+static inline int a64_sid_voices_generate(uint8_t *destination,
+                                          size_t capacity_bytes,
+                                          size_t *written_bytes,
+                                          unsigned voice) {
+  uint8_t *kernal;
+  size_t cursor = 0U;
+  size_t loop_address;
+  uint16_t base;
+  if (voice != 1U && voice != 2U) {
+    return 0;
+  }
+  if (!a64_sid_idle_generate(destination, capacity_bytes, written_bytes)) {
+    return 0;
+  }
+  base = (uint16_t)(UINT16_C(0xD400) + 7U * voice);
+  kernal = destination + A64_DIAGNOSTIC_HEADER_BYTES + (size_t)8192U;
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x0F),
+                                UINT16_C(0xD418));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x44),
+                                (uint16_t)(base + 0U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x1D),
+                                (uint16_t)(base + 1U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                (uint16_t)(base + 2U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x08),
+                                (uint16_t)(base + 3U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x0F),
+                                (uint16_t)(base + 5U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xF0),
+                                (uint16_t)(base + 6U));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x21),
+                                (uint16_t)(base + 4U));
+  loop_address = cursor;
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x4C)); /* JMP itself */
+  a64_diagnostic_emit(kernal, &cursor,
+                      (uint8_t)(UINT16_C(0xE000) + (uint16_t)loop_address));
+  a64_diagnostic_emit(kernal, &cursor,
+                      (uint8_t)((UINT16_C(0xE000) + (uint16_t)loop_address) >>
+                                8U));
+  return 1;
+}
+
 #endif

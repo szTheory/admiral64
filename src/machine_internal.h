@@ -165,9 +165,9 @@ typedef struct a64_cia {
   uint8_t irq;
 } a64_cia;
 
-typedef struct a64_sid {
-  uint8_t registers[32];
+typedef struct a64_sid_voice {
   uint32_t phase;
+  uint32_t noise_lfsr;
   uint16_t frequency;
   uint16_t envelope;
   uint8_t gate;
@@ -175,6 +175,11 @@ typedef struct a64_sid {
   uint8_t release;
   uint8_t waveform;
   uint8_t envelope_stage;
+} a64_sid_voice;
+
+typedef struct a64_sid {
+  uint8_t registers[32];
+  a64_sid_voice voices[3];
 } a64_sid;
 
 typedef struct a64_bus {

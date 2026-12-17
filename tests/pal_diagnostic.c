@@ -865,6 +865,143 @@ static int trace_events_equal(const a64_trace_event *left,
          left->sid_envelope == right->sid_envelope;
 }
 
+/* The existing 440 Hz witness shape: audible tone with one rising crossing
+ * per period across a PAL frame. */
+static int check_sid_440_witness(const int16_t *audio, size_t count,
+                                 const char *name) {
+  size_t i;
+  uint64_t nonzero = 0U;
+  uint64_t crossings = 0U;
+  int32_t minimum = INT32_MAX;
+  int32_t maximum = INT32_MIN;
+  for (i = 0U; i < count; ++i) {
+    const int32_t sample = audio[i];
+    if (sample < minimum) {
+      minimum = sample;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample != 0) {
+      ++nonzero;
+    }
+    if (i > 0U && audio[i - 1U] <= 0 && audio[i] > 0) {
+      ++crossings;
+    }
+  }
+  if (nonzero <= 100U || minimum >= -5000 || maximum <= 5000 ||
+      crossings < 8U || crossings > 10U) {
+    (void)fprintf(stderr,
+                  "%s: nonzero=%llu min=%d max=%d crossings=%llu\n", name,
+                  (unsigned long long)nonzero, (int)minimum, (int)maximum,
+                  (unsigned long long)crossings);
+    return require_condition(0, name);
+  }
+  return 1;
+}
+
+static int run_sid_voices_test(void) {
+  static const unsigned voices[2] = {1U, 2U};
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  int16_t audio[1024];
+  size_t written = 0U;
+  size_t i;
+  a64_advance_result result = {0};
+  int ok = 0;
+
+  for (i = 0U; i < sizeof(voices) / sizeof(voices[0]); ++i) {
+    const unsigned voice = voices[i];
+    const uint16_t control = (uint16_t)(0xD400U + 7U * voice + 4U);
+    a64_machine *machine = NULL;
+    int voice_ok = 0;
+    if (!require_condition(
+            a64_sid_voices_generate(payload, sizeof(payload), &written, voice) &&
+                written == sizeof(payload),
+            "SID multi-voice fixture generation succeeds")) {
+      return 0;
+    }
+    machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "SID multi-voice machine loads")) {
+      continue;
+    }
+    memset(audio, 0, sizeof(audio));
+    if (!require_condition(
+            a64_machine_advance_av(machine,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                                   sizeof(audio) / sizeof(audio[0]),
+                                   &result) == A64_OK &&
+                result.audio_samples_produced ==
+                    expected_samples_from_cycle(0U, A64_PAL_CYCLES_PER_FRAME),
+            "SID voice frame produces the exact PAL sample count")) {
+      goto next;
+    }
+    if (!check_sid_440_witness(audio, result.audio_samples_produced,
+                               voice == 1U ? "SID voice 2 is audible near 440 Hz"
+                                           : "SID voice 3 is audible near 440 Hz")) {
+      goto next;
+    }
+    a64_bus_write_cpu(machine, control, UINT8_C(0x20)); /* Release the gate. */
+    memset(audio, 0, sizeof(audio));
+    if (!require_condition(
+            a64_machine_advance_av(
+                machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                sizeof(audio) / sizeof(audio[0]), &result) == A64_OK &&
+                result.audio_samples_produced ==
+                    expected_samples_from_cycle(
+                        (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                        A64_PAL_CYCLES_PER_FRAME),
+            "SID voice release frame produces the exact PAL sample count")) {
+      goto next;
+    }
+    if (!require_condition(machine->sid.voices[voice].envelope == 0U,
+                           "gate-off releases the SID voice envelope to zero")) {
+      goto next;
+    }
+    for (size_t sample = result.audio_samples_produced - 16U;
+         sample < result.audio_samples_produced; ++sample) {
+      if (!require_condition(audio[sample] == 0,
+                             "gate-off leaves the final samples silent")) {
+        goto next;
+      }
+    }
+    voice_ok = 1;
+  next:
+    a64_machine_destroy(&machine);
+    if (!voice_ok) {
+      return 0;
+    }
+  }
+
+  /* The authored diagnostic fixture keeps driving SID voice 1 unchanged. */
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "voice-1 identity fixture generation succeeds")) {
+    return 0;
+  }
+  {
+    a64_machine *machine = load_machine(payload);
+    memset(audio, 0, sizeof(audio));
+    if (machine == NULL ||
+        !require_condition(
+            a64_machine_advance_av(machine,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                                   sizeof(audio) / sizeof(audio[0]),
+                                   &result) == A64_OK &&
+                check_sid_440_witness(
+                    audio, result.audio_samples_produced,
+                    "SID voice 1 diagnostic tone is unchanged"),
+            "voice-1 identity witness passes")) {
+      a64_machine_destroy(&machine);
+      return 0;
+    }
+    a64_machine_destroy(&machine);
+  }
+  (void)printf("pal_sid_voices: voices=2,3 tone=440Hz release=silent result=pass\n");
+  ok = 1;
+  return ok;
+}
+
 static int advance_partition(a64_machine *machine, uint64_t cycles,
                              int16_t *pcm, size_t pcm_capacity,
                              size_t *pcm_used, a64_advance_result *out) {
@@ -1761,6 +1898,9 @@ int main(int argc, char **argv) {
       (void)printf("pal_cia_sid: CIA/input/SID/PCM witnesses=pass\n");
     }
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-voices") == 0) {
+    return run_sid_voices_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
     const int result = run_partition_test();

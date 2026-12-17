@@ -184,6 +184,8 @@ if(BUILD_TESTING)
   set_tests_properties(pal_vic_sprite_timing PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cia_sid COMMAND pal_diagnostic_test --cia-sid)
   set_tests_properties(pal_cia_sid PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_sid_voices COMMAND pal_diagnostic_test --sid-voices)
+  set_tests_properties(pal_sid_voices PROPERTIES TIMEOUT 15)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
   set_tests_properties(pal_partition PROPERTIES TIMEOUT 15)
 

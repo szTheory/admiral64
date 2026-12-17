@@ -1358,8 +1358,8 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
   machine->current_trace.cia2_irq = machine->cia2.irq;
   machine->current_trace.vic_irq_flags =
       (uint8_t)(machine->vic.registers[0x19U] & UINT8_C(0x0F));
-  machine->current_trace.sid_phase = machine->sid.phase;
-  machine->current_trace.sid_envelope = machine->sid.envelope;
+  machine->current_trace.sid_phase = machine->sid.voices[0].phase;
+  machine->current_trace.sid_envelope = machine->sid.voices[0].envelope;
   if (cpu_was_halted == 0U && machine->cpu.halted != 0U) {
     machine->cpu_halt_observed = 1U;
     machine->cpu_halt_cycle = machine->guest_cycles;
