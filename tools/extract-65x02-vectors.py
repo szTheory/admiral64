@@ -78,13 +78,7 @@ def _documented():
 OPCODES = _documented()
 
 # Documented opcodes the core does not implement yet.
-PENDING = frozenset(
-    int(word, 16)
-    for word in """
-    00 01 11 15 16 1D 1E 21 31 35 36 39 3D 3E 41 51 55 56 59 5D 5E 61 7E 81
-    96 A1 B6 B8 BC BE C1 D5 D6 DE E1 F6 FD FE
-    """.split()
-)
+PENDING = frozenset({0x00})
 
 
 class Refused(Exception):

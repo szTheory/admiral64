@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EXPECTED_OPCODES 113U
+#define EXPECTED_OPCODES 150U
 #define MAX_CYCLES 8U
 
 /*
@@ -86,6 +86,35 @@ static const opcode_labels expected_labels[] = {
     {0x20, {"FodSSo"}},      {0x60, {"FddSSd"}},      {0x48, {"FdS"}},
     {0x08, {"FdS"}},         {0x68, {"FddS"}},        {0x28, {"FddS"}},
     {0x40, {"FddSSS"}},
+    /* (indirect,X) */
+    {0x01, {"FodRRR"}}, {0x21, {"FodRRR"}},
+    {0x41, {"FodRRR"}}, {0x61, {"FodRRR"}},
+    {0xA1, {"FodRRR"}}, {0xC1, {"FodRRR"}},
+    {0xE1, {"FodRRR"}},
+    {0x81, {"FodRRW"}},
+    /* (indirect),Y logic */
+    {0x11, {"FoRRR", "FoRRdR"}}, {0x31, {"FoRRR", "FoRRdR"}},
+    {0x51, {"FoRRR", "FoRRdR"}},
+    /* zero-page,X read and read-modify-write */
+    {0x15, {"FodR"}}, {0x35, {"FodR"}},
+    {0x55, {"FodR"}}, {0xD5, {"FodR"}},
+    {0x16, {"FodRWW"}}, {0x36, {"FodRWW"}},
+    {0x56, {"FodRWW"}}, {0xD6, {"FodRWW"}},
+    {0xF6, {"FodRWW"}},
+    /* zero-page,Y */
+    {0x96, {"FodW"}},
+    {0xB6, {"FodR"}},
+    /* absolute indexed read, the rest */
+    {0x1D, {"FooR", "FoodR"}}, {0x39, {"FooR", "FoodR"}},
+    {0x3D, {"FooR", "FoodR"}}, {0x59, {"FooR", "FoodR"}},
+    {0x5D, {"FooR", "FoodR"}}, {0xBC, {"FooR", "FoodR"}},
+    {0xBE, {"FooR", "FoodR"}}, {0xFD, {"FooR", "FoodR"}},
+    /* absolute,X read-modify-write */
+    {0x1E, {"FoodRWW"}}, {0x3E, {"FoodRWW"}},
+    {0x5E, {"FoodRWW"}}, {0x7E, {"FoodRWW"}},
+    {0xDE, {"FoodRWW"}}, {0xFE, {"FoodRWW"}},
+    /* CLV */
+    {0xB8, {"Fd"}},
 };
 
 static uint8_t memory[65536];
