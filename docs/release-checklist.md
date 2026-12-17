@@ -38,7 +38,22 @@ it names creates a tag, a release or an upload.
    Record `candidate_manifest`, `candidate_source_revision`, `core_sha256` and
    `beacon_crt_sha256`, and note `packaging_revision`.
 
-5. **Archive digest against the evidence record.** Read the archive SHA-256
+5. **macOS and Windows.** Pull requests are gated on Linux only, so a release
+   needs its own platforms run for `candidate_source_revision`. Start one on a
+   pushed branch or tag that points at that revision, wait for it to finish, and
+   then ask for the receipt. Pushing that ref is a separate decision.
+
+   ```sh
+   gh workflow run platforms.yml --ref BRANCH_OR_TAG
+   mkdir -p .local/receipts
+   tools/check-platform-gate.sh CANDIDATE_SOURCE_REVISION > .local/receipts/platforms.txt
+   ```
+
+   Passes with exit status 0 and a receipt that says `result=pass`. It accepts a
+   run only if the macOS and Windows jobs both succeeded; a skipped, cancelled
+   or missing job, or a pull request run, does not count.
+
+6. **Archive digest against the evidence record.** Read the archive SHA-256
    from the `.sha256` file, not from `PROVENANCE.txt`, and compare it with the
    archive SHA-256 in the evidence record.
 
@@ -52,7 +67,7 @@ it names creates a tag, a release or an upload.
    `beacon.crt`, `install.sh` or `rollback.sh`), requalify. Otherwise record
    that the archive was rewrapped.
 
-6. **Build inputs since the candidate.** Compare the candidate's source
+7. **Build inputs since the candidate.** Compare the candidate's source
    revision with HEAD over the build inputs.
 
    ```sh
@@ -62,14 +77,14 @@ it names creates a tag, a release or an upload.
    A difference means rebuild the candidate and qualify it again. No
    difference means a rewrap keeps the receipts.
 
-7. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
+8. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
    awaits an owner decision, and the notices are in the archive listing.
 
    ```sh
    tar -tzf dist/admiral64-v0.1.0-linux-x86_64.tar.gz
    ```
 
-8. **Receipts against the candidate.** Validate both receipts before the gate.
+9. **Receipts against the candidate.** Validate the stock and Deck receipts before the gate.
 
    ```sh
    tools/check-promotion.sh --check-receipt stock .local/receipts/c64gs-stock-MANIFEST.txt .local/c64gs-candidate
@@ -78,18 +93,19 @@ it names creates a tag, a release or an upload.
 
    Each prints `receipt accepted`.
 
-9. **Final archive gate.** Run it on the final archive with both receipts.
+10. **Final archive gate.** Run it on the final archive with the three receipts.
 
    ```sh
    tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
      --stock .local/receipts/c64gs-stock-MANIFEST.txt \
-     --deck .local/receipts/deck-MANIFEST.txt
+     --deck .local/receipts/deck-MANIFEST.txt \
+     --platforms .local/receipts/platforms.txt
    ```
 
    Prints `eligible`. A pass publishes nothing.
 
-10. **Release notes.** List the evidence: the core and cartridge digests, the
-    ES-DE and RetroArch versions and the receipt dates. Label the release
+11. **Release notes.** List the evidence: the core and cartridge digests, the
+    ES-DE and RetroArch versions, the receipt dates and the platforms run ID. Label the release
     experimental.
 
 ## Authorize publication
