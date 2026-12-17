@@ -4,7 +4,8 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
-NAME=admiral64-v0.1.0-linux-x86_64
+VERSION=$("$PROJECT_ROOT/tools/version.sh")
+NAME=admiral64-v$VERSION-linux-x86_64
 CORE=admiral64_libretro.so
 WORK_ROOT=
 NEW_STAGE=

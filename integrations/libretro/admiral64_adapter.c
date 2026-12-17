@@ -670,7 +670,7 @@ void retro_get_system_info(struct retro_system_info *info) {
     return;
   }
   info->library_name = "admiral64";
-  info->library_version = "0.1.0";
+  info->library_version = A64_VERSION;
   info->valid_extensions = "prg|crt";
   info->need_fullpath = false;
   info->block_extract = true;

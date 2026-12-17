@@ -44,7 +44,8 @@ PACKAGE="$PROJECT_ROOT/tools/package-release.sh"
 GATE="$PROJECT_ROOT/tools/check-promotion.sh"
 ROM_KERNAL_SHA1=21940ef5f1bfe67d7537164f7ca130a1095b067a
 ROM_CHAR_SHA1=adc7c31e18c7c7413d54802ef2f4193da14711aa
-NAME=admiral64-v0.1.0-linux-x86_64
+VERSION=$("$PROJECT_ROOT/tools/version.sh")
+NAME=admiral64-v$VERSION-linux-x86_64
 CORE=admiral64_libretro.so
 NEWLINE='
 '
@@ -1703,6 +1704,23 @@ line_of() {
   grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
 }
 
+# A scratch tree of the files the version check reads, then one disagreement.
+case_version() {
+  tree=$CASE/tree
+  mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
+  for path in CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
+      integrations/libretro/admiral64_adapter.c; do
+    cp "$PROJECT_ROOT/$path" "$tree/$path"
+  done
+  git init -q "$tree"
+  git -C "$tree" add .
+  "$PROJECT_ROOT/tools/check-version.sh" "$tree" > /dev/null || die 'the unchanged tree is refused'
+  [ -z "$1" ] && return 0
+  edit "$tree/$1" "$2"
+  PROFILE=$tree
+  refuses 1 "$3" "$PROJECT_ROOT/tools/check-version.sh" "$tree"
+}
+
 case_doc_runbook() {
   [ -s "$RUNBOOK" ] || die 'docs/deck-qualification.md is missing'
   for needle in --core-dir --content-dir install.sh rollback.sh 'sha256sum -c' sha1sum \
@@ -2162,6 +2180,17 @@ check 'gate refuses to carry from a malformed revision' \
   'deck receipt source_revision is not a commit ID'
 check 'gate refuses to carry when git fails' case_carry_git_fails
 
+OTHER_VERSION=9.9.9
+check 'the version check accepts the tree' case_version ''
+check 'the version check refuses an archive name of another release' \
+  case_version README.md "s/$NAME/admiral64-v${OTHER_VERSION}-linux-x86_64/" 'these differ from'
+check 'the version check refuses a bumped source with stale documents' \
+  case_version CMakeLists.txt "s/VERSION $VERSION /VERSION $OTHER_VERSION /" 'these differ from'
+check 'the version check refuses a rights review without its title' \
+  case_version tools/release/RIGHTS.md '1d' 'RIGHTS.md lacks the line'
+check 'the version check refuses a literal core version' \
+  case_version integrations/libretro/admiral64_adapter.c \
+    "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
 check 'the maintainer workflow documents the fast check, --case and the Docker cache' \

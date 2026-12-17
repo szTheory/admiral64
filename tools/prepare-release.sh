@@ -4,7 +4,8 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
-NAME=admiral64-v0.1.0-linux-x86_64
+VERSION=$("$SCRIPT_DIR/version.sh")
+NAME=admiral64-v$VERSION-linux-x86_64
 WORK_ROOT=
 
 fail() {
@@ -72,7 +73,7 @@ docker run --rm --init --cidfile "$WORK_ROOT/container" --interactive --pull=nev
   -v "$WORK_ROOT/out:/out" \
   "$builder" -seu <<'LINUX'
 export LC_ALL=C
-name=admiral64-v0.1.0-linux-x86_64
+name=admiral64-v$(/src/tools/version.sh)-linux-x86_64
 fail() {
   printf 'prepare-release: %s\n' "$*" >&2
   exit 1

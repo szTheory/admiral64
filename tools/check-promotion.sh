@@ -8,7 +8,8 @@ set -eu
 export LC_ALL=C
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-NAME=admiral64-v0.1.0-linux-x86_64
+VERSION=$("$SCRIPT_DIR/version.sh")
+NAME=admiral64-v$VERSION-linux-x86_64
 CORE=admiral64_libretro.so
 ROM_KERNAL_SHA1=21940ef5f1bfe67d7537164f7ca130a1095b067a
 ROM_CHAR_SHA1=adc7c31e18c7c7413d54802ef2f4193da14711aa

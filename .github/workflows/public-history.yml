@@ -82,8 +82,8 @@ jobs:
         with:
           name: admiral64-unqualified-candidate
           path: |
-            dist/admiral64-v0.1.0-linux-x86_64.tar.gz
-            dist/admiral64-v0.1.0-linux-x86_64.tar.gz.sha256
+            dist/admiral64-v*-linux-x86_64.tar.gz
+            dist/admiral64-v*-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -97,6 +97,8 @@ jobs:
           persist-credentials: false
       - name: Check public history
         run: tools/check-public-tree.sh --history HEAD
+      - name: Require one release version everywhere
+        run: tools/check-version.sh
       - name: Check release install, rollback and refusal cases (every shard)
         run: tools/check-release-scripts.sh
       - name: Prove a failing, killed or missing case fails the shard run
