@@ -814,7 +814,7 @@ new_release() {
 }
 
 promote() {
-  "$GATE" "$ARCHIVE" --stock "$STOCK" --deck "$DECK" --platforms "$PLATFORMS"
+  "$GATE" "$ARCHIVE" --stock "$STOCK" --deck "$DECK" --platforms "$PLATFORMS" "$@"
 }
 
 eligible() {
@@ -1507,6 +1507,192 @@ case_promotion_provenance_receipts() {
   return 0
 }
 
+# ---- The Deck replay and a carried physical observation ----
+
+# Sets MADE_REVISION to a commit that is HEAD with a line added to file $1, or
+# HEAD's own tree with no argument change for a path that does not exist. The
+# objects go to the case's scratch store, as for unlicensed_revision.
+changed_revision() {
+  scratch="$CASE/objects"
+  mkdir -p "$scratch"
+  real=$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-path objects)
+  GIT_ALTERNATE_OBJECT_DIRECTORIES=$real
+  GIT_OBJECT_DIRECTORY=$scratch
+  export GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_DIRECTORY
+  GIT_INDEX_FILE="$CASE/index" git -C "$PROJECT_ROOT" read-tree "$HEAD_REVISION"
+  blob=$( (git -C "$PROJECT_ROOT" show "$HEAD_REVISION:$1" 2>/dev/null || :
+    printf 'earlier\n') | git -C "$PROJECT_ROOT" hash-object -w --stdin)
+  GIT_INDEX_FILE="$CASE/index" git -C "$PROJECT_ROOT" update-index --add \
+    --cacheinfo "100644,$blob,$1"
+  tree=$(GIT_INDEX_FILE="$CASE/index" git -C "$PROJECT_ROOT" write-tree)
+  MADE_REVISION=$(GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid \
+    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid \
+    git -C "$PROJECT_ROOT" commit-tree -m earlier "$tree")
+}
+
+# A release whose Deck receipt is from an earlier candidate at revision $1, with
+# a passing replay receipt for this one.
+new_carried() {
+  edit "$DECK" "s/^source_revision=.*/source_revision=$1/"
+  edit "$DECK" "s/^candidate_manifest=.*/candidate_manifest=$HEX64/"
+  edit "$DECK" "s/^core_sha256=.*/core_sha256=$HEX64/"
+  REPLAY="$PROFILE/replay.txt"
+  write_replay "$REPLAY"
+}
+
+write_replay() {
+  write_receipt stock "$1"
+  edit "$1" 's/^receipt=stock$/receipt=replay/'
+  edit "$1" '/^frontend_image=/d'
+  printf '%s\n' 'host=steamdeck' 'date=2026-12-17' "harness_sha256=$HEX64" >> "$1"
+}
+
+promote_replay() {
+  promote --replay "$REPLAY"
+}
+
+# $1 is a file that may differ between the physical receipt and the candidate.
+case_carry_accepts() {
+  new_release
+  changed_revision "$1"
+  new_carried "$MADE_REVISION"
+  succeeds promote_replay
+  grep -F "carried forward the physical Deck receipt $DECK: source_revision=$MADE_REVISION candidate_manifest=$HEX64 date=2026-12-14" \
+    "$CASE/out" || die 'the carried receipt is not named'
+}
+
+case_carry_exact() {
+  new_release
+  REPLAY="$PROFILE/replay.txt"
+  write_replay "$REPLAY"
+  succeeds promote_replay
+  if grep -F 'carried forward' "$CASE/out"; then die 'an exact receipt was called carried'; fi
+}
+
+case_carry_path() {
+  new_release
+  changed_revision "$1"
+  new_carried "$MADE_REVISION"
+  refuses 1 'retest on the Deck' promote_replay
+  grep -F "$1" "$CASE/out" || die 'the changed file is not named'
+}
+
+case_carry_without_replay() {
+  new_release
+  new_carried "$HEAD_REVISION"
+  refuses 1 'deck receipt core_sha256 differs' promote
+}
+
+# $1 is replay or deck, $2 a sed expression, $3 the expected message.
+case_carry_receipt() {
+  new_release
+  new_carried "$HEAD_REVISION"
+  case "$1" in
+    replay) edit "$REPLAY" "$2" ;;
+    deck) edit "$DECK" "$2" ;;
+  esac
+  refuses 1 "$3" promote_replay
+}
+
+case_carry_absent_replay() {
+  new_release
+  new_carried "$HEAD_REVISION"
+  rm "$REPLAY"
+  refuses 1 'replay receipt is missing' promote_replay
+}
+
+case_carry_git_fails() {
+  new_release
+  new_carried "$HEAD_REVISION"
+  mkdir -p "$CASE/shim"
+  {
+    printf '#!/bin/sh\ncase " $* " in *" diff "*) exit 128 ;; esac\n'
+    printf 'exec "%s" "$@"\n' "$(command -v git)"
+  } > "$CASE/shim/git"
+  chmod +x "$CASE/shim/git"
+  refuses 1 'git could not compare' shimmed promote_replay
+}
+
+# Stand-ins for a Deck: a harness that prints what $1 says, zero-filled files
+# with a stubbed sha1sum in place of the ROMs, and a DMI product name.
+new_deck() {
+  new_release
+  mkdir -p "$CASE/shim" "$CASE/system/c64gs" "$CASE/candidate-parent"
+  make_candidate "$CASE/candidate-parent" "$HEAD_REVISION"
+  head -c 16384 /dev/zero > "$CASE/system/c64gs/390852-01.u4"
+  head -c 4096 /dev/zero > "$CASE/system/c64gs/901225-01.u5"
+  cat > "$CASE/shim/sha1sum" <<SHIM
+#!/bin/sh
+case "\$(wc -c | tr -d ' ')" in
+  16384) printf '%s  -\n' $ROM_KERNAL_SHA1 ;;
+  4096) printf '%s  -\n' $ROM_CHAR_SHA1 ;;
+  *) printf '%040d  -\n' 0 ;;
+esac
+SHIM
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s"\n%s\n' "$CASE/harness.args" "$1" \
+    > "$CASE/harness"
+  chmod +x "$CASE/shim/sha1sum" "$CASE/harness"
+  printf 'Galileo\n' > "$CASE/dmi"
+  REPLAY="$PROFILE/replay.txt"
+}
+
+WIN="echo 'PASS: controller alone reaches a visible win with nonzero stereo PCM'"
+
+replay() {
+  A64_DECK_DMI_FILE="$CASE/dmi" shimmed "$PROJECT_ROOT/tools/deck-replay.sh" \
+    "$CASE/harness" "$CANDIDATE" "$CASE/system" "$REPLAY"
+}
+
+case_replay_written() {
+  new_deck "$WIN"
+  succeeds replay
+  cat "$REPLAY"
+  [ "$(cat "$CASE/harness.args")" = "cartridge $CANDIDATE/$CORE $CASE/system $CANDIDATE/beacon.crt" ] ||
+    die 'unexpected harness arguments'
+  succeeds "$GATE" --check-receipt replay "$REPLAY" "$CANDIDATE"
+}
+
+case_replay_other_host() {
+  new_deck "$WIN"
+  printf 'Desktop\n' > "$CASE/dmi"
+  succeeds replay
+  refuses 1 'replay receipt needs host=steamdeck' \
+    "$GATE" --check-receipt replay "$REPLAY" "$CANDIDATE"
+}
+
+# $1 is what the harness does, $2 how the inputs are broken, $3 the message.
+case_replay_refuses() {
+  new_deck "$1"
+  write_replay "$REPLAY"
+  case "$2" in
+    core) flip_byte "$CANDIDATE/$CORE" ;;
+    rom) printf 'x' >> "$CASE/system/c64gs/901225-01.u5" ;;
+    no-rom) rm "$CASE/system/c64gs/390852-01.u4" ;;
+    none) ;;
+  esac
+  if replay > "$CASE/out" 2>&1; then
+    cat "$CASE/out"
+    die 'unexpected success'
+  fi
+  cat "$CASE/out"
+  grep -F "$3" "$CASE/out" || die "missing message: $3"
+  [ ! -e "$REPLAY" ] || die 'a pass receipt survived'
+  [ -z "$(find "$PROFILE" -name '.replay*')" ] || die 'a partial receipt was left'
+}
+
+case_replay_keeps_other_file() {
+  new_deck "$WIN"
+  printf 'receipt=deck\n' > "$REPLAY"
+  refuses 1 'not overwriting' replay
+}
+
+# The line the script waits for is one the harness really prints.
+case_replay_line() {
+  line=$(sed -n "s/^WIN_LINE='PASS: \(.*\)'$/\1/p" "$PROJECT_ROOT/tools/deck-replay.sh")
+  [ -n "$line" ] && grep -qF "\"$line\"" "$PROJECT_ROOT/tests/libretro_abi.c" ||
+    die 'the harness does not print the line deck-replay.sh requires'
+}
+
 # ---- The public runbook and the maintainer checklist ----
 
 RUNBOOK="$PROJECT_ROOT/docs/deck-qualification.md"
@@ -1927,6 +2113,54 @@ check 'gate refuses a PROVENANCE.txt that repeats a key' \
 check 'gate refuses a PROVENANCE.txt with an empty key' \
   case_promotion_provenance empty 'PROVENANCE.txt lacks or repeats key beacon_crt_sha256'
 check 'gate compares no receipt with a forged PROVENANCE.txt' case_promotion_provenance_receipts
+
+check 'replay writes a receipt the gate accepts' case_replay_written
+check 'replay off a Deck writes a receipt the gate refuses' case_replay_other_host
+check 'replay leaves no pass when the harness fails' \
+  case_replay_refuses "$WIN; exit 1" none 'the harness failed'
+check 'replay leaves no pass without the win line' \
+  case_replay_refuses 'echo PASS: something else' none 'did not report the win'
+check 'replay leaves no pass for an altered candidate' \
+  case_replay_refuses "$WIN" core 'differs from SHA256SUMS'
+check 'replay leaves no pass with another ROM' \
+  case_replay_refuses "$WIN" rom 'differs from the reference C64GS firmware'
+check 'replay leaves no pass without a ROM' \
+  case_replay_refuses "$WIN" no-rom 'supply owner firmware'
+check 'replay keeps a file that is not a replay receipt' case_replay_keeps_other_file
+check 'replay waits for a line the harness prints' case_replay_line
+
+check 'gate carries a physical receipt past a machine change' case_carry_accepts src/machine.c
+check 'gate takes an exact Deck receipt beside a replay' case_carry_exact
+for path in integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
+    tools/release/install.sh tools/release/rollback.sh tools/release/members.txt \
+    tools/libretro-builder/Dockerfile games/beacon/build.py; do
+  check "gate refuses to carry a physical receipt past $path" case_carry_path "$path"
+done
+check 'gate refuses an earlier Deck receipt without a replay' case_carry_without_replay
+check 'gate refuses an absent replay receipt' case_carry_absent_replay
+for key in core_sha256 beacon_crt_sha256 source_revision candidate_manifest; do
+  case "$key" in
+    source_revision) other=$HEX40 ;;
+    *) other=$HEX64 ;;
+  esac
+  check "gate refuses a replay for another $key" \
+    case_carry_receipt replay "s/^$key=.*/$key=$other/" "replay receipt $key differs"
+done
+check 'gate refuses a failed replay' \
+  case_carry_receipt replay 's/^result=.*/result=fail/' 'replay receipt needs result=pass'
+check 'gate refuses a replay off a Deck' \
+  case_carry_receipt replay 's/^host=.*/host=other/' 'replay receipt needs host=steamdeck'
+check 'gate refuses a stock receipt as a replay' \
+  case_carry_receipt replay 's/^receipt=.*/receipt=stock/' 'replay receipt needs receipt=replay'
+check 'gate refuses a failed physical receipt beside a replay' \
+  case_carry_receipt deck 's/^win_cue=.*/win_cue=fail/' 'deck receipt needs win_cue=pass'
+check 'gate refuses to carry from a revision git does not know' \
+  case_carry_receipt deck "s/^source_revision=.*/source_revision=$HEX40/" \
+  'git does not know the physical receipt revision'
+check 'gate refuses to carry from a malformed revision' \
+  case_carry_receipt deck 's/^source_revision=.*/source_revision=HEAD/' \
+  'deck receipt source_revision is not a commit ID'
+check 'gate refuses to carry when git fails' case_carry_git_fails
 
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist

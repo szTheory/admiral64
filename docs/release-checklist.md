@@ -72,7 +72,7 @@ it names creates a tag, a release or an upload.
 
    If it differs from the record, extract both archives and run
    `diff -r` on them. If a member that ran on the Deck differs (the core,
-   `beacon.crt`, `install.sh` or `rollback.sh`), requalify. Otherwise record
+   `beacon.crt`, `install.sh` or `rollback.sh`), qualify again. Otherwise record
    that the archive was rewrapped.
 
 7. **Build inputs since the candidate.** Compare the candidate's source
@@ -82,8 +82,9 @@ it names creates a tag, a release or an upload.
    git diff --quiet CANDIDATE_SOURCE_REVISION HEAD -- src include integrations games tests CMakeLists.txt tools/libretro-builder tools/c64gs tools/check-libretro.sh tools/check-beacon.sh
    ```
 
-   A difference means rebuild the candidate and qualify it again. No
-   difference means a rewrap keeps the receipts.
+   A difference means rebuild the candidate, write new stock receipts and run
+   the [replay](deck-qualification.md#11-replay-a-later-candidate) or a new
+   physical session. No difference means a rewrap keeps the receipts.
 
 8. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
    awaits an owner decision, and the notices are in the archive listing.
@@ -99,7 +100,8 @@ it names creates a tag, a release or an upload.
    tools/check-promotion.sh --check-receipt deck .local/receipts/deck-MANIFEST.txt .local/c64gs-candidate
    ```
 
-   Each prints `receipt accepted`.
+   Each prints `receipt accepted`. To reuse an earlier physical Deck session,
+   check `replay .local/receipts/replay-MANIFEST.txt` here in place of `deck`.
 
 10. **Final archive gate.** Run it on the final archive with the three receipts.
 
@@ -110,11 +112,15 @@ it names creates a tag, a release or an upload.
      --platforms .local/receipts/platforms.txt
    ```
 
-   Prints `eligible`. A pass publishes nothing.
+   Prints `eligible`. A pass publishes nothing. With an earlier candidate's
+   physical receipt as `--deck`, add `--replay` and check the line that names
+   the receipt carried forward. Scripted input and PCM do not prove audible
+   speakers or a physical pad; only that carried observation does.
 
 11. **Release notes.** List the evidence: the core and cartridge digests, the
-    ES-DE and RetroArch versions, the receipt dates and the platforms run ID. Label the release
-    experimental.
+    ES-DE and RetroArch versions, the receipt dates and the platforms run ID. If
+    the physical Deck observation was carried forward, say so and name the
+    candidate it was made on. Label the release experimental.
 
 ## Authorize publication
 

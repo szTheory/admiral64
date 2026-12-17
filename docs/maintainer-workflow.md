@@ -126,6 +126,10 @@ until sanitized:
 - **Deck.** Follow the [Deck qualification runbook](deck-qualification.md): it
   stages the candidate, installs it, runs the Gaming Mode check and fills the
   copy of `tools/release/deck-receipt.txt` with what you observed.
+- **Replay.** For a later candidate, `tools/deck-replay.sh` on the Deck writes a
+  replay receipt, passed with `--replay`, so the earlier physical receipt can
+  stand. The runbook lists the changes that need a new session instead. Scripted
+  PCM does not prove audible speakers or a physical pad.
 - **Platforms.** `tools/check-platform-gate.sh REVISION > FILE` writes it when,
   for the candidate's source revision, a platforms run passed on both macOS and
   Windows and a `public-history.yml` run passed `ci-required` on Linux. Pull
@@ -150,12 +154,14 @@ tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
 ```
 
 It refuses unless the stock and Deck receipts say `result=pass` with
-`firmware=stock` and name the core and cartridge digests inside that archive,
+`firmware=stock` and name the core and cartridge digests inside that archive
+(a carried Deck receipt instead needs a replay receipt that names them),
 and the platforms receipt says `result=pass` for the archive's candidate source
 revision. Receipts are self-attested: the gate prevents mistakes, not forgery. A passing gate
 publishes nothing, and publication needs separate authorization. The
 [release checklist](release-checklist.md) lists the maintainer steps and ends
 at that authorization. Any change to
-the core or cartridge bytes requires qualification again. The provenance of the
+the core or cartridge bytes requires a new stock receipt and a new replay or
+Deck receipt. The provenance of the
 bundled material is recorded in
 [`tools/release/RIGHTS.md`](../tools/release/RIGHTS.md).

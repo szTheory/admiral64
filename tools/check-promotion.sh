@@ -1,7 +1,9 @@
 #!/bin/sh
 # Decide whether a release archive has stock-firmware and Steam Deck evidence
 # for its exact core and cartridge, and a macOS and Windows pass for its source
-# revision. Local only: this publishes nothing.
+# revision. The Deck evidence may instead be a replay receipt for the exact
+# candidate plus an earlier candidate's physical receipt, while no file in
+# CARRY_PATHS differs between the two source revisions. Local only: this publishes nothing.
 set -eu
 export LC_ALL=C
 
@@ -14,6 +16,12 @@ ROM_CHAR_SHA1=adc7c31e18c7c7413d54802ef2f4193da14711aa
 COMMON_KEYS='receipt result firmware core_sha256 beacon_crt_sha256 source_revision candidate_manifest'
 STOCK_KEYS='frontend_image rom_390852_01_u4_sha1 rom_901225_01_u5_sha1'
 DECK_KEYS='host mode entry launch xbox_input win_cue esde_version retroarch_version date'
+REPLAY_KEYS='host date rom_390852_01_u4_sha1 rom_901225_01_u5_sha1 harness_sha256'
+# A change to any of these since the physical session needs that session again:
+# the adapter (controller mapping and audio output), what installs the files,
+# the toolchain that decides where the core loads, and Beacon's controls and cue.
+CARRY_PATHS='integrations/libretro tools/release/install.sh tools/release/rollback.sh
+  tools/release/members.txt tools/libretro-builder games/beacon'
 WORK_ROOT=
 CRT_CONTENT_NAME=Beacon.crt
 
@@ -23,8 +31,8 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE] [--platforms FILE]' \
-    '       tools/check-promotion.sh --check-receipt stock|deck FILE CANDIDATE_DIR' >&2
+  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE] [--replay FILE] [--platforms FILE]' \
+    '       tools/check-promotion.sh --check-receipt stock|deck|replay FILE CANDIDATE_DIR' >&2
   exit 2
 }
 
@@ -71,10 +79,8 @@ check_format() {
   [ -z "$repeated" ] || fail "$1 receipt repeats key $repeated"
 }
 
-# check_receipt KIND FILE KIND_KEYS
-# Needs core_digest, crt_digest, expect_revision, expect_manifest and
-# expect_source (where the last two came from) set by the caller.
-check_receipt() {
+# check_form KIND FILE KIND_KEYS: a complete passing receipt, of any candidate.
+check_form() {
   check_format "$1" "$2"
   # First, so a receipt of the wrong type is named as such.
   require "$1" "$2" receipt "$1"
@@ -88,6 +94,13 @@ check_receipt() {
       fail "$1 receipt $key holds the placeholder; write what you observed"
     fi
   done
+}
+
+# check_receipt KIND FILE KIND_KEYS: the same, for the exact candidate.
+# Needs core_digest, crt_digest, expect_revision, expect_manifest and
+# expect_source (where the last two came from) set by the caller.
+check_receipt() {
+  check_form "$1" "$2" "$3"
   [ "$(value core_sha256 "$2")" = "$core_digest" ] ||
     fail "$1 receipt core_sha256 differs from the archive core"
   [ "$(value beacon_crt_sha256 "$2")" = "$crt_digest" ] ||
@@ -112,8 +125,15 @@ check_stock_receipt() {
   require stock "$1" rom_901225_01_u5_sha1 "$ROM_CHAR_SHA1"
 }
 
-check_deck_receipt() {
-  check_receipt deck "$1" "$DECK_KEYS"
+check_replay_receipt() {
+  check_receipt replay "$1" "$REPLAY_KEYS"
+  require replay "$1" host steamdeck
+  require replay "$1" rom_390852_01_u4_sha1 "$ROM_KERNAL_SHA1"
+  require replay "$1" rom_901225_01_u5_sha1 "$ROM_CHAR_SHA1"
+}
+
+# What a person saw and heard on the Deck.
+check_deck_observations() {
   require deck "$1" host steamdeck
   require deck "$1" mode gaming
   require deck "$1" launch pass
@@ -130,6 +150,36 @@ check_deck_receipt() {
   if ! value entry "$1" | grep -qF "$CRT_CONTENT_NAME"; then
     fail 'deck receipt entry does not name Beacon.crt; confirm the content file the entry launches'
   fi
+}
+
+check_deck_receipt() {
+  check_receipt deck "$1" "$DECK_KEYS"
+  check_deck_observations "$1"
+}
+
+# A physical receipt of an earlier candidate. The caller has already accepted a
+# replay receipt for this one.
+check_carried_deck_receipt() {
+  check_form deck "$1" "$DECK_KEYS"
+  old_revision=$(value source_revision "$1")
+  is_hex "$old_revision" 40 || fail 'deck receipt source_revision is not a commit ID'
+  is_hex "$(value candidate_manifest "$1")" 64 ||
+    fail 'deck receipt candidate_manifest is not a digest'
+  for key in core_sha256 beacon_crt_sha256; do
+    is_hex "$(value "$key" "$1")" 64 || fail "deck receipt $key is not a digest"
+  done
+  check_deck_observations "$1"
+  repository="$SCRIPT_DIR/.."
+  git -C "$repository" cat-file -e "$old_revision^{commit}" 2>/dev/null ||
+    fail "git does not know the physical receipt revision $old_revision"
+  git -C "$repository" cat-file -e "$expect_revision^{commit}" 2>/dev/null ||
+    fail "git does not know the candidate revision $expect_revision"
+  # shellcheck disable=SC2086 # CARRY_PATHS is a deliberate word list
+  changed=$(GIT_NO_REPLACE_OBJECTS=1 git -C "$repository" diff --name-only --no-renames \
+    --no-ext-diff "$old_revision" "$expect_revision" -- $CARRY_PATHS) ||
+    fail 'git could not compare the physical receipt revision with the candidate'
+  [ -z "$changed" ] || fail "cannot carry the physical receipt; retest on the Deck, these changed:
+$changed"
 }
 
 # Written by tools/check-platform-gate.sh. It names a revision, not bytes.
@@ -159,7 +209,7 @@ derive_candidate() {
 if [ "${1:-}" = --check-receipt ]; then
   [ "$#" -eq 4 ] || usage
   case "$2" in
-    stock|deck) ;;
+    stock|deck|replay) ;;
     *) usage ;;
   esac
   [ -f "$3" ] || fail "$2 receipt is missing: $3"
@@ -180,6 +230,8 @@ archive=
 stock=
 deck=
 platforms=
+replay=
+have_replay=
 have_stock=
 have_deck=
 have_platforms=
@@ -195,6 +247,12 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -z "$have_deck" ] || usage
       have_deck=1
       deck=$2
+      shift 2
+      ;;
+    --replay)
+      [ "$#" -ge 2 ] && [ -z "$have_replay" ] || usage
+      have_replay=1
+      replay=$2
       shift 2
       ;;
     --platforms)
@@ -312,11 +370,28 @@ if [ -z "$have_platforms" ] || [ ! -f "$platforms" ]; then
   printf '%s\n' 'check-promotion: platforms receipt is missing' >&2
   missing=1
 fi
+if [ -n "$have_replay" ] && [ ! -f "$replay" ]; then
+  printf '%s\n' 'check-promotion: replay receipt is missing' >&2
+  missing=1
+fi
 [ -z "$missing" ] || exit 1
 
 check_stock_receipt "$stock"
-check_deck_receipt "$deck"
+carried=
+[ -z "$have_replay" ] || check_replay_receipt "$replay"
+deck_manifest=$(value candidate_manifest "$deck")
+if [ -n "$have_replay" ] && [ -n "$deck_manifest" ] && [ "$deck_manifest" != "$expect_manifest" ]; then
+  check_carried_deck_receipt "$deck"
+  carried=1
+else
+  check_deck_receipt "$deck"
+fi
 check_platforms_receipt "$platforms"
+
+if [ -n "$carried" ]; then
+  printf 'check-promotion: carried forward the physical Deck receipt %s: source_revision=%s candidate_manifest=%s date=%s\n' \
+    "$deck" "$old_revision" "$deck_manifest" "$(value date "$deck")"
+fi
 
 printf 'check-promotion: eligible: core_sha256=%s beacon_crt_sha256=%s\n' \
   "$core_digest" "$crt_digest"
