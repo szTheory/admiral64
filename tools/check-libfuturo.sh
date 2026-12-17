@@ -5,7 +5,8 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 TASK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/admiral64-libfuturo.XXXXXX")
 SDK_ORIGIN=https://github.com/szTheory/libfuturo.git
-SDK_REVISION=ee59aae281ff2d21a157c5aa2377197994fec559
+SDK_TAG=v0.4.0
+SDK_REVISION=3fa087b6faada31427d9fd0e1e80ccf378391a80
 NESTURBATOR_ORIGIN=https://github.com/szTheory/nesturbator.git
 NESTURBATOR_REVISION=2338608ab184f040620a30d17756f5e06a42d4e3
 FINGERPRINT_CONTROL=0
@@ -136,13 +137,10 @@ mkdir -p "$SDK_BUILD" "$PREFIX_ORIGINAL" "$CONSUMER_SOURCE"
 printf 'check-libfuturo: cmake=%s compiler=%s fingerprint_control=%s\n' \
   "$cmake_version" "$(cc --version 2>/dev/null | sed -n '1p')" \
   "$FINGERPRINT_CONTROL"
-run_checked git clone "$SDK_ORIGIN" "$SDK_SOURCE"
+run_checked git clone --branch "$SDK_TAG" "$SDK_ORIGIN" "$SDK_SOURCE"
 actual_origin=$(git -C "$SDK_SOURCE" remote get-url origin)
 [ "$actual_origin" = "$SDK_ORIGIN" ] || \
   fail "unexpected SDK origin: $actual_origin"
-# The pinned commit is no longer on an upstream branch, so a clone alone lacks it.
-run_checked git -C "$SDK_SOURCE" fetch --quiet origin "$SDK_REVISION"
-run_checked git -C "$SDK_SOURCE" checkout --detach "$SDK_REVISION"
 actual_revision=$(git -C "$SDK_SOURCE" rev-parse HEAD)
 [ "$actual_revision" = "$SDK_REVISION" ] || \
   fail "unexpected SDK revision: $actual_revision"
