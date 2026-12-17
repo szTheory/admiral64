@@ -94,6 +94,18 @@ if(BUILD_TESTING)
   add_executable(cpu_vectors_test tests/cpu_vectors.c src/cpu6510.c)
   target_include_directories(cpu_vectors_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  if(A64_BUILD_SDL3)
+    # Authored firmware only, so these run without the pinned ROM directory.
+    add_executable(desktop_present_test tests/desktop_present.c)
+    target_link_libraries(desktop_present_test
+      PRIVATE admiral64_sdl3_frontend)
+    add_test(NAME desktop_play_present COMMAND desktop_present_test)
+    set_tests_properties(desktop_play_present PROPERTIES
+      ENVIRONMENT
+        "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+      TIMEOUT 30)
+  endif()
+
   add_test(NAME cpu_vectors COMMAND cpu_vectors_test)
   set_tests_properties(cpu_vectors PROPERTIES TIMEOUT 10)
   add_test(NAME cpu_brk COMMAND cpu_vectors_test --brk)

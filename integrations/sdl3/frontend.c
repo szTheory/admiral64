@@ -794,20 +794,14 @@ static bool queue_audio(a64_sdl3_app *app, const int16_t *samples,
   return true;
 }
 
-bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
-                          char *error, size_t error_capacity) {
+/* guest_cycles must not cross a frame boundary: the machine's frame buffer is
+ * complete only until the first cycle of the next frame. */
+static bool advance_within_frame(a64_sdl3_app *app, uint64_t guest_cycles,
+                                 char *error, size_t error_capacity) {
   int16_t audio[A64_SDL3_MAX_FRAME_AUDIO_SAMPLES];
   a64_advance_result result = {0U, 0U, 0U};
   a64_status status;
   bool frozen;
-  if (app == NULL || app->machine == NULL || app->audio_stream == NULL ||
-      app->renderer == NULL || app->texture == NULL || guest_cycles == 0U ||
-      guest_cycles > (uint64_t)A64_PAL_CYCLES_PER_FRAME) {
-    return set_error(error, error_capacity, "invalid bounded PAL frame request");
-  }
-  if (!schedule_host_input(app, error, error_capacity)) {
-    return false;
-  }
   /* The halting frame is still presented; later frames keep it and are silent. */
   frozen = app->halt_reported;
   status = a64_machine_advance_av(app->machine, guest_cycles, audio,
@@ -838,6 +832,31 @@ bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
       return false;
     }
     ++app->frames_rendered;
+  }
+  return true;
+}
+
+bool a64_sdl3_app_advance(a64_sdl3_app *app, uint64_t guest_cycles,
+                          char *error, size_t error_capacity) {
+  if (app == NULL || app->machine == NULL || app->audio_stream == NULL ||
+      app->renderer == NULL || app->texture == NULL || guest_cycles == 0U ||
+      guest_cycles > (uint64_t)A64_PAL_CYCLES_PER_FRAME) {
+    return set_error(error, error_capacity, "invalid bounded PAL frame request");
+  }
+  if (!schedule_host_input(app, error, error_capacity)) {
+    return false;
+  }
+  while (guest_cycles > 0U) {
+    const uint64_t to_boundary =
+        (uint64_t)A64_PAL_CYCLES_PER_FRAME -
+        a64_machine_guest_cycles(app->machine) %
+            (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+    const uint64_t step =
+        guest_cycles < to_boundary ? guest_cycles : to_boundary;
+    if (!advance_within_frame(app, step, error, error_capacity)) {
+      return false;
+    }
+    guest_cycles -= step;
   }
   return true;
 }

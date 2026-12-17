@@ -183,6 +183,10 @@ a64_status a64_machine_advance_av(a64_machine *machine,
                                   int16_t *audio_destination,
                                   size_t audio_capacity_samples,
                                   a64_advance_result *out_result);
+/* Copies the raster as drawn so far. It holds a complete frame when
+ * a64_machine_guest_cycles is a multiple of A64_PAL_CYCLES_PER_FRAME; the next
+ * cycle clears it. A host that advances in smaller pieces must stop on that
+ * boundary and copy there. */
 a64_status a64_machine_copy_frame_rgb24(const a64_machine *machine,
                                         uint8_t *destination,
                                         size_t capacity_bytes,
