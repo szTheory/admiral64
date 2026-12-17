@@ -119,6 +119,7 @@ typedef enum a64_cpu_state {
   A64_CPU_BRANCH_DUMMY,
   A64_CPU_BRANCH_PAGE_CROSS_DUMMY,
   A64_CPU_IMPLIED,
+  A64_CPU_BRK_PADDING,
   A64_CPU_IRQ_DUMMY_ONE,
   A64_CPU_IRQ_DUMMY_TWO,
   A64_CPU_IRQ_PUSH_HIGH,
@@ -149,6 +150,8 @@ typedef struct a64_cpu {
   uint8_t phase;
   uint8_t halted;
   uint8_t nmi_seen;
+  /* The B bit of the next interrupt-sequence status push: 1 for BRK. */
+  uint8_t push_break;
 } a64_cpu;
 
 typedef struct a64_cia {

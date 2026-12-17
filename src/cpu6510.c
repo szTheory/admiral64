@@ -29,7 +29,8 @@ typedef enum a64_mode {
   MODE_JSR,
   MODE_RTS,
   MODE_PUSH,
-  MODE_PULL
+  MODE_PULL,
+  MODE_BRK
 } a64_mode;
 
 typedef enum a64_access {
@@ -51,6 +52,7 @@ typedef enum a64_operation {
   OP_BMI,
   OP_BNE,
   OP_BPL,
+  OP_BRK,
   OP_BVC,
   OP_BVS,
   OP_CLC,
@@ -106,6 +108,7 @@ typedef struct a64_decode {
 } a64_decode;
 
 static const a64_decode decode_table[256] = {
+    [0x00] = {MODE_BRK, ACCESS_NONE, OP_BRK},
     [0x01] = {MODE_INDIRECT_X, ACCESS_READ, OP_ORA},
     [0x05] = {MODE_ZERO_PAGE, ACCESS_READ, OP_ORA},
     [0x06] = {MODE_ZERO_PAGE, ACCESS_RMW, OP_ASL},
@@ -556,6 +559,12 @@ static void decode_opcode(a64_cpu *cpu) {
     cpu->state = (uint8_t)(entry.op == (uint8_t)OP_PLA ? A64_CPU_PLA_DUMMY_PC
                                                        : A64_CPU_PLP_DUMMY_PC);
     break;
+  case MODE_BRK:
+    /* NMI hijack of a running BRK sequence is not modelled. */
+    cpu->push_break = 1U;
+    cpu->effective_address = UINT16_C(0xFFFE);
+    cpu->state = (uint8_t)A64_CPU_BRK_PADDING;
+    break;
   case MODE_NONE:
     cpu->halted = 1U;
     cpu->state = (uint8_t)A64_CPU_HALTED;
@@ -588,10 +597,12 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       machine->nmi_pending = 0U;
       cpu->nmi_seen = 1U;
       cpu->effective_address = UINT16_C(0xFFFA);
+      cpu->push_break = 0U;
       cpu->state = (uint8_t)A64_CPU_IRQ_DUMMY_ONE;
     } else if (machine->irq_asserted != 0U &&
                (cpu->p & FLAG_INTERRUPT) == 0U) {
       cpu->effective_address = UINT16_C(0xFFFE);
+      cpu->push_break = 0U;
       cpu->state = (uint8_t)A64_CPU_IRQ_DUMMY_ONE;
     }
   }
@@ -1137,6 +1148,14 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                                  : A64_CPU_FETCH);
     }
     break;
+  case A64_CPU_BRK_PADDING:
+    /* The byte after BRK is read and skipped, then the interrupt pushes. */
+    if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
+                 &value)) {
+      cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
+      cpu->state = (uint8_t)A64_CPU_IRQ_PUSH_HIGH;
+    }
+    break;
   case A64_CPU_IRQ_DUMMY_ONE:
     if (cpu_read(machine, cpu->pc, A64_CPU_PHASE_DUMMY_READ, ba_low, aec_low,
                  &value)) {
@@ -1167,8 +1186,11 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     break;
   case A64_CPU_IRQ_PUSH_STATUS:
     stack_address = (uint16_t)(UINT16_C(0x0100) | cpu->sp);
-    if (cpu_write(machine, stack_address,
-                  (uint8_t)((cpu->p | FLAG_UNUSED) & (uint8_t)~FLAG_BREAK),
+    write_value = (uint8_t)((cpu->p | FLAG_UNUSED) & (uint8_t)~FLAG_BREAK);
+    if (cpu->push_break != 0U) {
+      write_value = (uint8_t)(write_value | FLAG_BREAK);
+    }
+    if (cpu_write(machine, stack_address, write_value,
                   A64_CPU_PHASE_STACK, aec_low)) {
       cpu->sp = (uint8_t)(cpu->sp - UINT8_C(1));
       cpu->p = (uint8_t)(cpu->p | FLAG_INTERRUPT);
