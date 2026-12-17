@@ -560,6 +560,9 @@ static a64_input_state a64_poll_snapshot(void) {
     if (a64_state.port_device[0] == RETRO_DEVICE_JOYPAD) {
       input.joystick_port2 = a64_joypad_snapshot(0U);
     }
+    if (a64_state.port_device[1] == RETRO_DEVICE_JOYPAD) {
+      input.joystick_port1 = a64_joypad_snapshot(1U);
+    }
     return input;
   }
   for (port = 0U; port < 2U; ++port) {

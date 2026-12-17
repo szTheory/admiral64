@@ -1176,7 +1176,7 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
   joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 1;
   keyboard[RETROK_RETURN] = 1;
   CHECK(run_frames(3U) && frame_hash() == title && keyboard_queries == 0U,
-        "player 2 and keyboard input cannot start the cartridge");
+        "keyboard input cannot start the cartridge and Beacon ignores port 1");
   joypad[1][RETRO_DEVICE_ID_JOYPAD_B] = 0;
   keyboard[RETROK_RETURN] = 0;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
