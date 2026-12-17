@@ -140,6 +140,8 @@ run_checked git clone "$SDK_ORIGIN" "$SDK_SOURCE"
 actual_origin=$(git -C "$SDK_SOURCE" remote get-url origin)
 [ "$actual_origin" = "$SDK_ORIGIN" ] || \
   fail "unexpected SDK origin: $actual_origin"
+# The pinned commit is no longer on an upstream branch, so a clone alone lacks it.
+run_checked git -C "$SDK_SOURCE" fetch --quiet origin "$SDK_REVISION"
 run_checked git -C "$SDK_SOURCE" checkout --detach "$SDK_REVISION"
 actual_revision=$(git -C "$SDK_SOURCE" rev-parse HEAD)
 [ "$actual_revision" = "$SDK_REVISION" ] || \
