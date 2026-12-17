@@ -89,6 +89,13 @@ if(A64_BUILD_LIBRETRO)
 endif()
 
 if(BUILD_TESTING)
+  # Tests keep whole machine frames and PCM buffers on the stack (the largest
+  # frame is about 1.3 MB). Windows reserves 1 MB by default; Linux and macOS
+  # give 8 MB, so ask for the same.
+  if(MSVC)
+    add_link_options("/STACK:8388608")
+  endif()
+
   # Compiles the CPU core with the test's own bus, so it must not also link
   # admiral64::machine.
   add_executable(cpu_vectors_test tests/cpu_vectors.c src/cpu6510.c)

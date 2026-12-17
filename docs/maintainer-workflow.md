@@ -54,6 +54,25 @@ killed, or if the cases that ran differ from `--list`. It ends with
 CI runs every shard with no subset. `tools/check-release-sharding.sh` proves that
 the driver catches a failing, killed or missing case, and CI runs it too.
 
+### Hosted runs
+
+Pull requests are gated on Linux only, by `public-history.yml`. Branch
+protection needs one status check, `ci-required`, which fails unless every
+other job in that workflow succeeded. A new job goes into its `needs` list.
+
+`platforms.yml` builds and tests on macOS and Windows: weekly when `main` has
+changed, on tags, on a pull request that edits the workflow, and on request.
+Start a run with:
+
+```sh
+gh workflow run platforms.yml --ref <branch or tag>
+```
+
+Do not make its jobs required checks: they do not report on other pull
+requests. They gate releases instead, through the platforms receipt below. The
+SDL3 player is built in hosted CI only by the macOS job. Tests that need
+firmware are not registered in either workflow.
+
 ### Reusing Docker layers locally
 
 `A64_DOCKER_CACHE_DIR` makes `tools/check-beacon.sh` and `tools/check-c64gs.sh`
@@ -93,7 +112,7 @@ The command leaves the candidate under `.local/retroarch-candidates/` and the
 archive and its `.sha256` under `dist/`. The bytes that ship are the stored
 candidate's; promotion never rebuilds them.
 
-Promotion needs two receipts, kept under `.local/receipts/` and outside Git
+Promotion needs three receipts, kept under `.local/receipts/` and outside Git
 until sanitized:
 
 - **Stock.** `tools/check-c64gs.sh --stock CANDIDATE_DIR` writes
@@ -103,6 +122,9 @@ until sanitized:
 - **Deck.** Follow the [Deck qualification runbook](deck-qualification.md): it
   stages the candidate, installs it, runs the Gaming Mode check and fills the
   copy of `tools/release/deck-receipt.txt` with what you observed.
+- **Platforms.** `tools/check-platform-gate.sh REVISION > FILE` writes it from a
+  platforms run that passed on both macOS and Windows for the candidate's source
+  revision.
 
 Check a receipt against the candidate before the gate sees it. The helper runs
 the gate's own receipt decision and refuses placeholders and any receipt that
@@ -118,12 +140,14 @@ Then ask the gate:
 ```sh
 tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
   --stock .local/receipts/c64gs-stock-MANIFEST.txt \
-  --deck .local/receipts/deck-MANIFEST.txt
+  --deck .local/receipts/deck-MANIFEST.txt \
+  --platforms .local/receipts/platforms.txt
 ```
 
-It refuses unless both receipts say `result=pass` with `firmware=stock` and
-name the core and cartridge digests inside that archive. Receipts are
-self-attested: the gate prevents mistakes, not forgery. A passing gate
+It refuses unless the stock and Deck receipts say `result=pass` with
+`firmware=stock` and name the core and cartridge digests inside that archive,
+and the platforms receipt says `result=pass` for the archive's candidate source
+revision. Receipts are self-attested: the gate prevents mistakes, not forgery. A passing gate
 publishes nothing, and publication needs separate authorization. The
 [release checklist](release-checklist.md) lists the maintainer steps and ends
 at that authorization. Any change to

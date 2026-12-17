@@ -15,6 +15,23 @@ permissions:
   contents: read
 
 jobs:
+  # The only status check that branch protection requires. Add every new job to
+  # its needs list. always() makes it report when a job fails or is skipped, and
+  # anything but success fails it.
+  ci-required:
+    name: ci-required
+    needs: [private-paths, beacon-authored, pal-native]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s\n' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s\n' "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")'
+
   private-paths:
     runs-on: ubuntu-latest
     timeout-minutes: 5
