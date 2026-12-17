@@ -86,6 +86,13 @@ if(A64_BUILD_LIBRETRO)
 endif()
 
 if(BUILD_TESTING)
+  # Tests keep whole machine frames and PCM buffers on the stack (the largest
+  # frame is about 1.3 MB). Windows reserves 1 MB by default; Linux and macOS
+  # give 8 MB, so ask for the same.
+  if(MSVC)
+    add_link_options("/STACK:8388608")
+  endif()
+
   add_executable(native_cartridge_test tests/native_cartridge.c)
   target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
