@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_TIMEOUT_SECONDS 300UL
@@ -353,6 +354,35 @@ static unsigned highest_rung(const outcome *result) {
   return rung;
 }
 
+/* Wait for the child, and kill it when the deadline passes. The parent holds
+ * the deadline, so a signal disposition or mask inherited from the caller, or
+ * changed by the core, cannot lift it. */
+static int wait_child(pid_t child, unsigned long timeout, int *status,
+                      int *expired) {
+  const struct timespec pause = {.tv_sec = 0, .tv_nsec = 10000000L};
+  struct timespec start;
+  struct timespec now;
+  pid_t waited = 0;
+  *expired = 0;
+  if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+    (void)kill(child, SIGKILL);
+    (void)waitpid(child, status, 0);
+    return 0;
+  }
+  while ((waited = waitpid(child, status, WNOHANG)) == 0) {
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+        (unsigned long)(now.tv_sec - start.tv_sec) > timeout ||
+        ((unsigned long)(now.tv_sec - start.tv_sec) == timeout &&
+         now.tv_nsec >= start.tv_nsec)) {
+      (void)kill(child, SIGKILL);
+      *expired = 1;
+      return waitpid(child, status, 0) == child;
+    }
+    (void)nanosleep(&pause, NULL);
+  }
+  return waited == child;
+}
+
 static void sweep_one(const sweep_options *options, const char *path,
                       outcome *result) {
   int status = 0;
@@ -363,21 +393,20 @@ static void sweep_one(const sweep_options *options, const char *path,
   (void)fflush(NULL);
   const pid_t child = fork();
   if (child == 0) {
-    (void)alarm((unsigned)options->timeout);
     live = result;
     run_cartridge(options, path);
     _exit(0);
   }
-  const int waited = child > 0 && waitpid(child, &status, 0) == child;
+  int expired = 0;
+  const int waited =
+      child > 0 && wait_child(child, options->timeout, &status, &expired);
   if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
     return;
   }
   /* A halt the child recorded before it ended stays the first fault. */
   if (strcmp(result->fault, "none") == 0) {
     (void)snprintf(result->fault, sizeof(result->fault), "%s",
-                   waited && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM
-                       ? "timeout"
-                       : "crash");
+                   waited && expired && WIFSIGNALED(status) ? "timeout" : "crash");
   }
   /* How far a killed child got depends on the host, so keep no hash. */
   result->video_hash = 0U;
@@ -692,6 +721,24 @@ static int self_test_cases(const char *core_path, const char *directory) {
   passed &= expect(read_row(again, "bad-header.crt", row, sizeof(row)) &&
                        strstr(row, "\trefused: ") != NULL,
                    "the sweep goes on after a timeout");
+
+  /* A caller can hand down an ignored and blocked SIGALRM. The frame count
+   * is far past the deadline but finite, so a lost deadline fails the test
+   * instead of hanging it. */
+  sigset_t alarm_set;
+  sigset_t previous_set;
+  (void)sigemptyset(&alarm_set);
+  (void)sigaddset(&alarm_set, SIGALRM);
+  void (*const previous)(int) = signal(SIGALRM, SIG_IGN);
+  (void)sigprocmask(SIG_BLOCK, &alarm_set, &previous_set);
+  options.count = 1U;
+  options.frames = 20000UL;
+  passed &= expect(sweep(&options) == 0 &&
+                       read_row(again, "stick.crt", row, sizeof(row)) &&
+                       strstr(row, "\ttimeout\t") != NULL,
+                   "the timeout holds when SIGALRM is ignored and blocked");
+  (void)sigprocmask(SIG_SETMASK, &previous_set, NULL);
+  (void)signal(SIGALRM, previous);
 
   options.count = 0U;
   passed &= expect(sweep(&options) == 2, "a run with no cartridge is an error");
