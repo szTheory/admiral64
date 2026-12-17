@@ -53,6 +53,7 @@ builder=$(sed -n 's/^check-beacon: builder_image=//p' "$WORK_ROOT/gate.log")
 [ -n "$builder" ] || fail 'the gate printed no builder image'
 
 dist="$PROJECT_ROOT/dist"
+rm -rf "$dist/deck-replay"
 A64_LIBRETRO_IMAGE=$builder "$PROJECT_ROOT/tools/package-release.sh" "$candidate"
 first=$(cat "$dist/$NAME.tar.gz.sha256")
 A64_LIBRETRO_IMAGE=$builder "$PROJECT_ROOT/tools/package-release.sh" "$candidate"
@@ -62,11 +63,13 @@ A64_LIBRETRO_IMAGE=$builder "$PROJECT_ROOT/tools/package-release.sh" "$candidate
 mkdir "$WORK_ROOT/source"
 git -C "$PROJECT_ROOT" archive "$started_at" > "$WORK_ROOT/source.tar"
 tar -xf "$WORK_ROOT/source.tar" -C "$WORK_ROOT/source"
+mkdir "$WORK_ROOT/out"
 
 docker run --rm --init --cidfile "$WORK_ROOT/container" --interactive --pull=never \
   --platform linux/amd64 --network none --read-only --tmpfs /tmp:exec,size=768m \
   --user "$(id -u):$(id -g)" --entrypoint sh \
   -v "$WORK_ROOT/source:/src:ro" -v "$dist:/dist:ro" -v "$candidate:/candidate:ro" \
+  -v "$WORK_ROOT/out:/out" \
   "$builder" -seu <<'LINUX'
 export LC_ALL=C
 name=admiral64-v0.1.0-linux-x86_64
@@ -132,11 +135,16 @@ exercise() {
 }
 exercise previous-present
 exercise previous-absent
+# The same harness, for tools/deck-replay.sh on the Deck. It does not ship.
+cp "$abi" /out/libretro_abi_test
 LINUX
 
 require_clean_tree
 [ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" = "$started_at" ] ||
   fail 'HEAD moved while the release was being prepared'
+mkdir "$dist/deck-replay"
+cp "$WORK_ROOT/out/libretro_abi_test" "$WORK_ROOT/source/tools/deck-replay.sh" "$dist/deck-replay/"
+printf 'prepare-release: deck_replay=%s\n' "$dist/deck-replay"
 printf 'prepare-release: candidate=%s\n' "$candidate"
 printf 'prepare-release: archive=%s\n' "$dist/$NAME.tar.gz"
 printf 'prepare-release: archive_sha256=%s\n' "${first%% *}"

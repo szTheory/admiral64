@@ -6,6 +6,10 @@ the exact core and cartridge a release would ship launch from the **Commodore
 pad, and make the win cue audible. It does not cover other games, other hosts
 or save states.
 
+A person has to do this session once. A later candidate can reuse it, with a
+[scripted replay](#11-replay-a-later-candidate) on the Deck, until a
+controller, audio output or launch-route change needs it again.
+
 Have these before you start:
 
 - the release archive and its `.sha256` file from `dist/`
@@ -130,8 +134,51 @@ step 3, or removes the two it added.
 ## 10. Requalification
 
 Any change to the core or cartridge digest after a stock or Deck receipt
-invalidates both receipts. A rebuild of the candidate at another revision
-changes the manifest and invalidates both receipts even when the bytes are
-equal. A rewrap of the same candidate does not. The gate compares exact digests,
-revision and manifest, and the
+invalidates both receipts as evidence about those bytes. A rebuild of the
+candidate at another revision changes the manifest and invalidates both
+receipts even when the bytes are equal. A rewrap of the same candidate does
+not. The gate compares exact digests, revision and manifest, and the
 [release checklist](release-checklist.md) runs it again on the final archive.
+The one exception is the earlier physical Deck receipt that step 11 carries
+forward. The stock receipt is never carried; write it again for each candidate.
+
+## 11. Replay a later candidate
+
+`tools/prepare-release.sh` leaves `dist/deck-replay/`, holding
+`libretro_abi_test`, built in the pinned builder image, and `deck-replay.sh`.
+Copy that directory and the archive to the Deck, stage the archive as in step 1,
+and run:
+
+```sh
+./deck-replay.sh ./libretro_abi_test \
+  admiral64-v0.1.0-linux-x86_64/candidate SYSTEM_DIR replay.txt
+```
+
+`SYSTEM_DIR` is the frontend system directory from step 4. The script installs
+nothing. It checks the candidate against its `SHA256SUMS` and both ROM SHA-1s,
+drives the core with controller input to the win, and writes a `receipt=replay`
+file. A failed run removes the earlier replay receipt and writes none. Copy the
+file back to `.local/receipts/replay-MANIFEST.txt` and pass it with `--replay`
+beside the earlier physical receipt:
+
+```sh
+tools/check-promotion.sh dist/admiral64-v0.1.0-linux-x86_64.tar.gz \
+  --stock .local/receipts/c64gs-stock-MANIFEST.txt \
+  --deck .local/receipts/deck-EARLIER_MANIFEST.txt \
+  --replay .local/receipts/replay-MANIFEST.txt \
+  --platforms .local/receipts/platforms.txt
+```
+
+The gate names the physical receipt it carried forward. It refuses when any of
+these differs between that receipt's `source_revision` and the candidate's, or
+when Git cannot compare them: `integrations/libretro/`,
+`tools/release/install.sh`, `tools/release/rollback.sh`,
+`tools/release/members.txt`, `tools/libretro-builder/` and `games/beacon/`.
+Then run the physical session again. Run it again too after a change the gate
+cannot see, such as a new controller, audio device, ES-DE entry or RetroArch
+setup.
+
+The replay has a limit. Its PCM is what the core hands to a frontend, and its
+controller is a script. It does not prove that the speakers are audible, that a
+physical pad works, or that ES-DE launches the game on the Deck. The carried
+observation covers those, for the earlier candidate it was made on.
