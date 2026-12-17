@@ -448,32 +448,138 @@ static int row_has(const char *directory, const char *name, const char *rung,
          strcmp(row + length - flag_length, flags) == 0;
 }
 
-static int self_test_cases(const char *core_path, const char *directory) {
+static int same_file(const char *first, const char *second) {
+  FILE *a = fopen(first, "rb");
+  FILE *b = fopen(second, "rb");
+  int same = a != NULL && b != NULL;
+  while (same) {
+    const int left = fgetc(a);
+    same = left == fgetc(b);
+    if (left == EOF) {
+      break;
+    }
+  }
+  if (a != NULL) {
+    (void)fclose(a);
+  }
+  if (b != NULL) {
+    (void)fclose(b);
+  }
+  return same;
+}
+
+enum { STICK, ANIMATES, HALTS, BAD_SIGNATURE, SIGNALS, EXITS, CASE_COUNT };
+
+static const char *const case_names[CASE_COUNT] = {
+    "stick.crt",      "animates.crt",     "halts.crt",
+    "bad-header.crt", "crash-signal.crt", "crash-status.crt"};
+
+static int write_cases(const char *directory) {
   /* LDA #$1B, STA $D011, LDA #6, STA $D021: screen on, blue background.
    * Then copy port 2 into the border colour forever. */
   static const uint8_t reads_stick[] = {
       0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
       0xADU, 0x00U, 0xDCU, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+  /* The same screen, with a border that counts and never reads input. */
+  static const uint8_t animates[] = {
+      0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU,
+      0x21U, 0xD0U, 0xEEU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+  /* Sound a held note, wait for fire on port 2 and raster line $80, turn
+   * the border red and execute $02 at $8035. */
+  static const uint8_t halts[] = {
+      0xA9U, 0x0FU, 0x8DU, 0x18U, 0xD4U, 0xA9U, 0x20U, 0x8DU, 0x01U, 0xD4U,
+      0xA9U, 0x00U, 0x8DU, 0x05U, 0xD4U, 0xA9U, 0xF0U, 0x8DU, 0x06U, 0xD4U,
+      0xA9U, 0x11U, 0x8DU, 0x04U, 0xD4U, 0xADU, 0x00U, 0xDCU, 0x29U, 0x10U,
+      0xD0U, 0xF9U, 0xADU, 0x12U, 0xD0U, 0xC9U, 0x80U, 0xD0U, 0xF9U, 0xA9U,
+      0x02U, 0x8DU, 0x20U, 0xD0U, 0x02U};
+  static const struct {
+    const uint8_t *program;
+    size_t size;
+  } programs[CASE_COUNT] = {
+      {reads_stick, sizeof(reads_stick)}, {animates, sizeof(animates)},
+      {halts, sizeof(halts)},             {reads_stick, sizeof(reads_stick)},
+      {reads_stick, sizeof(reads_stick)}, {reads_stick, sizeof(reads_stick)}};
   uint8_t cartridge[CRT_BYTES];
-  char joystick[PATH_BYTES];
-  int passed = 1;
-  build_cartridge(cartridge, reads_stick, sizeof(reads_stick));
-  if (!write_file(directory, "stick.crt", cartridge, sizeof(cartridge))) {
-    return expect(0, "authored cartridge is written");
+  for (size_t i = 0U; i < CASE_COUNT; ++i) {
+    build_cartridge(cartridge, programs[i].program, programs[i].size);
+    if (i == BAD_SIGNATURE) {
+      cartridge[0] = 'X';
+    }
+    if (!write_file(directory, case_names[i], cartridge, sizeof(cartridge))) {
+      return 0;
+    }
   }
-  (void)snprintf(joystick, sizeof(joystick), "%s/stick.crt", directory);
-  char *const cartridges[] = {joystick};
+  return 1;
+}
+
+static int self_test_cases(const char *core_path, const char *directory) {
+  char paths[CASE_COUNT][PATH_BYTES];
+  char *cartridges[CASE_COUNT];
+  char again[PATH_BYTES];
+  char first_results[PATH_BYTES + 16U];
+  char second_results[PATH_BYTES + 16U];
+  int passed = 1;
+  if (!write_cases(directory)) {
+    return expect(0, "authored cartridges are written");
+  }
+  for (size_t i = 0U; i < CASE_COUNT; ++i) {
+    (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
+                   case_names[i]);
+    cartridges[i] = paths[i];
+  }
   sweep_options options = {.core_path = core_path,
                            .system_directory = directory,
                            .out_directory = directory,
                            .timeout = 60UL,
                            .frames = 300UL,
                            .cartridges = cartridges,
-                           .count = 1U};
-  passed &= expect(sweep(&options) == 0, "one authored cartridge is swept");
-  passed &= expect(row_has(directory, "stick.crt", "non-uniform", "none",
+                           .count = CASE_COUNT};
+  passed &= expect(sweep(&options) == 0, "the authored set is swept");
+  passed &= expect(row_has(directory, "stick.crt", "input", "none",
+                           "\t1\t1\t1\t0\t1"),
+                   "a cartridge that reads the joystick reaches input");
+  passed &= expect(row_has(directory, "animates.crt", "non-uniform", "none",
                            "\t1\t1\t1\t0\t0"),
-                   "its row shows admission and a two-colour picture");
+                   "a cartridge that only animates does not reach input");
+  passed &= expect(row_has(directory, "halts.crt", "input",
+                           "halted $02@$8035", "\t1\t1\t1\t1\t1"),
+                   "a planted halt is reported with opcode and address");
+  passed &= expect(
+      row_has(directory, "bad-header.crt", "refused",
+              "refused: header signature is invalid",
+              "\t0\t0\t0\t0\t0"),
+      "a refused file is reported with the core's reason");
+  passed &= expect(row_has(directory, "crash-signal.crt", "refused", "crash",
+                           "\t0\t0\t0\t0\t0"),
+                   "a child ended by a signal is a crash");
+  passed &= expect(row_has(directory, "crash-status.crt", "refused", "crash",
+                           "\t0\t0\t0\t0\t0"),
+                   "a child with a non-zero status is a crash");
+
+  (void)snprintf(again, sizeof(again), "%s/again", directory);
+  options.out_directory = again;
+  (void)snprintf(first_results, sizeof(first_results), "%s/results.tsv",
+                 directory);
+  (void)snprintf(second_results, sizeof(second_results), "%s/results.tsv",
+                 again);
+  passed &= expect(mkdir(again, 0700) == 0 && sweep(&options) == 0 &&
+                       same_file(first_results, second_results),
+                   "two runs of one set give identical results");
+
+  char *const slow[] = {cartridges[STICK], cartridges[BAD_SIGNATURE]};
+  options.cartridges = slow;
+  options.count = ARRAY_LENGTH(slow);
+  options.timeout = 1UL;
+  options.frames = 1000000000UL;
+  char row[1024];
+  passed &= expect(sweep(&options) == 0 &&
+                       read_row(again, "stick.crt", row, sizeof(row)) &&
+                       strstr(row, "\ttimeout\t") != NULL,
+                   "a planted timeout is reported as a timeout");
+  passed &= expect(read_row(again, "bad-header.crt", row, sizeof(row)) &&
+                       strstr(row, "\trefused: ") != NULL,
+                   "the sweep goes on after a timeout");
+
   options.count = 0U;
   passed &= expect(sweep(&options) == 2, "a run with no cartridge is an error");
   return passed;
@@ -483,9 +589,9 @@ static int self_test(const char *core_path) {
   static const char *const created[] = {"c64gs/390852-01.u4",
                                         "c64gs/901225-01.u5",
                                         "c64gs",
-                                        "stick.crt",
-                                        "results.tsv",
-                                        ""};
+                                        "again/results.tsv",
+                                        "again",
+                                        "results.tsv"};
   uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   const char *temporary = getenv("TMPDIR");
@@ -506,10 +612,15 @@ static int self_test(const char *core_path) {
       write_file(path, "390852-01.u4", system, sizeof(system)) &&
       write_file(path, "901225-01.u5", character, sizeof(character)) &&
       self_test_cases(core_path, directory);
+  for (size_t i = 0U; i < ARRAY_LENGTH(case_names); ++i) {
+    (void)snprintf(path, sizeof(path), "%s/%s", directory, case_names[i]);
+    (void)remove(path);
+  }
   for (size_t i = 0U; i < ARRAY_LENGTH(created); ++i) {
     (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
     (void)remove(path);
   }
+  (void)remove(directory);
   (void)printf("cartridge_sweep self-test: %s\n", passed ? "passed" : "failed");
   return passed ? 0 : 1;
 }
