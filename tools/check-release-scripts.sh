@@ -808,10 +808,13 @@ new_release() {
   DECK="$PROFILE/deck.txt"
   write_receipt stock "$STOCK"
   write_receipt deck "$DECK"
+  PLATFORMS="$PROFILE/platforms.txt"
+  printf '%s\n' 'receipt=platforms' 'result=pass' "source_revision=$HEAD_REVISION" \
+    'run_id=1' > "$PLATFORMS"
 }
 
 promote() {
-  "$GATE" "$ARCHIVE" --stock "$STOCK" --deck "$DECK"
+  "$GATE" "$ARCHIVE" --stock "$STOCK" --deck "$DECK" --platforms "$PLATFORMS"
 }
 
 eligible() {
@@ -855,12 +858,20 @@ case_promotion_missing() {
   case "$1" in
     none)
       refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE"
-      grep -F 'deck receipt is missing' "$CASE/out" || die 'deck not named' ;;
-    stock) refuses 1 'deck receipt is missing' "$GATE" "$ARCHIVE" --stock "$STOCK" ;;
-    deck) refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE" --deck "$DECK" ;;
+      grep -F 'deck receipt is missing' "$CASE/out" || die 'deck not named'
+      grep -F 'platforms receipt is missing' "$CASE/out" || die 'platforms not named' ;;
+    stock)
+      refuses 1 'deck receipt is missing' "$GATE" "$ARCHIVE" --stock "$STOCK" \
+        --platforms "$PLATFORMS" ;;
+    deck)
+      refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE" --deck "$DECK" \
+        --platforms "$PLATFORMS" ;;
+    platforms)
+      refuses 1 'platforms receipt is missing' "$GATE" "$ARCHIVE" --stock "$STOCK" \
+        --deck "$DECK" ;;
     absent-file)
       refuses 1 'stock receipt is missing' "$GATE" "$ARCHIVE" \
-        --stock "$PROFILE/absent" --deck "$DECK" ;;
+        --stock "$PROFILE/absent" --deck "$DECK" --platforms "$PLATFORMS" ;;
   esac
 }
 
@@ -886,7 +897,97 @@ case_promotion_appended() {
 case_promotion_swapped() {
   new_release
   refuses 1 'stock receipt needs receipt=stock' \
-    "$GATE" "$ARCHIVE" --stock "$DECK" --deck "$STOCK"
+    "$GATE" "$ARCHIVE" --stock "$DECK" --deck "$STOCK" --platforms "$PLATFORMS"
+}
+
+# $1 is a sed expression for the platforms receipt, $2 the expected message.
+case_promotion_platforms() {
+  new_release
+  edit "$PLATFORMS" "$1"
+  refuses 1 "$2" promote
+}
+
+# A gh that serves canned lines. $CASE/runs holds "ID SHA EVENT" and
+# $CASE/jobs-ID holds "NAME CONCLUSION", as the real --jq filters print them.
+stub_gh() {
+  mkdir -p "$CASE/shim"
+  cat > "$CASE/shim/gh" <<STUB
+#!/bin/sh
+for argument; do
+  case "\$argument" in
+    repos/*/actions/workflows/platforms.yml/runs\?head_sha=*) exec cat '$CASE/runs' ;;
+    repos/*/actions/runs/*/jobs\?*)
+      id=\${argument#*/actions/runs/}
+      exec cat '$CASE/jobs-'"\${id%%/*}" ;;
+  esac
+done
+exit 1
+STUB
+  chmod +x "$CASE/shim/gh"
+}
+
+# jobs ID MACOS WINDOWS: "absent" leaves that job out.
+jobs() {
+  : > "$CASE/jobs-$1"
+  [ "$2" = absent ] || printf 'platforms-macos %s\n' "$2" >> "$CASE/jobs-$1"
+  [ "$3" = absent ] || printf 'platforms-windows %s\n' "$3" >> "$CASE/jobs-$1"
+  printf '%s\n' 'changed success' >> "$CASE/jobs-$1"
+}
+
+platform_gate() {
+  shimmed "$PROJECT_ROOT/tools/check-platform-gate.sh" "$HEAD_REVISION"
+}
+
+# The receipt comes from the second run, and the promotion gate takes it.
+case_platform_gate_accepts() {
+  new_release
+  stub_gh
+  printf '7 %s schedule\n8 %s workflow_dispatch\n' "$HEAD_REVISION" "$HEAD_REVISION" > "$CASE/runs"
+  jobs 7 skipped skipped
+  jobs 8 success success
+  platform_gate > "$PLATFORMS" || die 'the platform gate refused a passing run'
+  printf '%s\n' 'receipt=platforms' 'result=pass' "source_revision=$HEAD_REVISION" \
+    'run_id=8' | diff - "$PLATFORMS" || die 'unexpected receipt'
+  eligible
+}
+
+# $1 and $2 are the macOS and Windows conclusions of the only run.
+case_platform_gate_job() {
+  new_release
+  stub_gh
+  printf '7 %s workflow_dispatch\n' "$HEAD_REVISION" > "$CASE/runs"
+  jobs 7 "$1" "$2"
+  refuses 1 'no platforms run passed' platform_gate
+  if grep -F 'receipt=' "$CASE/out"; then die 'a receipt was printed'; fi
+}
+
+# only_run LINE: the single listed run, whose jobs passed, is not evidence.
+only_run() {
+  stub_gh
+  printf '%s' "$1" > "$CASE/runs"
+  jobs 7 success success
+  refuses 1 'no platforms run passed' platform_gate
+}
+
+# $1 is the run list.
+case_platform_gate_run() {
+  new_release
+  only_run "$1"
+}
+
+case_platform_gate_pull_request() {
+  new_release
+  only_run "7 $HEAD_REVISION pull_request"
+}
+
+case_platform_gate_errors() {
+  new_release
+  stub_gh
+  refuses 1 'could not list the platforms runs' platform_gate
+  printf '7 %s schedule\n' "$HEAD_REVISION" > "$CASE/runs"
+  refuses 1 'could not list the jobs of run 7' platform_gate
+  refuses 2 'Usage:' "$PROJECT_ROOT/tools/check-platform-gate.sh"
+  refuses 2 'Usage:' "$PROJECT_ROOT/tools/check-platform-gate.sh" HEAD
 }
 
 case_promotion_blank_form() {
@@ -960,6 +1061,8 @@ case_promotion_usage() {
   refuses 2 'Usage:' "$GATE"
   refuses 2 'Usage:' "$GATE" "$ARCHIVE" --stock
   refuses 2 'Usage:' "$GATE" "$ARCHIVE" --stock "$STOCK" --stock "$STOCK"
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --platforms
+  refuses 2 'Usage:' "$GATE" "$ARCHIVE" --platforms "$PLATFORMS" --platforms "$PLATFORMS"
   refuses 2 'Usage:' "$GATE" "$ARCHIVE" --other "$STOCK"
   refuses 2 'Usage:' "$GATE" "$ARCHIVE" "$ARCHIVE"
 }
@@ -1578,10 +1681,33 @@ check 'packaging refuses an unlicensed source revision' \
 check 'packaging refuses an existing stage directory' \
   case_package_refuses existing 'stage directory already exists'
 
-check 'gate accepts a matching stock and Deck pair' case_promotion_accepts
+check 'gate accepts matching stock, Deck and platforms receipts' case_promotion_accepts
 check 'gate refuses without receipts' case_promotion_missing none
 check 'gate refuses a stock receipt alone' case_promotion_missing stock
 check 'gate refuses a Deck receipt alone' case_promotion_missing deck
+check 'gate refuses without a platforms receipt' case_promotion_missing platforms
+check 'gate refuses a failed platforms receipt' \
+  case_promotion_platforms 's/^result=.*/result=fail/' 'platforms receipt needs result=pass'
+check 'gate refuses a platforms receipt for another revision' \
+  case_promotion_platforms "s/^source_revision=.*/source_revision=$(printf '%040d' 0)/" \
+  'platforms receipt source_revision differs from the archive PROVENANCE.txt'
+check 'gate refuses a platforms receipt of another type' \
+  case_promotion_platforms 's/^receipt=.*/receipt=deck/' 'platforms receipt needs receipt=platforms'
+check 'gate refuses a platforms receipt without a run' \
+  case_promotion_platforms '/^run_id=/d' 'platforms receipt needs a numeric run_id'
+check 'platform gate accepts a run that passed both, and the gate takes its receipt' \
+  case_platform_gate_accepts
+for conclusion in skipped failure cancelled absent; do
+  check "platform gate refuses a $conclusion macOS job" \
+    case_platform_gate_job "$conclusion" success
+  check "platform gate refuses a $conclusion Windows job" \
+    case_platform_gate_job success "$conclusion"
+done
+check 'platform gate refuses a revision without runs' case_platform_gate_run ''
+check 'platform gate refuses a run of another revision' \
+  case_platform_gate_run "7 $(printf '%040d' 0) schedule"
+check 'platform gate refuses a pull request run' case_platform_gate_pull_request
+check 'platform gate refuses gh failures and bad arguments' case_platform_gate_errors
 check 'gate refuses an absent receipt file' case_promotion_missing absent-file
 for kind in stock deck; do
   check "gate refuses authored firmware in the $kind receipt" \

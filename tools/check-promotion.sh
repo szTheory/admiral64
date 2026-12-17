@@ -1,6 +1,7 @@
 #!/bin/sh
 # Decide whether a release archive has stock-firmware and Steam Deck evidence
-# for its exact core and cartridge. Local only: this publishes nothing.
+# for its exact core and cartridge, and a macOS and Windows pass for its source
+# revision. Local only: this publishes nothing.
 set -eu
 export LC_ALL=C
 
@@ -22,7 +23,7 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE]' \
+  printf '%s\n' 'Usage: tools/check-promotion.sh ARCHIVE [--stock FILE] [--deck FILE] [--platforms FILE]' \
     '       tools/check-promotion.sh --check-receipt stock|deck FILE CANDIDATE_DIR' >&2
   exit 2
 }
@@ -62,14 +63,19 @@ require() {
   [ "$(value "$3" "$2")" = "$4" ] || fail "$1 receipt needs $3=$4"
 }
 
-# check_receipt KIND FILE KIND_KEYS
-# Needs core_digest, crt_digest, expect_revision, expect_manifest and
-# expect_source (where the last two came from) set by the caller.
-check_receipt() {
+# check_format KIND FILE
+check_format() {
   [ "$(grep -c -v -e '^[a-z0-9_][a-z0-9_]*=' -e '^#' -e '^$' < "$2" || :)" = 0 ] ||
     fail "$1 receipt has a line that is not key=value"
   repeated=$(sed -n 's/^\([a-z0-9_]*\)=.*/\1/p' < "$2" | sort | uniq -d | sed -n '1p')
   [ -z "$repeated" ] || fail "$1 receipt repeats key $repeated"
+}
+
+# check_receipt KIND FILE KIND_KEYS
+# Needs core_digest, crt_digest, expect_revision, expect_manifest and
+# expect_source (where the last two came from) set by the caller.
+check_receipt() {
+  check_format "$1" "$2"
   # First, so a receipt of the wrong type is named as such.
   require "$1" "$2" receipt "$1"
   for key in $COMMON_KEYS $3; do
@@ -126,6 +132,17 @@ check_deck_receipt() {
   fi
 }
 
+# Written by tools/check-platform-gate.sh. It names a revision, not bytes.
+check_platforms_receipt() {
+  check_format platforms "$1"
+  require platforms "$1" receipt platforms
+  require platforms "$1" result pass
+  if [ "$(value source_revision "$1")" != "$expect_revision" ]; then
+    fail "platforms receipt source_revision differs from $expect_source"
+  fi
+  value run_id "$1" | grep -Eqx '[0-9]+' || fail 'platforms receipt needs a numeric run_id'
+}
+
 # derive_candidate DIR sets the digests, revision and manifest of a candidate.
 derive_candidate() {
   [ -f "$1/beacon.crt" ] || fail 'the candidate has no beacon.crt'
@@ -162,8 +179,10 @@ fi
 archive=
 stock=
 deck=
+platforms=
 have_stock=
 have_deck=
+have_platforms=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --stock)
@@ -176,6 +195,12 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -z "$have_deck" ] || usage
       have_deck=1
       deck=$2
+      shift 2
+      ;;
+    --platforms)
+      [ "$#" -ge 2 ] && [ -z "$have_platforms" ] || usage
+      have_platforms=1
+      platforms=$2
       shift 2
       ;;
     ''|-*) usage ;;
@@ -283,10 +308,15 @@ if [ -z "$have_deck" ] || [ ! -f "$deck" ]; then
   printf '%s\n' 'check-promotion: deck receipt is missing' >&2
   missing=1
 fi
+if [ -z "$have_platforms" ] || [ ! -f "$platforms" ]; then
+  printf '%s\n' 'check-promotion: platforms receipt is missing' >&2
+  missing=1
+fi
 [ -z "$missing" ] || exit 1
 
 check_stock_receipt "$stock"
 check_deck_receipt "$deck"
+check_platforms_receipt "$platforms"
 
 printf 'check-promotion: eligible: core_sha256=%s beacon_crt_sha256=%s\n' \
   "$core_digest" "$crt_digest"
