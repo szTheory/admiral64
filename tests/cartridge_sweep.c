@@ -16,6 +16,7 @@
 #include <admiral64/machine.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -482,11 +484,13 @@ static int sweep(const sweep_options *options) {
     write_row(results, options->cartridges[i], shared);
     (void)fflush(results);
   }
+  /* A failed flush can drop rows and still let fclose succeed. */
+  const int failed = ferror(results);
   const int closed = fclose(results);
   print_counts(outcomes, options->count);
   free(outcomes);
   (void)munmap(shared, sizeof(*shared));
-  if (closed != 0) {
+  if (failed != 0 || closed != 0) {
     (void)fprintf(stderr, "cartridge_sweep: could not write the results\n");
     return 2;
   }
@@ -643,6 +647,28 @@ static int write_cases(const char *directory) {
   return 1;
 }
 
+/* The status of a sweep whose results file cannot grow past a few rows. It
+ * runs in its own process, which alone carries the file size limit. */
+static int sweep_with_full_results(const sweep_options *options) {
+  int status = 0;
+  (void)fflush(NULL);
+  const pid_t child = fork();
+  if (child == 0) {
+    const struct rlimit limit = {.rlim_cur = 100U, .rlim_max = 100U};
+    const int sink = open("/dev/null", O_WRONLY);
+    if (sink < 0 || dup2(sink, STDOUT_FILENO) < 0 ||
+        dup2(sink, STDERR_FILENO) < 0 ||
+        signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+        setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+      _exit(1);
+    }
+    _exit(sweep(options));
+  }
+  return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status)
+             ? WEXITSTATUS(status)
+             : -1;
+}
+
 static int self_test_cases(const char *core_path, const char *directory) {
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT];
@@ -739,6 +765,12 @@ static int self_test_cases(const char *core_path, const char *directory) {
                    "the timeout holds when SIGALRM is ignored and blocked");
   (void)sigprocmask(SIG_SETMASK, &previous_set, NULL);
   (void)signal(SIGALRM, previous);
+
+  options.count = ARRAY_LENGTH(slow);
+  options.timeout = 60UL;
+  options.frames = 300UL;
+  passed &= expect(sweep_with_full_results(&options) == 2,
+                   "a results file that cannot be written is an error");
 
   options.count = 0U;
   passed &= expect(sweep(&options) == 2, "a run with no cartridge is an error");
