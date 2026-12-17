@@ -32,8 +32,8 @@ consumer in temporary storage:
 tools/check-libfuturo.sh --fingerprint-control
 ```
 
-The check uses libfuturo
-`ee59aae281ff2d21a157c5aa2377197994fec559` and its pinned Nesturbator source
+The check uses libfuturo v0.4.0
+(`3fa087b6faada31427d9fd0e1e80ccf378391a80`) and its pinned Nesturbator source
 `2338608ab184f040620a30d17756f5e06a42d4e3`. It proves a one-cycle change to
 the machine source changes the producer build ID, restoring the original
 source restores that ID, and fresh consumers report the same identity from

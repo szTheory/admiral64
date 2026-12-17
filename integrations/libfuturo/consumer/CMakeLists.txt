@@ -8,7 +8,7 @@ if(NOT DEFINED EXPECTED_BUILD_ID OR EXPECTED_BUILD_ID STREQUAL "")
   message(FATAL_ERROR "EXPECTED_BUILD_ID must come from the SDK configure receipt")
 endif()
 
-find_package(libfuturo 0.1.0 EXACT CONFIG REQUIRED
+find_package(libfuturo 0.4.0 EXACT CONFIG REQUIRED
   PATHS
     "${A64_PREFIX}/lib/cmake/libfuturo"
     "${A64_PREFIX}/lib64/cmake/libfuturo"
