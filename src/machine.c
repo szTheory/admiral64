@@ -451,14 +451,14 @@ static void render_character_column(a64_machine *machine, uint32_t x_column,
 }
 
 static void render_sprite_column(a64_machine *machine, uint32_t x_column,
-                                 uint32_t y_pixel, uint16_t raster_line) {
+                                 uint32_t y_pixel) {
   const uint8_t *registers = machine->vic.registers;
   /* Compose unexpanded, single-color sprites in front of character pixels.
    * The existing PAL bus schedule still covers character fetches only. */
-  const uint8_t enabled =
-      (uint8_t)(registers[0x15U] & ~(registers[0x17U] | registers[0x1BU] |
-                                     registers[0x1CU] | registers[0x1DU]));
-  if (enabled == 0U) {
+  const uint8_t shown = (uint8_t)(machine->vic.sprite_active &
+      ~(registers[0x17U] | registers[0x1BU] | registers[0x1CU] |
+        registers[0x1DU]));
+  if (shown == 0U) {
     return;
   }
 
@@ -474,15 +474,13 @@ static void render_sprite_column(a64_machine *machine, uint32_t x_column,
   for (unsigned index = 8U; index > 0U; --index) {
     const unsigned sprite = index - 1U;
     const unsigned mask = 1U << sprite;
-    if ((enabled & mask) == 0U) {
+    if ((shown & mask) == 0U) {
       continue;
     }
     const uint32_t sprite_x = registers[2U * sprite] +
         ((registers[0x10U] & mask) != 0U ? 256U : 0U);
-    /* The first sprite row is displayed on the line after the Y match. */
-    const uint32_t row =
-        (uint32_t)raster_line - registers[2U * sprite + 1U] - 1U;
-    if (row >= 21U || sprite_x >= vic_x + 8U || vic_x >= sprite_x + 24U) {
+    const uint32_t row = machine->vic.sprite_row[sprite];
+    if (sprite_x >= vic_x + 8U || vic_x >= sprite_x + 24U) {
       continue;
     }
     const uint8_t pointer =
@@ -507,6 +505,24 @@ static void render_sprite_column(a64_machine *machine, uint32_t x_column,
     if ((opaque[bit] & (uint8_t)(opaque[bit] - 1U)) != 0U) {
       machine->vic.registers[0x1EU] =
           (uint8_t)(machine->vic.registers[0x1EU] | opaque[bit]);
+    }
+  }
+}
+
+/* Runs once a line, after the display columns. A sprite starts only if it is
+ * enabled while the raster matches its Y, shows its first row on the next line
+ * and then counts 21 rows, whatever Y and the enable bit say meanwhile. */
+static void step_sprites(a64_vic *vic, uint16_t raster_line) {
+  for (unsigned sprite = 0U; sprite < 8U; ++sprite) {
+    const uint8_t mask = (uint8_t)(1U << sprite);
+    if ((vic->sprite_active & mask) != 0U && ++vic->sprite_row[sprite] >= 21U) {
+      vic->sprite_active = (uint8_t)(vic->sprite_active & ~mask);
+    }
+    if ((vic->sprite_active & mask) == 0U &&
+        (vic->registers[0x15U] & mask) != 0U &&
+        vic->registers[2U * sprite + 1U] == (uint8_t)raster_line) {
+      vic->sprite_active = (uint8_t)(vic->sprite_active | mask);
+      vic->sprite_row[sprite] = 0U;
     }
   }
 }
@@ -553,13 +569,16 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     const uint32_t y = (uint32_t)(raster_line - A64_DISPLAY_FIRST_RASTER);
     const uint32_t column = raster_cycle - A64_VIC_BAD_LINE_AEC_FIRST;
     render_character_column(machine, column, raster_line);
-    render_sprite_column(machine, column, y, raster_line);
+    render_sprite_column(machine, column, y);
   } else if (raster_line >= first_crop_line &&
              raster_line < first_crop_line + A64_FRAME_HEIGHT &&
              raster_cycle >= first_crop_cycle &&
              raster_cycle < first_crop_cycle + A64_FRAME_WIDTH / 8U) {
     render_border_column(machine, (raster_cycle - first_crop_cycle) * 8U,
                          raster_line - first_crop_line);
+  }
+  if (raster_cycle == A64_VIC_BAD_LINE_LAST + 1U) {
+    step_sprites(&machine->vic, raster_line);
   }
   return (uint8_t)((ba_low << 1U) | aec_low);
 }
