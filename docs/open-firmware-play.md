@@ -133,6 +133,7 @@ runs for 21 lines, whatever Y and the enable bit say meanwhile. The
 
 These are not modelled:
 
+- Bad lines stop the CPU even while the display is switched off (`$D011` bit 4).
 - Sprite DMA does not stop the CPU, so code runs a little early on lines with
   sprites.
 - The pointer and row data are read column by column as the line is drawn, not
