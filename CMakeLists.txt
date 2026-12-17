@@ -75,6 +75,19 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME libretro_abi_halt
       COMMAND libretro_abi_test halt "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_halt PROPERTIES TIMEOUT 45)
+    add_executable(cartridge_sweep tests/cartridge_sweep.c)
+    target_include_directories(cartridge_sweep PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(cartridge_sweep PRIVATE -Wall -Wextra -Wpedantic)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+      target_compile_definitions(cartridge_sweep PRIVATE _DARWIN_C_SOURCE)
+    endif()
+    target_link_libraries(cartridge_sweep PRIVATE "${CMAKE_DL_LIBS}")
+    add_test(NAME cartridge_sweep_selftest
+      COMMAND cartridge_sweep --self-test
+        "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(cartridge_sweep_selftest PROPERTIES TIMEOUT 120)
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
         COMMAND libretro_abi_test tracer

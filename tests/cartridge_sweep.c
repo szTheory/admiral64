@@ -1,0 +1,553 @@
+/* Sweep cartridges through a libretro core, one process each.
+ *
+ * usage: cartridge_sweep CORE SYSTEM_DIR OUT_DIR [--timeout SECONDS]
+ *          [--frames N] CRT...
+ *        cartridge_sweep --self-test CORE
+ *
+ * OUT_DIR/results.tsv gets one row per cartridge. Stdout carries counts only,
+ * so file names appear nowhere but in that file. The rungs say what was
+ * observed; none of them says that a cartridge works. */
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
+
+#include "integrations/libretro/libretro.h"
+#include "tests/fixtures/cartridge_kernal.h"
+
+#include <admiral64/machine.h>
+
+#include <dlfcn.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define DEFAULT_TIMEOUT_SECONDS 300UL
+#define DEFAULT_FRAMES 1800UL
+#define MAX_CARTRIDGE_BYTES ((size_t)4U * 1024U * 1024U)
+#define NEUTRAL_FRAMES 140UL
+#define STEP_FRAMES 16UL
+#define PATH_BYTES 4096U
+#define FAULT_BYTES 256U
+#define HASH_SEED UINT64_C(1469598103934665603)
+#define HASH_PRIME UINT64_C(1099511628211)
+#define CRT_BYTES (80U + A64_ROML_ROM_BYTES)
+#define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
+
+#define PAD(id) (1U << RETRO_DEVICE_ID_JOYPAD_##id)
+
+static const char *const rung_names[] = {"refused",     "admitted", "video",
+                                         "non-uniform", "audio",    "input"};
+
+/* Written by the child, read by the parent, so it survives a killed child. */
+typedef struct outcome {
+  int admitted;
+  int video;
+  int nonuniform;
+  int audio;
+  int input;
+  uint64_t video_hash;
+  uint64_t audio_hash;
+  char fault[FAULT_BYTES];
+} outcome;
+
+typedef struct core_api {
+  void (*set_environment)(retro_environment_t);
+  void (*set_video_refresh)(retro_video_refresh_t);
+  void (*set_audio_sample)(retro_audio_sample_t);
+  void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+  void (*set_input_poll)(retro_input_poll_t);
+  void (*set_input_state)(retro_input_state_t);
+  void (*init)(void);
+  void (*deinit)(void);
+  void (*run)(void);
+  bool (*load_game)(const struct retro_game_info *);
+  void (*unload_game)(void);
+} core_api;
+
+typedef struct sweep_options {
+  const char *core_path;
+  const char *system_directory;
+  const char *out_directory;
+  unsigned long timeout;
+  unsigned long frames;
+  char *const *cartridges;
+  size_t count;
+} sweep_options;
+
+/* Child process state. */
+static core_api api;
+static const char *system_directory;
+static outcome *live;
+static unsigned pad_state;
+static char last_error[FAULT_BYTES];
+
+static void log_callback(enum retro_log_level level, const char *format, ...) {
+  if (level == RETRO_LOG_ERROR) {
+    va_list arguments;
+    va_start(arguments, format);
+    (void)vsnprintf(last_error, sizeof(last_error), format, arguments);
+    va_end(arguments);
+  }
+}
+
+static bool environment_callback(unsigned command, void *data) {
+  switch (command) {
+  case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+    *(const char **)data = system_directory;
+    return true;
+  case RETRO_ENVIRONMENT_SET_MESSAGE:
+    return true;
+  case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+    return *(const enum retro_pixel_format *)data ==
+           RETRO_PIXEL_FORMAT_XRGB8888;
+  case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+    ((struct retro_log_callback *)data)->log = log_callback;
+    return true;
+  default:
+    return false;
+  }
+}
+
+static void video_callback(const void *data, unsigned width, unsigned height,
+                           size_t pitch) {
+  uint64_t hash = live->video_hash;
+  uint32_t first = 0U;
+  if (data == NULL) {
+    return;
+  }
+  for (unsigned y = 0U; y < height; ++y) {
+    const uint8_t *row = (const uint8_t *)data + (size_t)y * pitch;
+    for (unsigned x = 0U; x < width; ++x) {
+      uint32_t pixel;
+      memcpy(&pixel, row + (size_t)x * sizeof(pixel), sizeof(pixel));
+      if (x == 0U && y == 0U) {
+        first = pixel;
+      } else if (pixel != first) {
+        live->nonuniform = 1;
+      }
+      hash = (hash ^ pixel) * HASH_PRIME;
+    }
+  }
+  live->video = 1;
+  live->video_hash = hash;
+}
+
+static void audio_frame(int16_t left, int16_t right) {
+  if (left != 0 || right != 0) {
+    live->audio = 1;
+  }
+  live->audio_hash = (live->audio_hash ^ (uint16_t)left) * HASH_PRIME;
+  live->audio_hash = (live->audio_hash ^ (uint16_t)right) * HASH_PRIME;
+}
+
+static size_t audio_batch_callback(const int16_t *data, size_t frames) {
+  for (size_t index = 0U; index < frames; ++index) {
+    audio_frame(data[index * 2U], data[index * 2U + 1U]);
+  }
+  return frames;
+}
+
+static void input_poll_callback(void) {}
+
+static int16_t input_state_callback(unsigned port, unsigned device,
+                                    unsigned index, unsigned id) {
+  if (port != 0U || device != RETRO_DEVICE_JOYPAD || index != 0U || id >= 16U) {
+    return 0;
+  }
+  return (int16_t)((pad_state >> id) & 1U);
+}
+
+/* The fixed schedule for frontend pad index 0. */
+static unsigned scheduled_pad(unsigned long frame) {
+  static const unsigned lead[] = {
+      PAD(B), 0U, PAD(RIGHT), PAD(LEFT), PAD(UP), PAD(DOWN),
+      PAD(B) | PAD(RIGHT), 0U};
+  static const unsigned tail[] = {0U,        PAD(B),    0U,     PAD(RIGHT),
+                                  PAD(B),    PAD(LEFT), PAD(UP), PAD(B),
+                                  PAD(DOWN)};
+  if (frame < NEUTRAL_FRAMES) {
+    return 0U;
+  }
+  const unsigned long step = (frame - NEUTRAL_FRAMES) / STEP_FRAMES;
+  if (step < ARRAY_LENGTH(lead)) {
+    return lead[step];
+  }
+  return tail[(step - ARRAY_LENGTH(lead)) % ARRAY_LENGTH(tail)];
+}
+
+static int load_symbol(void *handle, void *destination, const char *name) {
+  void *symbol = dlsym(handle, name);
+  if (symbol == NULL) {
+    return 0;
+  }
+  memcpy(destination, &symbol, sizeof(symbol));
+  return 1;
+}
+
+static int load_api(const char *path) {
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  return handle != NULL &&
+         load_symbol(handle, &api.set_environment, "retro_set_environment") &&
+         load_symbol(handle, &api.set_video_refresh,
+                     "retro_set_video_refresh") &&
+         load_symbol(handle, &api.set_audio_sample, "retro_set_audio_sample") &&
+         load_symbol(handle, &api.set_audio_sample_batch,
+                     "retro_set_audio_sample_batch") &&
+         load_symbol(handle, &api.set_input_poll, "retro_set_input_poll") &&
+         load_symbol(handle, &api.set_input_state, "retro_set_input_state") &&
+         load_symbol(handle, &api.init, "retro_init") &&
+         load_symbol(handle, &api.deinit, "retro_deinit") &&
+         load_symbol(handle, &api.run, "retro_run") &&
+         load_symbol(handle, &api.load_game, "retro_load_game") &&
+         load_symbol(handle, &api.unload_game, "retro_unload_game");
+}
+
+static uint8_t *read_cartridge(const char *path, size_t *size) {
+  FILE *file = fopen(path, "rb");
+  uint8_t *bytes = (uint8_t *)malloc(MAX_CARTRIDGE_BYTES + 1U);
+  if (file == NULL || bytes == NULL) {
+    if (file != NULL) {
+      (void)fclose(file);
+    }
+    free(bytes);
+    return NULL;
+  }
+  *size = fread(bytes, 1U, MAX_CARTRIDGE_BYTES + 1U, file);
+  const int failed = ferror(file);
+  if (fclose(file) != 0 || failed != 0 || *size > MAX_CARTRIDGE_BYTES) {
+    free(bytes);
+    return NULL;
+  }
+  return bytes;
+}
+
+static void run_cartridge(const sweep_options *options, const char *path) {
+  size_t size = 0U;
+  uint8_t *bytes = read_cartridge(path, &size);
+  if (bytes == NULL || !load_api(options->core_path)) {
+    (void)snprintf(live->fault, sizeof(live->fault), "refused: unreadable");
+    free(bytes);
+    return;
+  }
+  const struct retro_game_info game = {
+      .path = "sweep.crt", .data = bytes, .size = size, .meta = NULL};
+  system_directory = options->system_directory;
+  api.set_environment(environment_callback);
+  api.set_video_refresh(video_callback);
+  api.set_audio_sample(audio_frame);
+  api.set_audio_sample_batch(audio_batch_callback);
+  api.set_input_poll(input_poll_callback);
+  api.set_input_state(input_state_callback);
+  api.init();
+  if (api.load_game(&game)) {
+    live->admitted = 1;
+    for (unsigned long frame = 0U; frame < options->frames; ++frame) {
+      pad_state = scheduled_pad(frame);
+      api.run();
+    }
+    api.unload_game();
+  } else {
+    (void)snprintf(live->fault, sizeof(live->fault), "refused: load");
+  }
+  api.deinit();
+  free(bytes);
+}
+
+static unsigned highest_rung(const outcome *result) {
+  const int flags[] = {result->admitted, result->video, result->nonuniform,
+                       result->audio, result->input};
+  unsigned rung = 0U;
+  for (unsigned i = 0U; i < ARRAY_LENGTH(flags); ++i) {
+    if (flags[i] != 0) {
+      rung = i + 1U;
+    }
+  }
+  return rung;
+}
+
+static void sweep_one(const sweep_options *options, const char *path,
+                      outcome *result) {
+  int status = 0;
+  memset(result, 0, sizeof(*result));
+  result->video_hash = HASH_SEED;
+  result->audio_hash = HASH_SEED;
+  (void)snprintf(result->fault, sizeof(result->fault), "none");
+  (void)fflush(NULL);
+  const pid_t child = fork();
+  if (child == 0) {
+    (void)alarm((unsigned)options->timeout);
+    live = result;
+    run_cartridge(options, path);
+    _exit(0);
+  }
+  if (child < 0 || waitpid(child, &status, 0) != child ||
+      !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    (void)snprintf(result->fault, sizeof(result->fault), "crash");
+    result->video_hash = 0U;
+    result->audio_hash = 0U;
+  }
+}
+
+static void write_row(FILE *results, const char *path, const outcome *result) {
+  const char *name = strrchr(path, '/');
+  for (name = name == NULL ? path : name + 1; *name != '\0'; ++name) {
+    (void)fputc(*name == '\t' || *name == '\n' ? ' ' : *name, results);
+  }
+  (void)fprintf(results, "\t%s\t%s\t%016llx\t%016llx\t%d\t%d\t%d\t%d\t%d\n",
+                rung_names[highest_rung(result)], result->fault,
+                (unsigned long long)result->video_hash,
+                (unsigned long long)result->audio_hash, result->admitted,
+                result->video, result->nonuniform, result->audio,
+                result->input);
+}
+
+static void print_counts(const outcome *outcomes, size_t count) {
+  (void)printf("cartridges: %zu\n", count);
+  for (unsigned rung = 0U; rung < ARRAY_LENGTH(rung_names); ++rung) {
+    size_t total = 0U;
+    for (size_t i = 0U; i < count; ++i) {
+      total += highest_rung(&outcomes[i]) == rung;
+    }
+    (void)printf("rung %s: %zu\n", rung_names[rung], total);
+  }
+  for (size_t i = 0U; i < count; ++i) {
+    size_t first = 0U;
+    size_t total = 0U;
+    while (strcmp(outcomes[first].fault, outcomes[i].fault) != 0) {
+      ++first;
+    }
+    if (first != i) {
+      continue;
+    }
+    for (size_t j = i; j < count; ++j) {
+      total += strcmp(outcomes[j].fault, outcomes[i].fault) == 0;
+    }
+    (void)printf("fault %s: %zu\n", outcomes[i].fault, total);
+  }
+}
+
+static int sweep(const sweep_options *options) {
+  char path[PATH_BYTES];
+  if (options->count == 0U) {
+    (void)fprintf(stderr, "cartridge_sweep: no cartridge was given\n");
+    return 2;
+  }
+  if (dlopen(options->core_path, RTLD_NOW | RTLD_LOCAL) == NULL) {
+    (void)fprintf(stderr, "cartridge_sweep: cannot load the core\n");
+    return 2;
+  }
+  const int length = snprintf(path, sizeof(path), "%s/results.tsv",
+                              options->out_directory);
+  FILE *results = length > 0 && (size_t)length < sizeof(path)
+                      ? fopen(path, "w")
+                      : NULL;
+  outcome *shared = (outcome *)mmap(NULL, sizeof(*shared),
+                                    PROT_READ | PROT_WRITE,
+                                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  outcome *outcomes = (outcome *)calloc(options->count, sizeof(*outcomes));
+  if (results == NULL || shared == MAP_FAILED || outcomes == NULL) {
+    (void)fprintf(stderr, "cartridge_sweep: cannot start the results\n");
+    return 2;
+  }
+  (void)fprintf(results, "name\trung\tfault\tvideo_hash\taudio_hash\tadmitted\t"
+                         "video\tnonuniform\taudio\tinput\n");
+  for (size_t i = 0U; i < options->count; ++i) {
+    sweep_one(options, options->cartridges[i], shared);
+    outcomes[i] = *shared;
+    write_row(results, options->cartridges[i], shared);
+    (void)fflush(results);
+  }
+  const int closed = fclose(results);
+  print_counts(outcomes, options->count);
+  free(outcomes);
+  (void)munmap(shared, sizeof(*shared));
+  if (closed != 0) {
+    (void)fprintf(stderr, "cartridge_sweep: could not write the results\n");
+    return 2;
+  }
+  return 0;
+}
+
+/* --- self-test, with authored cartridges and authored firmware only ------ */
+
+static void build_cartridge(uint8_t cartridge[CRT_BYTES],
+                            const uint8_t *program, size_t size) {
+  static const uint8_t header[] = {
+      'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
+      'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
+      0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
+      0x00U, 0x01U};
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  /* $8000: cold and warm vectors to $8009, then CBM80. */
+  static const uint8_t vectors[] = {0x09U, 0x80U, 0x09U, 0x80U, 0xC3U,
+                                    0xC2U, 0xCDU, 0x38U, 0x30U};
+  memset(cartridge, 0, CRT_BYTES);
+  memcpy(cartridge, header, sizeof(header));
+  memcpy(cartridge + 64U, chip, sizeof(chip));
+  memcpy(cartridge + 80U, vectors, sizeof(vectors));
+  memcpy(cartridge + 80U + sizeof(vectors), program, size);
+}
+
+static int write_file(const char *directory, const char *name,
+                      const uint8_t *bytes, size_t size) {
+  char path[PATH_BYTES];
+  (void)snprintf(path, sizeof(path), "%s/%s", directory, name);
+  FILE *file = fopen(path, "wb");
+  if (file == NULL) {
+    return 0;
+  }
+  const size_t written = fwrite(bytes, 1U, size, file);
+  return fclose(file) == 0 && written == size;
+}
+
+/* One results.tsv line that starts with "name<TAB>", without its newline. */
+static int read_row(const char *directory, const char *name, char *row,
+                    size_t capacity) {
+  char path[PATH_BYTES];
+  const size_t length = strlen(name);
+  int found = 0;
+  (void)snprintf(path, sizeof(path), "%s/results.tsv", directory);
+  FILE *file = fopen(path, "r");
+  if (file == NULL) {
+    return 0;
+  }
+  while (!found && fgets(row, (int)capacity, file) != NULL) {
+    found = strncmp(row, name, length) == 0 && row[length] == '\t';
+  }
+  (void)fclose(file);
+  if (found) {
+    row[strcspn(row, "\n")] = '\0';
+  }
+  return found;
+}
+
+static int expect(int condition, const char *description) {
+  (void)printf("%s: %s\n", condition ? "PASS" : "FAIL", description);
+  return condition;
+}
+
+static int row_has(const char *directory, const char *name, const char *rung,
+                   const char *fault, const char *flags) {
+  char row[1024];
+  char start[FAULT_BYTES + 128U];
+  if (!read_row(directory, name, row, sizeof(row))) {
+    return 0;
+  }
+  (void)snprintf(start, sizeof(start), "%s\t%s\t%s\t", name, rung, fault);
+  const size_t length = strlen(row);
+  const size_t flag_length = strlen(flags);
+  return strncmp(row, start, strlen(start)) == 0 && length > flag_length &&
+         strcmp(row + length - flag_length, flags) == 0;
+}
+
+static int self_test_cases(const char *core_path, const char *directory) {
+  /* LDA #$1B, STA $D011, LDA #6, STA $D021: screen on, blue background.
+   * Then copy port 2 into the border colour forever. */
+  static const uint8_t reads_stick[] = {
+      0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
+      0xADU, 0x00U, 0xDCU, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+  uint8_t cartridge[CRT_BYTES];
+  char joystick[PATH_BYTES];
+  int passed = 1;
+  build_cartridge(cartridge, reads_stick, sizeof(reads_stick));
+  if (!write_file(directory, "stick.crt", cartridge, sizeof(cartridge))) {
+    return expect(0, "authored cartridge is written");
+  }
+  (void)snprintf(joystick, sizeof(joystick), "%s/stick.crt", directory);
+  char *const cartridges[] = {joystick};
+  sweep_options options = {.core_path = core_path,
+                           .system_directory = directory,
+                           .out_directory = directory,
+                           .timeout = 60UL,
+                           .frames = 300UL,
+                           .cartridges = cartridges,
+                           .count = 1U};
+  passed &= expect(sweep(&options) == 0, "one authored cartridge is swept");
+  passed &= expect(row_has(directory, "stick.crt", "non-uniform", "none",
+                           "\t1\t1\t1\t0\t0"),
+                   "its row shows admission and a two-colour picture");
+  options.count = 0U;
+  passed &= expect(sweep(&options) == 2, "a run with no cartridge is an error");
+  return passed;
+}
+
+static int self_test(const char *core_path) {
+  static const char *const created[] = {"c64gs/390852-01.u4",
+                                        "c64gs/901225-01.u5",
+                                        "c64gs",
+                                        "stick.crt",
+                                        "results.tsv",
+                                        ""};
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const char *temporary = getenv("TMPDIR");
+  char directory[1024];
+  char path[PATH_BYTES];
+  const int length = snprintf(
+      directory, sizeof(directory), "%s/a64-sweep.XXXXXX",
+      temporary != NULL && temporary[0] != '\0' ? temporary : "/tmp");
+  if (length <= 0 || (size_t)length >= sizeof(directory) ||
+      mkdtemp(directory) == NULL) {
+    (void)fprintf(stderr, "cartridge_sweep: no scratch directory\n");
+    return 1;
+  }
+  (void)snprintf(path, sizeof(path), "%s/c64gs", directory);
+  a64_cartridge_firmware_initialize(system, character);
+  const int passed =
+      mkdir(path, 0700) == 0 &&
+      write_file(path, "390852-01.u4", system, sizeof(system)) &&
+      write_file(path, "901225-01.u5", character, sizeof(character)) &&
+      self_test_cases(core_path, directory);
+  for (size_t i = 0U; i < ARRAY_LENGTH(created); ++i) {
+    (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
+    (void)remove(path);
+  }
+  (void)printf("cartridge_sweep self-test: %s\n", passed ? "passed" : "failed");
+  return passed ? 0 : 1;
+}
+
+static int parse_positive(const char *text, unsigned long *value) {
+  char *end = NULL;
+  *value = strtoul(text, &end, 10);
+  return text[0] >= '0' && text[0] <= '9' && *end == '\0' && *value > 0UL &&
+         *value <= 1000000000UL;
+}
+
+int main(int argc, char **argv) {
+  sweep_options options = {.timeout = DEFAULT_TIMEOUT_SECONDS,
+                           .frames = DEFAULT_FRAMES};
+  int next = 4;
+  if (argc == 3 && strcmp(argv[1], "--self-test") == 0) {
+    return self_test(argv[2]);
+  }
+  if (argc >= 4) {
+    options.core_path = argv[1];
+    options.system_directory = argv[2];
+    options.out_directory = argv[3];
+    while (next + 1 < argc &&
+           ((strcmp(argv[next], "--timeout") == 0 &&
+             parse_positive(argv[next + 1], &options.timeout)) ||
+            (strcmp(argv[next], "--frames") == 0 &&
+             parse_positive(argv[next + 1], &options.frames)))) {
+      next += 2;
+    }
+  }
+  if (argc < 4 || (next < argc && strncmp(argv[next], "--", 2) == 0)) {
+    (void)fprintf(stderr,
+                  "usage: cartridge_sweep CORE SYSTEM_DIR OUT_DIR "
+                  "[--timeout SECONDS] [--frames N] CRT...\n"
+                  "       cartridge_sweep --self-test CORE\n");
+    return 2;
+  }
+  options.cartridges = argv + next;
+  options.count = (size_t)(argc - next);
+  return sweep(&options);
+}
