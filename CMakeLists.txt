@@ -72,6 +72,9 @@ if(A64_BUILD_LIBRETRO)
       target_compile_definitions(libretro_abi_test PRIVATE _DARWIN_C_SOURCE)
     endif()
     target_link_libraries(libretro_abi_test PRIVATE "${CMAKE_DL_LIBS}")
+    add_test(NAME libretro_abi_halt
+      COMMAND libretro_abi_test halt "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_halt PROPERTIES TIMEOUT 45)
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
         COMMAND libretro_abi_test tracer
