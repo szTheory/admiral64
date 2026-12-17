@@ -1625,6 +1625,114 @@ done:
   return ok;
 }
 
+/* One authored frame: from line 20, the listed writes and collision reads happen
+ * at the start of their raster lines, then line 200 reads what latched. */
+typedef struct {
+  unsigned line;
+  uint16_t address; /* 0xD01E is read, which clears it; others are written. */
+  uint8_t value;
+} sprite_step;
+
+typedef struct {
+  const char *name;
+  uint8_t x0; /* Sprite 1 sits eight pixels to the right. */
+  uint8_t enable_at_line_20;
+  sprite_step steps[2];
+  uint8_t expected;
+} sprite_timing_case;
+
+static int advance_to_line(a64_machine *machine, unsigned line) {
+  /* One cycle into the line, so that $D012 already names it. */
+  const uint64_t target = (uint64_t)line * A64_PAL_CYCLES_PER_LINE + 1U;
+  const uint64_t now =
+      a64_machine_guest_cycles(machine) % A64_PAL_CYCLES_PER_FRAME;
+  const uint64_t cycles =
+      (target + A64_PAL_CYCLES_PER_FRAME - now) % A64_PAL_CYCLES_PER_FRAME;
+  return a64_machine_advance_cycles(machine, cycles) == A64_OK &&
+         a64_bus_read_cpu(machine, 0xD012U) == (uint8_t)line;
+}
+
+static int sprite_timing_frame(a64_machine *machine,
+                               const sprite_timing_case *timing) {
+  if (!advance_to_line(machine, 20U)) {
+    return 0;
+  }
+  (void)a64_bus_read_cpu(machine, 0xD01EU);
+  a64_bus_write_cpu(machine, 0xD000U, timing->x0);
+  a64_bus_write_cpu(machine, 0xD001U, 100U);
+  a64_bus_write_cpu(machine, 0xD002U, (uint8_t)(timing->x0 + 8U));
+  a64_bus_write_cpu(machine, 0xD003U, 100U);
+  a64_bus_write_cpu(machine, 0xD015U, timing->enable_at_line_20);
+  for (unsigned index = 0U; index < 2U; ++index) {
+    const sprite_step *step = &timing->steps[index];
+    if (step->line == 0U) {
+      continue;
+    }
+    if (!advance_to_line(machine, step->line)) {
+      return 0;
+    }
+    if (step->address == 0xD01EU) {
+      (void)a64_bus_read_cpu(machine, step->address);
+    } else {
+      a64_bus_write_cpu(machine, step->address, step->value);
+    }
+  }
+  return advance_to_line(machine, 200U) &&
+         a64_bus_read_cpu(machine, 0xD01EU) == timing->expected;
+}
+
+/* A sprite starts only if it is enabled when the raster reaches its Y line, and
+ * then runs for 21 lines whatever Y and the enable bit say. Each expected value
+ * is what VICE 3.9 (x64sc, c64gs, PAL) reported for the same program. */
+static int run_vic_sprite_timing(void) {
+  static const sprite_timing_case cases[] = {
+      {"enabled before the Y line", 40U, 2U, {{60U, 0xD015U, 3U}}, 3U},
+      {"enabled on the Y line", 40U, 2U, {{100U, 0xD015U, 3U}}, 3U},
+      {"enabled one line after it", 40U, 2U, {{101U, 0xD015U, 3U}}, 0U},
+      {"enabled inside the row range", 40U, 2U, {{104U, 0xD015U, 3U}}, 0U},
+      {"Y rewritten, last row", 200U, 3U,
+       {{110U, 0xD001U, 200U}, {121U, 0xD01EU, 0U}}, 3U},
+      {"Y rewritten, past the last row", 200U, 3U,
+       {{110U, 0xD001U, 200U}, {122U, 0xD01EU, 0U}}, 0U},
+      {"disabled while drawn, last row", 200U, 3U,
+       {{110U, 0xD015U, 2U}, {121U, 0xD01EU, 0U}}, 3U},
+      {"disabled while drawn, past the last row", 200U, 3U,
+       {{110U, 0xD015U, 2U}, {122U, 0xD01EU, 0U}}, 0U},
+  };
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES] = {0};
+  uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES + A64_BASIC_ROM_BYTES;
+  int ok = 1;
+
+  kernal[0] = 0x4CU; /* Idle at JMP $E000. */
+  kernal[2] = 0xE0U;
+  set_vector(kernal, 0xFFFCU, 0xE000U);
+
+  for (size_t index = 0U; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "sprite timing fixture loads")) {
+      return 0;
+    }
+    a64_bus_write_cpu(machine, 0xD011U, 0x1BU);
+    a64_bus_write_cpu(machine, 0xD016U, 0x08U);
+    a64_bus_write_cpu(machine, 0xD018U, 0x14U); /* Matrix at $0400. */
+    a64_bus_write_cpu(machine, 0x07F8U, 0x0DU); /* Both images at $0340. */
+    a64_bus_write_cpu(machine, 0x07F9U, 0x0DU);
+    for (unsigned byte = 0U; byte < 63U; ++byte) {
+      a64_bus_write_cpu(machine, (uint16_t)(0x0340U + byte), 0xFFU);
+    }
+    /* The second frame shows that no row state leaks into the next one. */
+    for (unsigned frame = 0U; frame < 2U; ++frame) {
+      if (!sprite_timing_frame(machine, &cases[index])) {
+        (void)fprintf(stderr, "frame %u: %s\n", frame, cases[index].name);
+        ok = require_condition(0, "sprite start and row count match");
+        break;
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1643,6 +1751,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprite-collisions") == 0) {
     return run_vic_sprite_collisions() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-timing") == 0) {
+    return run_vic_sprite_timing() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();

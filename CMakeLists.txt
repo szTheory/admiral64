@@ -176,6 +176,9 @@ if(BUILD_TESTING)
   add_test(NAME pal_vic_sprite_collisions
     COMMAND pal_diagnostic_test --vic-sprite-collisions)
   set_tests_properties(pal_vic_sprite_collisions PROPERTIES TIMEOUT 5)
+  add_test(NAME pal_vic_sprite_timing
+    COMMAND pal_diagnostic_test --vic-sprite-timing)
+  set_tests_properties(pal_vic_sprite_timing PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cia_sid COMMAND pal_diagnostic_test --cia-sid)
   set_tests_properties(pal_cia_sid PROPERTIES TIMEOUT 10)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
