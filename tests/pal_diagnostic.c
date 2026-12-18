@@ -2863,14 +2863,15 @@ done:
   return ok;
 }
 
-/* An ended sprite keeps its $D015 enable bit but has no run state, so it must
- * steal no cycles. */
+/* An enabled sprite that runs to its end transition keeps its $D015 bit but
+ * has no run state after its 21 rows, so it must steal no cycles. */
 static int run_ended_sprite_gate(void) {
   uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
   size_t written = 0U;
   a64_machine *machine;
   a64_trace_event event;
   size_t i;
+  unsigned saw_run = 0U;
   int ok = 0;
 
   if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
@@ -2881,24 +2882,48 @@ static int run_ended_sprite_gate(void) {
   if (!require_condition(machine != NULL, "ended-sprite machine loads")) {
     return 0;
   }
-  /* Sprite 0 is enabled at $D015 but its Y (200) never matches line 0, so its
-   * run state stays clear and no window opens. */
+  /* Enable sprite 0 at Y=100 well before its Y line, so step_sprites starts it
+   * at the end of line 100. It shows 21 rows on lines 101..121 and its run
+   * state clears at the end of the last row. */
+  if (!require_condition(advance_to_line(machine, 60U),
+                         "PAL_VIC_SPRITE_DMA_ENDED_ENABLE")) {
+    goto done;
+  }
   a64_bus_write_cpu(machine, UINT16_C(0xD015), UINT8_C(0x01));
-  a64_bus_write_cpu(machine, UINT16_C(0xD001), UINT8_C(200));
-  machine->vic.sprite_active = 0U;
-  if (!require_condition(a64_machine_advance_cycles(machine, 63U) == A64_OK,
-                         "ended-sprite line advances")) {
+  a64_bus_write_cpu(machine, UINT16_C(0xD001), UINT8_C(100));
+  if (!require_condition(advance_to_line(machine, 122U),
+                         "PAL_VIC_SPRITE_DMA_ENDED_ADVANCE")) {
     goto done;
   }
   for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    uint64_t frame_cycle;
+    unsigned line;
     if (!a64_machine_test_trace_get(machine, i, &event)) {
       continue;
     }
-    if (event.sprite_dma != 0U) {
+    frame_cycle = event.guest_cycle % A64_PAL_CYCLES_PER_FRAME;
+    line = (unsigned)(frame_cycle / A64_PAL_CYCLES_PER_LINE);
+    if ((event.sprite_dma & UINT8_C(0x01)) != 0U && line >= 101U &&
+        line <= 121U) {
+      saw_run = 1U;
+    }
+    /* Line 122 is the first line after the last display row: the sprite must
+     * no longer open its DMA window or stall the bus. */
+    if (line >= 122U && (event.sprite_dma != 0U || event.ba_low != 0U ||
+                         event.aec_low != 0U)) {
       if (!require_condition(0, "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_NO_STEAL")) {
         goto done;
       }
     }
+  }
+  if (!require_condition(saw_run != 0U,
+                         "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_RAN")) {
+    goto done;
+  }
+  if (!require_condition(
+          (a64_bus_read_cpu(machine, UINT16_C(0xD015)) & UINT8_C(0x01)) != 0U,
+          "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_ENABLE_RETAINED")) {
+    goto done;
   }
   ok = 1;
 done:
