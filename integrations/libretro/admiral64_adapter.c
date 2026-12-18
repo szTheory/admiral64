@@ -38,7 +38,6 @@
 #define A64_LIBRETRO_CRT_16K_BYTES                          \
   (A64_LIBRETRO_CRT_HEADER_BYTES +                          \
    2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
-#define A64_LIBRETRO_MAX_CRT_BYTES A64_LIBRETRO_CRT_16K_BYTES
 #define A64_LIBRETRO_AUDIO_QUEUE_FRAMES 4096U
 
 /* a64_machine_advance_av returns A64_LIMIT_EXCEEDED when a frame's exact sample
@@ -1076,7 +1075,7 @@ bool retro_load_game(const struct retro_game_info *game) {
     if (status != A64_OK) {
       if (diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE) {
         a64_report(RETRO_LOG_ERROR,
-                   "admiral64: CRT refused: machine rejected ROML vector or autostart signature\n");
+                   "admiral64: CRT refused: machine rejected the decoded cartridge image\n");
       } else if (diagnostic.issue != A64_FIRMWARE_ISSUE_NONE) {
         a64_report(RETRO_LOG_ERROR,
                    "admiral64: CRT boot failed: %s firmware: %s\n",

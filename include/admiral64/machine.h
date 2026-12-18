@@ -81,8 +81,8 @@ typedef struct a64_firmware_diagnostic {
 } a64_firmware_diagnostic;
 
 /* Normal cartridge layouts the machine accepts. The layout implies the
- * EXROM/GAME pair: both high for the 8 KiB route, both low for the 16 KiB
- * route. Later compatibility milestones add values for Ultimax and
+ * EXROM/GAME pair: EXROM low and GAME high for the 8 KiB route, both low for
+ * the 16 KiB route. Later compatibility milestones add values for Ultimax and
  * bank-switched cartridges. */
 typedef enum a64_cartridge_layout {
   A64_CARTRIDGE_LAYOUT_ROML_8K = 0,
@@ -178,8 +178,11 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
 /* Qualify a borrowed cartridge image by booting the KERNAL from reset and
  * observing its dispatch via the cartridge cold vector. The described spans
  * are borrowed for the call and copied on success; a 16 KiB image keeps its
- * own copy of both ROML and ROMH across resets. Success replaces the machine.
- * Failure leaves the previously owned machine and its state intact. */
+ * own copy of both ROML and ROMH across resets. Both spans must be exactly
+ * A64_ROML_ROM_BYTES and A64_ROMH_ROM_BYTES, and the 8 KiB layout must carry
+ * an empty ROMH view; any other shape is refused as a bad cartridge before a
+ * candidate is created. Success replaces the machine. Failure leaves the
+ * previously owned machine and its state intact. */
 a64_status a64_machine_boot_cartridge_image(
     a64_machine **owned_machine, const a64_firmware_set *firmware,
     const a64_cartridge_image *image,
