@@ -51,6 +51,14 @@ independent of sprite DMA and belongs to the locked bad-line BA finish-then-stop
 grant, recorded as an explained difference rather than relaxed. No Phase 10
 value is quoted as a current result.
 
+The fixture's second `$D012` wait compares against `$30` after the `$C8` (200)
+wait. Because `$D012` exposes only the low eight bits of the 312-line raster
+counter, that next match is line 304, not line 48: the timer-A window starts at
+line 304 (frame cycle 19183, raster cycle 31), wraps the frame boundary and
+crosses the sprite band in the next frame. The pinned VICE capture runs the
+identical bytes, so the reference and core rows measure the same interval; this
+note corrects the described raster origin only, and the results are unchanged.
+
 ## Display-off loop
 
 Columns are `elapsed = 0xFFFF - raw`.

@@ -345,12 +345,14 @@ static inline int a64_sid_noise_generate(uint8_t *destination,
 
 /* The authored display-off timer-A guest program, loaded at $E000. It starts
  * from a64_sid_idle_generate, disables sprites, the raster IRQ and the display
- * (clearing $D011 bit 4), waits for raster lines 200 and $30, runs the fixed
+ * (clearing $D011 bit 4), waits for $D012 to read 200 then $30, runs the fixed
  * Phase 10 delay loop (ldx #$08, ldy #$00, dey/bne, dex/bne) between a CIA1
  * timer-A start and stop, stores the raw $DC04/$DC05 pair at $C000/$C001, writes
- * the $5A/$3C sentinel at $C002/$C003 and spins. Every operand is a fixed I/O
- * or RAM address and every branch is relative, so the same bytes can be run by
- * the pinned VICE 3.9 re-capture. The guest stores the raw countdown pair; every
+ * the $5A/$3C sentinel at $C002/$C003 and spins. $D012 is the low eight bits of
+ * the 312-line raster counter, so the $30 compare first matches line 304, not
+ * line 48: the measurement starts late in the frame at line 304 and wraps into
+ * the next frame. Every operand is a fixed I/O or RAM address and every branch
+ * is relative, so the same bytes can be run by the pinned VICE 3.9 re-capture. The guest stores the raw countdown pair; every
  * consumer computes the elapsed count as 0xFFFF - raw. */
 static inline int a64_vic_display_off_generate(uint8_t *destination,
                                                size_t capacity_bytes,
@@ -441,9 +443,12 @@ static inline int a64_vic_display_off_generate(uint8_t *destination,
  * starts from a64_sid_idle_generate, enables the display with DEN and YSCROLL 3
  * and sprites off, places sprites 0..7 at Y=100 and X=40+24s, then times the
  * fixed Phase 10 delay loop (ldx #$08, ldy #$00, dey/bne, dex/bne) once with 0,
- * 3 and 8 sprites enabled. Each run waits for raster line 200 then line $30,
- * starts and stops CIA1 timer A around the loop, reads $DC04/$DC05 and stores
- * the raw down-count pair at $C000+2*i, then restores sprite 0's Y. The
+ * 3 and 8 sprites enabled. Each run waits for $D012 to read 200 then $30; since
+ * $D012 is the low eight bits of the 312-line raster counter, the $30 compare
+ * first matches line 304, so each run starts late in the frame at line 304,
+ * wraps the frame boundary and crosses the sprite band on the next frame. Each
+ * run starts and stops CIA1 timer A around the loop, reads $DC04/$DC05 and
+ * stores the raw down-count pair at $C000+2*i, then restores sprite 0's Y. The
  * $5A/$3C sentinel at $C006/$C007 marks completion. The guest stores raw
  * countdown pairs; every consumer computes the elapsed count as 0xFFFF - raw.
  * Every operand is a fixed I/O or RAM address and every branch is relative, so
