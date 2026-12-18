@@ -162,6 +162,8 @@ if(BUILD_TESTING)
   set_tests_properties(native_cartridge_halt PROPERTIES TIMEOUT 5)
   add_test(NAME native_cartridge_image COMMAND native_cartridge_test --image)
   set_tests_properties(native_cartridge_image PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_decode COMMAND native_cartridge_test --decode)
+  set_tests_properties(native_cartridge_decode PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)

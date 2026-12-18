@@ -1,7 +1,12 @@
 #include <admiral64/machine.h>
 
+#include "fixtures/cartridge_decode.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
+
+#ifndef A64_CARTRIDGE_DECODE_PRESENT
+#error "capture the pinned VICE 3.9 $01 decode table: tests/fixtures/cartridge_decode.h lacks A64_CARTRIDGE_DECODE_PRESENT"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +155,100 @@ static void image_roml_initialize(uint8_t roml[A64_ROML_ROM_BYTES]) {
   roml[9U] = 0x4CU; /* JMP $8009 */
   roml[10U] = 0x09U;
   roml[11U] = 0x80U;
+}
+
+/* Stable per-port witnesses: the mutant gate greps one literal per rule. */
+static const char *const decode_16k_8000_witness[8] = {
+    "DECODE_8000_PORT_0", "DECODE_8000_PORT_1", "DECODE_8000_PORT_2",
+    "DECODE_8000_PORT_3", "DECODE_8000_PORT_4", "DECODE_8000_PORT_5",
+    "DECODE_8000_PORT_6", "DECODE_8000_PORT_7"};
+static const char *const decode_16k_a000_witness[8] = {
+    "DECODE_A000_PORT_0", "DECODE_A000_PORT_1", "DECODE_A000_PORT_2",
+    "DECODE_A000_PORT_3", "DECODE_A000_PORT_4", "DECODE_A000_PORT_5",
+    "DECODE_A000_PORT_6", "DECODE_A000_PORT_7"};
+static const char *const decode_8k_8000_witness[8] = {
+    "DECODE_8K_8000_PORT_0", "DECODE_8K_8000_PORT_1", "DECODE_8K_8000_PORT_2",
+    "DECODE_8K_8000_PORT_3", "DECODE_8K_8000_PORT_4", "DECODE_8K_8000_PORT_5",
+    "DECODE_8K_8000_PORT_6", "DECODE_8K_8000_PORT_7"};
+static const char *const decode_8k_a000_witness[8] = {
+    "DECODE_8K_A000_PORT_0", "DECODE_8K_A000_PORT_1", "DECODE_8K_A000_PORT_2",
+    "DECODE_8K_A000_PORT_3", "DECODE_8K_A000_PORT_4", "DECODE_8K_A000_PORT_5",
+    "DECODE_8K_A000_PORT_6", "DECODE_8K_A000_PORT_7"};
+
+/* Sweep $01 = 0..7 and compare $8000/$A000 against the committed table.
+ * $00 = $2F makes the three low port bits outputs, as the VICE probe does;
+ * without it STA $01 would have no effect. Writes to $8000/$A000 always reach
+ * RAM, so the sentinels survive whatever the port selects. */
+static int decode_sweep(a64_machine *machine, const uint8_t table[16],
+                        const char *const witness_8000[8],
+                        const char *const witness_a000[8]) {
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x00U);
+  a64_bus_write_cpu(machine, 0x8000U, 0xAAU);
+  a64_bus_write_cpu(machine, 0xA000U, 0xBBU);
+  for (unsigned port = 0U; port < 8U; ++port) {
+    a64_bus_write_cpu(machine, 0x0001U, (uint8_t)port);
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == table[port * 2U],
+                 witness_8000[port]) ||
+        !require(a64_bus_read_cpu(machine, 0xA000U) == table[port * 2U + 1U],
+                 witness_a000[port])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int test_decode(void) {
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t romh[A64_ROMH_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int passed = 0;
+
+  a64_cartridge_firmware_initialize(system, character);
+  system[0] = 0x94U;           /* The table's BASIC[0] witness. */
+  image_roml_initialize(roml); /* ROML[0] = $09, vectors, CBM80, JMP loop. */
+  memset(romh, 0, sizeof(romh));
+  romh[0] = 0xC2U; /* The table's ROMH[0] witness; distinct from the fixture. */
+
+  image = (a64_cartridge_image){
+      .layout = A64_CARTRIDGE_LAYOUT_ROML_8K,
+      .roml = {roml, sizeof(roml)},
+      .romh = {NULL, 0U},
+  };
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the 8 KiB image boots for the decode sweep") ||
+      !decode_sweep(machine, a64_cartridge_decode_8k, decode_8k_8000_witness,
+                    decode_8k_a000_witness)) {
+    goto done;
+  }
+
+  image = (a64_cartridge_image){
+      .layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+      .roml = {roml, sizeof(roml)},
+      .romh = {romh, sizeof(romh)},
+  };
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the 16 KiB image boots for the decode sweep") ||
+      !decode_sweep(machine, a64_cartridge_decode_16k, decode_16k_8000_witness,
+                    decode_16k_a000_witness)) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
 }
 
 /* Pointer-to-size table: the public deallocator callback is pointer-only, so
@@ -678,6 +777,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--image") == 0) {
     return test_image() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--decode") == 0) {
+    return test_decode() ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

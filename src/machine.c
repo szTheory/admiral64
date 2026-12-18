@@ -305,6 +305,13 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
     return machine->bus.kernal_rom[(size_t)(address - UINT16_C(0xE000))];
   }
   if (address >= UINT16_C(0xA000) && address < UINT16_C(0xC000) &&
+      machine->bus.romh != NULL && hiram != 0U) {
+    /* Normal 16 KiB cartridge: ROMH answers with HIRAM alone; LORAM and
+     * CHAREN do not matter. The 8 KiB route owns no ROMH, so this branch is
+     * skipped and the BASIC read below stays byte-identical. */
+    return machine->bus.romh[(size_t)(address - UINT16_C(0xA000))];
+  }
+  if (address >= UINT16_C(0xA000) && address < UINT16_C(0xC000) &&
       loram != 0U && hiram != 0U && machine->bus.basic_rom != NULL) {
     return machine->bus.basic_rom[(size_t)(address - UINT16_C(0xA000))];
   }
