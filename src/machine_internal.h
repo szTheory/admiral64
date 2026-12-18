@@ -152,6 +152,8 @@ typedef struct a64_cpu {
   uint8_t nmi_seen;
   /* The B bit of the next interrupt-sequence status push: 1 for BRK. */
   uint8_t push_break;
+  /* BA low finished one cycle and stopped the CPU before the next access. */
+  uint8_t ba_stalled;
 } a64_cpu;
 
 typedef struct a64_cia {

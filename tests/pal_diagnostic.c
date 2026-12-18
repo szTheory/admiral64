@@ -2289,6 +2289,97 @@ static int run_vic_sprite_timing(void) {
   return ok;
 }
 
+/* Drives a64_cpu6510_cycle directly so the contract is checked without the
+ * full machine retrying a refused access on a later cycle. */
+static int run_cpu_ba_aec_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t state_after_first;
+  int ok = 0;
+
+  if (!a64_pal_diagnostic_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "fixture generation succeeds");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "CPU BA/AEC machine loads")) {
+    return 0;
+  }
+
+  /* BA low finishes this cycle's access, including its read. */
+  machine->cpu = (a64_cpu){0};
+  machine->cpu.pc = UINT16_C(0x0200);
+  machine->cpu.state = (uint8_t)A64_CPU_FETCH;
+  machine->bus.ram[UINT16_C(0x0200)] = UINT8_C(0xEA); /* NOP */
+  machine->trace_count = 0U;
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  state_after_first = machine->cpu.state;
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_FIRST_BA_CYCLE_OWNS_BUS")) {
+    goto done;
+  }
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201),
+                         "PAL_CPU_BA_AEC_FIRST_BA_CYCLE_ADVANCES_PC")) {
+    goto done;
+  }
+
+  /* A second consecutive BA-low cycle stops the CPU before its next access. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201) &&
+                             machine->cpu.state == state_after_first &&
+                             machine->current_trace.owner !=
+                                 A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_SECOND_BA_CYCLE_STALLS")) {
+    goto done;
+  }
+
+  /* AEC low blocks the cycle entirely. Zero the trace first so a stale CPU
+   * owner from the BA calls cannot satisfy the check. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 0U, 1U);
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201) &&
+                             machine->cpu.state == state_after_first &&
+                             machine->current_trace.owner !=
+                                 A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_AEC_LOW_BLOCKS_CYCLE")) {
+    goto done;
+  }
+
+  /* BA high releases the CPU; the next access happens normally. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU &&
+                             machine->cpu.state == (uint8_t)A64_CPU_FETCH,
+                         "PAL_CPU_BA_AEC_BA_HIGH_RESUMES")) {
+    goto done;
+  }
+
+  /* A write completes under BA-only. */
+  machine->current_trace = (a64_trace_event){0};
+  machine->cpu = (a64_cpu){0};
+  machine->cpu.state = (uint8_t)A64_CPU_DATA_WRITE;
+  machine->cpu.effective_address = UINT16_C(0x0300);
+  machine->cpu.a = UINT8_C(0x5A);
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DATA_WRITE &&
+                             machine->current_trace.value == UINT8_C(0x5A) &&
+                             machine->bus.ram[UINT16_C(0x0300)] ==
+                                 UINT8_C(0x5A),
+                         "PAL_CPU_BA_AEC_BA_WRITE_COMPLETES")) {
+    goto done;
+  }
+  ok = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -2298,6 +2389,9 @@ int main(int argc, char **argv) {
       (void)printf("pal_cpu_vic: reset/bus/raster/IRQ witnesses=pass\n");
     }
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--cpu-ba-aec") == 0) {
+    return run_cpu_ba_aec_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
     return run_vic_sprites() ? 0 : 1;

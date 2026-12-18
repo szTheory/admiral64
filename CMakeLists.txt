@@ -175,6 +175,8 @@ if(BUILD_TESTING)
   set_tests_properties(pal_zero_page_indexed_stores PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cpu_vic COMMAND pal_diagnostic_test --cpu-vic)
   set_tests_properties(pal_cpu_vic PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_cpu_ba_aec COMMAND pal_diagnostic_test --cpu-ba-aec)
+  set_tests_properties(pal_cpu_ba_aec PROPERTIES TIMEOUT 10)
   add_test(NAME pal_vic_sprites COMMAND pal_diagnostic_test --vic-sprites)
   set_tests_properties(pal_vic_sprites PROPERTIES TIMEOUT 5)
   add_test(NAME pal_vic_sprite_text_alignment
