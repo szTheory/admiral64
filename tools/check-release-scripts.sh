@@ -2149,7 +2149,8 @@ check 'replay waits for a line the harness prints' case_replay_line
 
 check 'gate carries a physical receipt past a machine change' case_carry_accepts src/machine.c
 check 'gate takes an exact Deck receipt beside a replay' case_carry_exact
-for path in integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
+for path in src/sid.c \
+    integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
     tools/release/install.sh tools/release/rollback.sh tools/release/members.txt \
     tools/libretro-builder/Dockerfile games/beacon/build.py; do
   check "gate refuses to carry a physical receipt past $path" case_carry_path "$path"
