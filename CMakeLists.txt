@@ -216,7 +216,9 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
-  target_compile_options(core_speed_test PRIVATE -Wall -Wextra -Wpedantic)
+  if(NOT MSVC)
+    target_compile_options(core_speed_test PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_compile_definitions(core_speed_test PRIVATE _DARWIN_C_SOURCE)
   else()
