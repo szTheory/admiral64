@@ -5,6 +5,15 @@ a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
 `$8000`. The KERNAL starts from its reset vector and dispatches through the
 cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
 
+The decoder accepts two layouts: that 8 KiB layout, whose header has EXROM low
+and GAME high, and the plain 16 KiB normal layout, a version 1.0 type 0 CRT
+with EXROM low and GAME low and two 8 KiB ROM CHIP packets in bank 0 at
+`$8000` and `$A000`. A 16 KiB image is accepted and booted at the load
+boundary; its `$A000` ROMH contents are retained but not yet decoded, so ROMH
+visibility and playback are later work. Ultimax cartridges, bank-switched
+hardware types and other CRT versions are refused with a named reason. The
+8 KiB Beacon route is unchanged.
+
 ## Check Beacon with authored firmware
 
 From a committed, clean checkout, run:
