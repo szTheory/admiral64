@@ -19,12 +19,12 @@ STOCK_KEYS='frontend_image rom_390852_01_u4_sha1 rom_901225_01_u5_sha1'
 DECK_KEYS='host mode entry launch xbox_input win_cue esde_version retroarch_version date'
 REPLAY_KEYS='host date rom_390852_01_u4_sha1 rom_901225_01_u5_sha1 harness_sha256'
 # A change to any of these since the physical session needs that session again:
-# the adapter (controller mapping and audio output), SID synthesis (audio
-# output), what installs the files, the toolchain that decides where the core
-# loads, and Beacon's controls and cue.
-CARRY_PATHS='integrations/libretro src/sid.c tools/release/install.sh
-  tools/release/rollback.sh tools/release/members.txt tools/libretro-builder
-  games/beacon'
+# the adapter (controller mapping and audio output), SID synthesis and its
+# voice state (audio output), what installs the files, the toolchain that
+# decides where the core loads, and Beacon's controls and cue.
+CARRY_PATHS='integrations/libretro src/sid.c src/machine_internal.h
+  tools/release/install.sh tools/release/rollback.sh tools/release/members.txt
+  tools/libretro-builder games/beacon'
 WORK_ROOT=
 CRT_CONTENT_NAME=Beacon.crt
 
