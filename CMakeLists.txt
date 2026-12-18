@@ -209,6 +209,22 @@ if(BUILD_TESTING)
     COMMAND pal_diagnostic_test --instruction-retire)
   set_tests_properties(pal_instruction_retire PROPERTIES TIMEOUT 10)
 
+  # Built and run in Release directly by tools/check-speed.sh; there is no
+  # CTest entry because a Debug speed number is meaningless.
+  add_executable(core_speed_test tests/core_speed.c)
+  target_include_directories(core_speed_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_options(core_speed_test PRIVATE -Wall -Wextra -Wpedantic)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_compile_definitions(core_speed_test PRIVATE _DARWIN_C_SOURCE)
+  else()
+    target_compile_definitions(core_speed_test PRIVATE
+      _POSIX_C_SOURCE=200809L)
+  endif()
+  target_link_libraries(core_speed_test PRIVATE admiral64::machine)
+
   add_executable(open_firmware_test tests/open_firmware.c)
   target_include_directories(open_firmware_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
