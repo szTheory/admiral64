@@ -8131,6 +8131,7 @@ static int test_cartridge_16k(const char *directory, const char *crt_path) {
   uint16_t column = 0U;
   uint8_t screen[1000];
   unsigned frame;
+  int found = 0;
   int ok = 0;
   if (!read_exact_file(directory, "basic_generic.rom", basic,
                        sizeof(basic)) ||
@@ -8166,6 +8167,7 @@ static int test_cartridge_16k(const char *directory, const char *crt_path) {
   }
   for (frame = 0U; frame < 300U; ++frame) {
     if (find_cartridge_16k_screen(machine, &row, &column, screen)) {
+      found = 1;
       break;
     }
     if (a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) !=
@@ -8173,7 +8175,7 @@ static int test_cartridge_16k(const char *directory, const char *crt_path) {
       break;
     }
   }
-  if (!require_condition(frame < 300U,
+  if (!require_condition(found != 0,
                          "the authored 16 KiB fixture did not print 16K OK "
                          "on its first screen")) {
     goto done;
