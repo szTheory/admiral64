@@ -207,6 +207,7 @@ typedef struct a64_vic {
   uint8_t matrix_color[40];
   uint8_t sprite_active; /* One bit per sprite between start and last row. */
   uint8_t sprite_row[8]; /* Row shown on this line, below 21 while active. */
+  uint8_t den_latched; /* Display-enable bit sampled once on raster line $30. */
   uint8_t frame[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
   uint16_t raster_line;
   uint8_t raster_irq_latched;

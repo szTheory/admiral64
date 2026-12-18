@@ -393,10 +393,10 @@ uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address) {
   return vic_read_address(machine, address);
 }
 
-static int is_bad_line(uint16_t raster_line, uint8_t d011) {
+static int is_bad_line(uint16_t raster_line, uint8_t den_latched, uint8_t d011) {
   const uint8_t y_scroll = (uint8_t)(d011 & UINT8_C(0x07));
-  /* Badline DMA only runs while the display enable bit is set. */
-  return (d011 & UINT8_C(0x10)) != 0U &&
+  /* Badline DMA follows the display-enable bit latched once per frame. */
+  return den_latched != 0U &&
          raster_line >= A64_VIC_FIRST_MATRIX_LINE &&
          raster_line <= A64_VIC_LAST_MATRIX_LINE &&
          ((raster_line & UINT16_C(0x0007)) == y_scroll);
@@ -515,7 +515,14 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
   const uint32_t first_crop_cycle =
       A64_VIC_BAD_LINE_AEC_FIRST - A64_DISPLAY_X / 8U;
-  const int bad_line = is_bad_line(raster_line,
+  /* DEN has exactly one sample point per frame: raster line $30. Every later
+   * line reads the latch, so a mid-frame $D011 change cannot re-gate bad
+   * lines until the next frame. */
+  if (raster_line == UINT16_C(0x0030) &&
+      (machine->vic.registers[0x11U] & UINT8_C(0x10)) != 0U) {
+    machine->vic.den_latched = 1U;
+  }
+  const int bad_line = is_bad_line(raster_line, machine->vic.den_latched,
                                    machine->vic.registers[0x11U]);
   const uint8_t ba_low =
       (uint8_t)(bad_line != 0 &&
@@ -1322,6 +1329,7 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
   if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
     clear_frame(machine);
     memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
+    machine->vic.den_latched = 0U; /* Sampled again on line $30. */
   }
   machine->vic.raster_line = raster_line;
   machine->current_trace = (a64_trace_event){
