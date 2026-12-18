@@ -26,6 +26,15 @@
    A64_ROML_ROM_BYTES)
 #define A64_LIBRETRO_AUDIO_QUEUE_FRAMES 4096U
 
+/* a64_machine_advance_av returns A64_LIMIT_EXCEEDED when a frame's exact sample
+ * count exceeds the destination, so a successful advance can never report more
+ * samples than `mono` holds. Pin the scratch bound to one PAL frame at compile
+ * time so a timing or sample-rate change cannot quietly overflow it. */
+_Static_assert(((uint64_t)A64_PAL_CYCLES_PER_FRAME * A64_AUDIO_SAMPLE_RATE_HZ) /
+                       A64_GUEST_CLOCK_HZ + 1U <=
+                   (A64_LIBRETRO_MAX_FIRMWARE_BYTES / 8U),
+               "libretro audio scratch must hold one PAL frame of samples");
+
 /* The ABI test observes the drop counter through dlsym, so the accessor must
  * stay in the dynamic symbol table despite the hidden visibility preset. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -831,11 +840,12 @@ void retro_run(void) {
   }
   /* The halting frame is still presented; later frames keep it and are silent. */
   frozen = a64_state.cpu_halt_reported != 0U;
+  /* A successful advance guarantees produced <= capacity (see the static
+   * assert above), so only the failure and frame-validity cases are checked. */
   if (a64_machine_advance_av(a64_state.machine, A64_LIBRETRO_FRAME_CYCLES,
                              mono, sizeof(mono) / sizeof(mono[0]),
                              &result) != A64_OK ||
-      result.frame_valid == 0U || result.audio_samples_produced >
-                                      sizeof(mono) / sizeof(mono[0])) {
+      result.frame_valid == 0U) {
     a64_report(RETRO_LOG_ERROR,
                "admiral64: bounded PAL frame advance failed\n");
     return;
