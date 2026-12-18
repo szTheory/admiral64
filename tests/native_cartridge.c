@@ -134,8 +134,74 @@ done:
   return passed;
 }
 
-static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {
-  const a64_input_state input = {.joystick_port2 = joystick};
+/* A valid cold vector at $8000 pointing at a JMP loop at $8009. */
+static void image_roml_initialize(uint8_t roml[A64_ROML_ROM_BYTES]) {
+  memset(roml, 0, A64_ROML_ROM_BYTES);
+  roml[0U] = 0x09U;
+  roml[1U] = 0x80U;
+  roml[2U] = 0x09U;
+  roml[3U] = 0x80U;
+  roml[4U] = 0xC3U; /* CBM80 */
+  roml[5U] = 0xC2U;
+  roml[6U] = 0xCDU;
+  roml[7U] = 0x38U;
+  roml[8U] = 0x30U;
+  roml[9U] = 0x4CU; /* JMP $8009 */
+  roml[10U] = 0x09U;
+  roml[11U] = 0x80U;
+}
+
+static int test_image(void) {
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t romh[A64_ROMH_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_cartridge_image image;
+  a64_firmware_diagnostic diagnostic;
+  a64_machine *machine = NULL;
+  int passed = 0;
+
+  a64_cartridge_firmware_initialize(system, character);
+  image_roml_initialize(roml);
+  memset(romh, 0, sizeof(romh));
+  romh[0U] = 0x02U;
+  image = (a64_cartridge_image){
+      .layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+      .roml = {roml, sizeof(roml)},
+      .romh = {romh, sizeof(romh)},
+  };
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "16 KiB image cold-boots through the public API") ||
+      !require(trace_dispatch(machine),
+               "the 16 KiB image boots through the same cold vector") ||
+      !require(machine->bus.roml != NULL && machine->bus.romh != NULL &&
+                   memcmp(machine->bus.roml, roml, sizeof(roml)) == 0 &&
+                   memcmp(machine->bus.romh, romh, sizeof(romh)) == 0,
+               "the machine owns byte-equal copies of ROML and ROMH") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.romh != NULL &&
+                   memcmp(machine->bus.romh, romh, sizeof(romh)) == 0,
+               "reset preserves the owned ROMH bytes") ||
+      !require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+                                          sizeof(roml), &diagnostic) == A64_OK &&
+                   machine->bus.roml != NULL && machine->bus.romh == NULL,
+               "the 8 KiB wrapper forwards an image with no ROMH")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {  const a64_input_state input = {.joystick_port2 = joystick};
   int16_t audio[1024U];
   a64_advance_result result;
   if (a64_machine_schedule_input(machine, a64_machine_guest_cycles(machine),
@@ -372,6 +438,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--halt") == 0) {
     return test_halt() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--image") == 0) {
+    return test_image() ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

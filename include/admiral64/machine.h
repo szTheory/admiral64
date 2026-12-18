@@ -23,6 +23,7 @@ extern "C" {
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
 #define A64_ROML_ROM_BYTES ((size_t)8192U)
+#define A64_ROMH_ROM_BYTES ((size_t)8192U)
 #define A64_BASIC_PRG_LOAD_ADDRESS UINT16_C(0x0801)
 #define A64_BASIC_PRG_RAM_END UINT16_C(0xA000)
 /* Maximum guest work for qualified boot, measured in complete PAL frames. */
@@ -78,6 +79,27 @@ typedef struct a64_firmware_diagnostic {
   a64_firmware_role role;
   a64_firmware_issue issue;
 } a64_firmware_diagnostic;
+
+/* Normal cartridge layouts the machine accepts. The layout implies the
+ * EXROM/GAME pair: both high for the 8 KiB route, both low for the 16 KiB
+ * route. Later compatibility milestones add values for Ultimax and
+ * bank-switched cartridges. */
+typedef enum a64_cartridge_layout {
+  A64_CARTRIDGE_LAYOUT_ROML_8K = 0,
+  A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K
+} a64_cartridge_layout;
+
+/* Cartridge views are caller-owned and remain borrowed for the call only. */
+typedef struct a64_rom_view {
+  const uint8_t *data;
+  size_t size_bytes;
+} a64_rom_view;
+
+typedef struct a64_cartridge_image {
+  a64_cartridge_layout layout;
+  a64_rom_view roml;
+  a64_rom_view romh;
+} a64_cartridge_image;
 
 typedef enum a64_media_issue {
   A64_MEDIA_ISSUE_NONE = 0,
@@ -153,6 +175,15 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
                                       const a64_firmware_set *firmware,
                                       const uint8_t *roml, size_t roml_size,
                                       a64_firmware_diagnostic *out_diagnostic);
+/* Qualify a borrowed cartridge image by booting the KERNAL from reset and
+ * observing its dispatch via the cartridge cold vector. The described spans
+ * are borrowed for the call and copied on success; a 16 KiB image keeps its
+ * own copy of both ROML and ROMH across resets. Success replaces the machine.
+ * Failure leaves the previously owned machine and its state intact. */
+a64_status a64_machine_boot_cartridge_image(
+    a64_machine **owned_machine, const a64_firmware_set *firmware,
+    const a64_cartridge_image *image,
+    a64_firmware_diagnostic *out_diagnostic);
 /* Load one linked BASIC SYS line into a fresh compatible READY session. The borrowed
  * PRG span is copied on success; execution still requires the guest to run
  * BASIC RUN. Reset clears the loaded RAM program, so callers reload it after

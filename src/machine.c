@@ -817,6 +817,9 @@ void a64_machine_destroy(a64_machine **owned_machine) {
   if (machine->bus.roml != NULL) {
     machine->deallocate(machine->allocator_context, machine->bus.roml);
   }
+  if (machine->bus.romh != NULL) {
+    machine->deallocate(machine->allocator_context, machine->bus.romh);
+  }
   machine->deallocate(machine->allocator_context, machine);
   *owned_machine = NULL;
 }
@@ -828,7 +831,7 @@ a64_status a64_machine_load_firmware(a64_machine *machine,
 
 static a64_status create_boot_candidate(
     a64_machine **owned_machine, const a64_firmware_set *firmware,
-    const uint8_t *roml, a64_machine **out_candidate,
+    const a64_cartridge_image *image, a64_machine **out_candidate,
     a64_firmware_diagnostic *out_diagnostic) {
   a64_firmware_role failed_role = A64_FIRMWARE_ROLE_NONE;
   a64_machine *candidate = NULL;
@@ -891,7 +894,7 @@ static a64_status create_boot_candidate(
                             A64_FIRMWARE_ISSUE_ALLOCATION);
     return status;
   }
-  if (roml != NULL) {
+  if (image != NULL) {
     candidate->bus.roml = candidate->allocate(candidate->allocator_context,
                                               A64_ROML_ROM_BYTES);
     if (candidate->bus.roml == NULL) {
@@ -900,7 +903,18 @@ static a64_status create_boot_candidate(
       a64_machine_destroy(&candidate);
       return A64_RESOURCE_EXHAUSTED;
     }
-    memcpy(candidate->bus.roml, roml, A64_ROML_ROM_BYTES);
+    memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);
+    if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
+      candidate->bus.romh = candidate->allocate(candidate->allocator_context,
+                                                A64_ROMH_ROM_BYTES);
+      if (candidate->bus.romh == NULL) {
+        set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                                A64_FIRMWARE_ISSUE_ALLOCATION);
+        a64_machine_destroy(&candidate);
+        return A64_RESOURCE_EXHAUSTED;
+      }
+      memcpy(candidate->bus.romh, image->romh.data, A64_ROMH_ROM_BYTES);
+    }
   }
   status = load_firmware_internal(candidate, firmware, &failed_role);
   if (status != A64_OK) {
@@ -1004,26 +1018,49 @@ static int is_cartridge_entry(uint16_t address) {
   return address >= UINT16_C(0x8009) && address < UINT16_C(0xA000);
 }
 
-a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
-                                      const a64_firmware_set *firmware,
-                                      const uint8_t *roml, size_t roml_size,
-                                      a64_firmware_diagnostic *out_diagnostic) {
+static int cartridge_header_is_plausible(const a64_rom_view *roml) {
   static const uint8_t signature[] = {0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U};
+  return roml->data != NULL && roml->size_bytes == A64_ROML_ROM_BYTES &&
+         memcmp(roml->data + 4U, signature, sizeof(signature)) == 0 &&
+         is_cartridge_entry(read_le16(roml->data));
+}
+
+static a64_status refuse_cartridge_image(
+    a64_firmware_diagnostic *out_diagnostic, a64_firmware_issue issue) {
+  set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE, issue);
+  return A64_INVALID_ARGUMENT;
+}
+
+a64_status a64_machine_boot_cartridge_image(
+    a64_machine **owned_machine, const a64_firmware_set *firmware,
+    const a64_cartridge_image *image,
+    a64_firmware_diagnostic *out_diagnostic) {
   const uint64_t cycle_limit =
       (uint64_t)A64_FIRMWARE_BOOT_MAX_PAL_FRAMES * A64_PAL_CYCLES_PER_FRAME;
+  const uint8_t *roml;
   a64_machine *candidate = NULL;
   a64_firmware_issue issue = A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT;
   uint16_t cold_entry;
   unsigned vector_bytes = 0U;
   a64_status status;
-  if (roml == NULL || roml_size != A64_ROML_ROM_BYTES ||
-      memcmp(roml + 4U, signature, sizeof(signature)) != 0 ||
-      !is_cartridge_entry(read_le16(roml))) {
-    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
-                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
-    return A64_INVALID_ARGUMENT;
+  if (image == NULL) {
+    return refuse_cartridge_image(out_diagnostic, A64_FIRMWARE_ISSUE_MISSING);
   }
-  status = create_boot_candidate(owned_machine, firmware, roml, &candidate,
+  if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
+    if (image->romh.data == NULL ||
+        image->romh.size_bytes != A64_ROMH_ROM_BYTES) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
+  } else if (image->layout != A64_CARTRIDGE_LAYOUT_ROML_8K) {
+    return refuse_cartridge_image(out_diagnostic,
+                                  A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+  }
+  if (!cartridge_header_is_plausible(&image->roml)) {
+    return refuse_cartridge_image(out_diagnostic,
+                                  A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+  }
+  status = create_boot_candidate(owned_machine, firmware, image, &candidate,
                                  out_diagnostic);
   if (status != A64_OK) {
     return status;
@@ -1033,6 +1070,7 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
     set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);
     return A64_NOT_LOADED;
   }
+  roml = image->roml.data;
   cold_entry = read_le16(roml);
   while (candidate->guest_cycles < cycle_limit) {
     const a64_trace_event *event = &candidate->current_trace;
@@ -1077,6 +1115,19 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
   return A64_NOT_LOADED;
 }
 
+a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
+                                      const a64_firmware_set *firmware,
+                                      const uint8_t *roml, size_t roml_size,
+                                      a64_firmware_diagnostic *out_diagnostic) {
+  const a64_cartridge_image image = {
+      .layout = A64_CARTRIDGE_LAYOUT_ROML_8K,
+      .roml = {roml, roml_size},
+      .romh = {NULL, 0U},
+  };
+  return a64_machine_boot_cartridge_image(owned_machine, firmware, &image,
+                                          out_diagnostic);
+}
+
 static uint16_t read_ram_word(const a64_machine *machine, uint16_t address) {
   return (uint16_t)((uint16_t)machine->bus.ram[address] |
                     ((uint16_t)machine->bus.ram[(uint16_t)(address + 1U)]
@@ -1096,6 +1147,10 @@ static int machine_is_fresh_basic_session(a64_machine *machine) {
   if (machine == NULL || machine->bus.basic_rom == NULL ||
       machine->bus.kernal_rom == NULL || machine->bus.character_rom == NULL ||
       machine->bus.roml != NULL ||
+      /* Defense in depth: every reachable 16 KiB session also owns ROML, so
+       * the ROML clause alone refuses it; keep the ROMH disjunct for a future
+       * layout that owns ROMH without ROML. */
+      machine->bus.romh != NULL ||
       machine->cpu.halted != 0U || machine->prg_loaded != 0U ||
       machine->input_event_count != 0U ||
       machine->next_input_event != 0U ||
