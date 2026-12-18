@@ -343,4 +343,98 @@ static inline int a64_sid_noise_generate(uint8_t *destination,
   return 1;
 }
 
+/* The authored display-off timer-A guest program, loaded at $E000. It starts
+ * from a64_sid_idle_generate, disables sprites, the raster IRQ and the display
+ * (clearing $D011 bit 4), waits for raster lines 200 and $30, runs the fixed
+ * Phase 10 delay loop (ldx #$08, ldy #$00, dey/bne, dex/bne) between a CIA1
+ * timer-A start and stop, stores the raw $DC04/$DC05 pair at $C000/$C001, writes
+ * the $5A/$3C sentinel at $C002/$C003 and spins. Every operand is a fixed I/O
+ * or RAM address and every branch is relative, so the same bytes can be run by
+ * the pinned VICE 3.9 re-capture. The guest stores the raw countdown pair; every
+ * consumer computes the elapsed count as 0xFFFF - raw. */
+static inline int a64_vic_display_off_generate(uint8_t *destination,
+                                               size_t capacity_bytes,
+                                               size_t *written_bytes) {
+  uint8_t *kernal;
+  size_t cursor = 0U;
+  size_t wait200;
+  size_t wait30;
+  size_t delay;
+  size_t spin;
+  if (destination == NULL || written_bytes == NULL ||
+      capacity_bytes < A64_DIAGNOSTIC_PAYLOAD_BYTES) {
+    return 0;
+  }
+  if (!a64_sid_idle_generate(destination, capacity_bytes, written_bytes)) {
+    return 0;
+  }
+  kernal = destination + A64_DIAGNOSTIC_HEADER_BYTES + (size_t)8192U;
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x78)); /* SEI */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD8)); /* CLD */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xA2)); /* LDX #$FF */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xFF));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x9A));      /* TXS */
+  a64_diagnostic_emit_imm(kernal, &cursor, UINT8_C(0x00));
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0xD015)); /* sprites off */
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0xD01A)); /* raster off */
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0xD011)); /* DEN clear */
+  wait200 = cursor;
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xD012));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xC9)); /* CMP #$C8 */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xC8));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD0)); /* BNE wait200 */
+  kernal[cursor] = (uint8_t)(wait200 - (cursor + 1U));
+  ++cursor;
+  wait30 = cursor;
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xD012));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xC9)); /* CMP #$30 */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x30));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD0)); /* BNE wait30 */
+  kernal[cursor] = (uint8_t)(wait30 - (cursor + 1U));
+  ++cursor;
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xDC0E)); /* stop */
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xFF),
+                                UINT16_C(0xDC04));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0xFF),
+                                UINT16_C(0xDC05));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x11),
+                                UINT16_C(0xDC0E)); /* start, force load */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xA2)); /* LDX #$08 */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x08));
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xA0)); /* LDY #$00 */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x00));
+  delay = cursor;
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0x88)); /* DEY */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD0)); /* BNE delay */
+  kernal[cursor] = (uint8_t)(delay - (cursor + 1U));
+  ++cursor;
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xCA)); /* DEX */
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD0)); /* BNE delay */
+  kernal[cursor] = (uint8_t)(delay - (cursor + 1U));
+  ++cursor;
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x00),
+                                UINT16_C(0xDC0E)); /* stop */
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC04));
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0xC000));
+  a64_diagnostic_emit_load(kernal, &cursor, UINT16_C(0xDC05));
+  a64_diagnostic_emit_store(kernal, &cursor, UINT16_C(0xC001));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x5A),
+                                UINT16_C(0xC002));
+  a64_diagnostic_emit_imm_store(kernal, &cursor, UINT8_C(0x3C),
+                                UINT16_C(0xC003));
+  spin = cursor;
+  a64_diagnostic_emit(kernal, &cursor, UINT8_C(0xD0)); /* BNE spin */
+  kernal[cursor] = (uint8_t)(spin - (cursor + 1U));
+  ++cursor;
+  kernal[0x100U] = UINT8_C(0x40); /* RTI handler for a stray NMI or IRQ. */
+  kernal[0x1FFAU] = UINT8_C(0x00);
+  kernal[0x1FFBU] = UINT8_C(0xE1);
+  kernal[0x1FFCU] = UINT8_C(0x00);
+  kernal[0x1FFDU] = UINT8_C(0xE0);
+  kernal[0x1FFEU] = UINT8_C(0x00);
+  kernal[0x1FFFU] = UINT8_C(0xE1);
+  return 1;
+}
+
 #endif

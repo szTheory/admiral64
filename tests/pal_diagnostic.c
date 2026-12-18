@@ -2446,6 +2446,201 @@ done:
   return run_bad_line_stall_case(payload);
 }
 
+/* Pinned VICE 3.9 reference for the authored display-off loop, as an elapsed
+ * count. Image admiral64-p10-vice:research (x64sc 3.9, VICE 3.9), -model
+ * c64gs, -sidmodel 0, SID engine reSID (engine 1), display off, PAL. Captured
+ * in Phase 10 (v0.6) and re-confirmed as the 10280 input in 12-RESEARCH.md on
+ * 2026-12-17. The value is stored as elapsed = 0xFFFF - raw because the CIA
+ * timer counts down from $FFFF. */
+static const uint32_t A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED = UINT32_C(10280);
+
+static int advance_to_frame_end(a64_machine *machine) {
+  const uint64_t used =
+      a64_machine_guest_cycles(machine) % (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  return a64_machine_advance_cycles(
+             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME - used) == A64_OK;
+}
+
+static int den_no_bad_events(a64_machine *machine, uint64_t from_cycle,
+                             const char *name) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event) ||
+        event.guest_cycle < from_cycle) {
+      continue;
+    }
+    if (event.ba_low != 0U || event.aec_low != 0U) {
+      return require_condition(0, name);
+    }
+  }
+  return 1;
+}
+
+static int den_any_bad_event(a64_machine *machine, uint64_t from_cycle,
+                             const char *name) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event) ||
+        event.guest_cycle < from_cycle) {
+      continue;
+    }
+    if (event.ba_low != 0U && event.aec_low != 0U) {
+      return 1;
+    }
+  }
+  return require_condition(0, name);
+}
+
+/* Measures the authored display-off timer-A loop and prints the elapsed count
+ * before any DEN case runs, so a pre-change run still reports the number when a
+ * DEN case fails. The guest stores the raw $DC04/$DC05 pair; elapsed is always
+ * 0xFFFF - raw. */
+static int measure_display_off(uint32_t *out_elapsed, uint32_t *out_raw) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint32_t raw;
+  int sentinel = 0;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_vic_display_off_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "display-off fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "display-off machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 400000U) {
+    if (a64_bus_read_cpu(machine, UINT16_C(0xC002)) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, UINT16_C(0xC003)) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "PAL_VIC_DEN_DISPLAY_OFF_SENTINEL")) {
+    goto done;
+  }
+  raw = (uint32_t)a64_bus_read_cpu(machine, UINT16_C(0xC000)) |
+        ((uint32_t)a64_bus_read_cpu(machine, UINT16_C(0xC001)) << 8U);
+  *out_raw = raw;
+  *out_elapsed = UINT32_C(0xFFFF) - raw;
+  (void)printf("display-off elapsed=%u\n", (unsigned)*out_elapsed);
+  (void)printf("display-off raw=%u\n", (unsigned)raw);
+  (void)fflush(stdout);
+  if (!require_condition(
+          *out_elapsed + 2U >= A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED &&
+              *out_elapsed <= A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED + 2U,
+          "PAL_VIC_DEN_DISPLAY_OFF_ELAPSED")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static void make_den_idle_payload(uint8_t *payload) {
+  size_t written = 0U;
+  (void)a64_sid_idle_generate(payload, A64_DIAGNOSTIC_PAYLOAD_BYTES, &written);
+}
+
+/* The three DEN cases. The idle guest only executes JMP $E000, so the host
+ * writes to $D011 are the only display-enable changes. */
+static int run_vic_badline_den_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  uint32_t elapsed = 0U;
+  uint32_t raw = 0U;
+  int ok = 1;
+
+  if (!measure_display_off(&elapsed, &raw)) {
+    return 0;
+  }
+
+  make_den_idle_payload(payload);
+  /* Case 1: DEN never set for the frame -> no bad lines at all. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN never-set machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_frame_end(machine),
+                           "PAL_VIC_DEN_FRAME_ADVANCES")) {
+      ok = 0;
+    } else if (den_no_bad_events(machine, 0U,
+                                 "PAL_VIC_DEN_NEVER_SET_NO_BAD_LINES") == 0) {
+      ok = 0;
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  /* Case 2: DEN set only after line $30 -> the latch stays clear. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN late-set machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x40U),
+                           "PAL_VIC_DEN_ADVANCE_LINE_40")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      if (!require_condition(advance_to_frame_end(machine),
+                             "PAL_VIC_DEN_LATE_SET_FRAME_ADVANCES")) {
+        ok = 0;
+      } else if (den_no_bad_events(
+                     machine, UINT64_C(0x40) * UINT64_C(63),
+                     "PAL_VIC_DEN_SET_AFTER_LINE_30_NO_BAD_LINES") == 0) {
+        ok = 0;
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  /* Case 3: DEN set during line $30 then cleared on line $31 -> the latch
+   * stays set and bad lines continue for the rest of the frame. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN cleared machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x30U),
+                           "PAL_VIC_DEN_ADVANCE_LINE_30")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      if (!require_condition(advance_to_line(machine, 0x31U),
+                             "PAL_VIC_DEN_ADVANCE_LINE_31")) {
+        ok = 0;
+      } else {
+        a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x00));
+        if (!require_condition(advance_to_frame_end(machine),
+                               "PAL_VIC_DEN_CLEARED_FRAME_ADVANCES")) {
+          ok = 0;
+        } else if (den_any_bad_event(
+                       machine, UINT64_C(0x31) * UINT64_C(63),
+                       "PAL_VIC_DEN_CLEARED_AFTER_LINE_30_BAD_LINES_CONTINUE") ==
+                   0) {
+          ok = 0;
+        }
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  if (ok != 0) {
+    (void)printf("pal_vic_badline_den: den_cases=3 display_off=ok result=pass\n");
+  }
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -2470,6 +2665,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprite-timing") == 0) {
     return run_vic_sprite_timing() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-badline-den") == 0) {
+    return run_vic_badline_den_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();
