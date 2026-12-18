@@ -20,7 +20,9 @@ tables of `candidate/BUILD.txt`. That file also records how the core was built.
 
 No firmware is included. You supply the system ROM `390852-01.u4` and the
 character ROM `901225-01.u5`, and place both in the `c64gs/` directory inside
-your frontend's system directory.
+your frontend's system directory. A `.prg` file also needs three generic ROMs
+in that same system directory: `basic_generic.rom`, `kernal_generic.rom` and
+`chargen_openroms.rom`. No compatibility is claimed for PRG content.
 
 ## Sound and timing
 
