@@ -938,7 +938,7 @@ static int run_sid_voices_test(void) {
     }
     machine = load_machine(payload);
     if (!require_condition(machine != NULL, "SID multi-voice machine loads")) {
-      continue;
+      return 0; /* A skipped voice is a failed witness, not a pass. */
     }
     memset(audio, 0, sizeof(audio));
     if (!require_condition(
