@@ -22,6 +22,25 @@ No firmware is included. You supply the system ROM `390852-01.u4` and the
 character ROM `901225-01.u5`, and place both in the `c64gs/` directory inside
 your frontend's system directory.
 
+## Sound and timing
+
+The sound here is audible, not chip-faithful: it is modelled to be pleasant and
+recognisable, not to match the chip measurement by measurement. This release
+changes:
+
+- the three-voice SID, with its pinned noise vector;
+- the BA/AEC bus-stall corrections;
+- the frame-latched DEN sampled on raster line $30;
+- sprite DMA timing.
+
+The remaining limits are:
+
+- unexpanded single-colour sprites;
+- no sprite collisions;
+- no SID filter;
+- combined waveforms unmodelled;
+- a simplified envelope.
+
 ## 1. Check the download
 
 Run this beside the downloaded archive and its `.sha256` file, before you
@@ -54,6 +73,11 @@ system. Both must exist. Quit the frontend first.
 The script writes `admiral64_libretro.so` to the core directory and
 `Beacon.crt` to the content directory. Files already at those two paths are
 backed up with the suffix `.a64-previous`.
+
+The bundle also ships `candidate/admiral64_libretro.info`, the libretro core
+metadata. `install.sh` does not install it. Copy it yourself to your frontend's
+core-info directory so the frontend shows the core name, the supported
+extensions and the firmware entries.
 
 ## 3. Play
 

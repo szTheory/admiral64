@@ -1799,6 +1799,27 @@ case_doc_links() {
   done
 }
 
+# The shipped bundle README states the release claim and its limits, and no
+# document reintroduces the two disproven claims about sprite DMA and bad lines.
+case_doc_claims() {
+  readme="$PROJECT_ROOT/tools/release/README.md"
+  [ -s "$readme" ] || die 'tools/release/README.md is missing'
+  grep -qF -- 'audible, not chip-faithful' "$readme" ||
+    die 'the bundle README lacks the audible-not-chip-faithful claim'
+  for phrase in 'three-voice SID' 'pinned noise vector' 'BA/AEC' \
+      'frame-latched DEN' 'raster line $30' 'sprite DMA'; do
+    grep -qF -- "$phrase" "$readme" || die "the bundle README lacks $phrase"
+  done
+  for limit in 'unexpanded single-colour sprites' 'no sprite collisions' \
+      'no SID filter' 'combined waveforms unmodelled' 'simplified envelope'; do
+    grep -qF -- "$limit" "$readme" || die "the bundle README lacks the limit: $limit"
+  done
+  if grep -rniE 'sprite DMA (stops|stopping|stop) the CPU|bad lines? (ignore|ignores|ignored|ignoring) display' \
+      "$PROJECT_ROOT/docs" "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/tools/release"; then
+    die 'a disproven claim about sprite DMA or bad lines is in the documents'
+  fi
+}
+
 # ---- The c64gs halt smoke wiring ----
 
 # The halt smoke is only evidence if every link in its chain stays wired: the
@@ -2222,6 +2243,7 @@ check 'the maintainer workflow documents the fast check, --case and the Docker c
   case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
+check 'release notes state the claim and limits' case_doc_claims
 check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
   case_c64gs_halt_mode
 
