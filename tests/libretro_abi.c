@@ -810,6 +810,23 @@ static int read_exact_asset(const char *directory, const char *name,
   return count == expected_size && extra == EOF;
 }
 
+/* Same bounded read as read_exact_asset, for a caller-supplied absolute path. */
+static int read_exact_path(const char *path, uint8_t *destination,
+                           size_t expected_size) {
+  FILE *file = fopen(path, "rb");
+  size_t count;
+  int extra;
+  if (file == NULL) {
+    return 0;
+  }
+  count = fread(destination, 1U, expected_size, file);
+  extra = fgetc(file);
+  if (fclose(file) != 0) {
+    return 0;
+  }
+  return count == expected_size && extra == EOF;
+}
+
 static uint64_t frame_hash(void) {
   uint64_t hash = UINT64_C(1469598103934665603);
   size_t pixel;
@@ -1267,7 +1284,8 @@ static int write_new_file(const char *path, const uint8_t *bytes, size_t size) {
   return 1;
 }
 
-static int write_cartridge_firmware(const char *directory) {
+static int write_cartridge_firmware_with(
+    void (*initialize)(uint8_t *, uint8_t *), const char *directory) {
   char subdir[4096];
   char system_path[4096];
   char character_path[4096];
@@ -1284,7 +1302,7 @@ static int write_cartridge_firmware(const char *directory) {
       mkdir(subdir, 0700) != 0) {
     return 0;
   }
-  a64_cartridge_firmware_initialize(system, character);
+  initialize(system, character);
   if (write_new_file(system_path, system, sizeof(system)) &&
       write_new_file(character_path, character, sizeof(character))) {
     return 1;
@@ -1293,6 +1311,18 @@ static int write_cartridge_firmware(const char *directory) {
   (void)unlink(character_path);
   (void)rmdir(subdir);
   return 0;
+}
+
+static int write_cartridge_firmware(const char *directory) {
+  return write_cartridge_firmware_with(a64_cartridge_firmware_initialize,
+                                       directory);
+}
+
+/* The text-output ABI is additive: the reset witness above stays byte-identical,
+ * so the Beacon golden frames and every existing ABI mode keep their bytes. */
+static int write_cartridge_firmware_text(const char *directory) {
+  return write_cartridge_firmware_with(a64_cartridge_firmware_initialize_text,
+                                       directory);
 }
 
 static uint32_t beacon_pixel(unsigned row, unsigned column,
@@ -1634,6 +1664,40 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   }
   CHECK(run_frames(1U) && frame_hash() == live,
         "the refused loads leave the 16 KiB session playable");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored 16 KiB fixture is a KERNAL text boot: it requires $A000 == $02
+ * and prints "16K OK". The three sampled cells distinguish the success line
+ * from the failure line "16K NO" at the same origin. */
+static int test_cartridge_16k(const char *core_path, const char *directory,
+                              const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_BYTES];
+  const struct retro_game_info game = {.path = "normal-16k.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored 16 KiB fixture is exactly 16480 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored 16 KiB normal cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the 16 KiB text boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
@@ -2042,11 +2106,50 @@ static int run_with_firmware(int (*test)(const char *, const char *),
   return result;
 }
 
+/* Same staged scratch firmware, but the test also takes the fixture path. */
+static int run_with_firmware_path(
+    int (*test)(const char *, const char *, const char *), const char *core_path,
+    const char *crt_path) {
+  static const char *const created[] = {"c64gs/390852-01.u4",
+                                        "c64gs/901225-01.u5", "c64gs", ""};
+  const char *temporary = getenv("TMPDIR");
+  char directory[1024];
+  char path[1100];
+  const int length = snprintf(
+      directory, sizeof(directory), "%s/a64-abi.XXXXXX",
+      temporary != NULL && temporary[0] != '\0' ? temporary : "/tmp");
+  if (length <= 0 || (size_t)length >= sizeof(directory) ||
+      mkdtemp(directory) == NULL) {
+    (void)fprintf(stderr, "FAIL: scratch directory\n");
+    return 0;
+  }
+  const int result = write_cartridge_firmware_text(directory) &&
+                     test(core_path, directory, crt_path);
+  if (core_handle != NULL) {
+    api.deinit();
+    (void)dlclose(core_handle);
+    core_handle = NULL;
+  }
+  for (size_t i = 0U; i < sizeof(created) / sizeof(created[0]); ++i) {
+    (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
+    (void)remove(path);
+  }
+  return result;
+}
+
 int main(int argc, char **argv) {
   const char *emit_path = NULL;
   if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware") == 0) {
     if (!write_cartridge_firmware(argv[2])) {
       (void)fprintf(stderr, "FAIL: emit firmware into a fresh c64gs subdirectory\n");
+      return 1;
+    }
+    return 0;
+  }
+  if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware-text") == 0) {
+    if (!write_cartridge_firmware_text(argv[2])) {
+      (void)fprintf(stderr,
+                    "FAIL: emit text firmware into a fresh c64gs subdirectory\n");
       return 1;
     }
     return 0;
@@ -2071,6 +2174,10 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "crt-layout") == 0) {
     return run_with_firmware(test_crt_layout, argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-16k") == 0) {
+    return run_with_firmware_path(test_cartridge_16k, argv[2], argv[3]) != 0 ? 0
+                                                                            : 1;
   }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
@@ -2098,11 +2205,13 @@ int main(int argc, char **argv) {
                   "usage: libretro_abi_test tracer CORE ROM_DIR [--emit-relay FILE]\n"
                   "       libretro_abi_test lifecycle CORE ROM_DIR\n"
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
+                  "       libretro_abi_test cartridge-16k CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
                   "       libretro_abi_test crt-layout CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n"
+                  "       libretro_abi_test emit-cartridge-firmware-text SYSTEM_DIR\n"
                   "       libretro_abi_test emit-halting-cartridge FILE\n");
     return 2;
   }

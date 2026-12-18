@@ -110,6 +110,11 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME libretro_abi_crt_layout
       COMMAND libretro_abi_test crt-layout "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_crt_layout PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_16k
+      COMMAND libretro_abi_test cartridge-16k "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+    set_tests_properties(libretro_abi_16k PROPERTIES TIMEOUT 45)
+    add_dependencies(libretro_abi_test cartridge_fixtures)
     add_executable(cartridge_sweep tests/cartridge_sweep.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"
