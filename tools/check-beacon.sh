@@ -56,6 +56,8 @@ candidate=$(tail -n 1 "$WORK_ROOT/stage.log")
 [ -d "$candidate" ] || fail 'staging printed no candidate directory'
 
 "$PROJECT_ROOT/tools/check-c64gs.sh" --authored "$candidate"
+( cd "$PROJECT_ROOT" && tools/check-c64gs.sh --halt "$candidate" )
+printf '%s\n' 'check-beacon: halt_smoke=pass'
 
 require_clean_tree
 revision=$(sed -n 's/^source_revision=//p' "$candidate/BUILD.txt")

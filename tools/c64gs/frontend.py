@@ -50,7 +50,13 @@ def key(name, hold=150):
     time.sleep(0.15)
 
 
-def setup(core, cartridge):
+def setup(core, cartridge, mode="play"):
+    """Prepare the ES-DE and RetroArch profile for one smoke run.
+
+    ``mode`` selects the exercise: the default Beacon play through, or the
+    authored halt cartridge. The cartridge is always installed as Beacon.crt so
+    the ES-DE entry and launcher are identical in both modes.
+    """
     roms = PROFILE / "ROMs" / "c64gs"
     custom = PROFILE / "ES-DE" / "custom_systems"
     directories = ("saves", "states", "playlists", "remaps", "autoconfig",
@@ -221,8 +227,32 @@ def exercise():
             "both launches use the Commodore 64 Games System entry")
 
 
+HALT_NOTICE = "CPU halted on undocumented opcode $02 at $8035"
+
+
+def exercise_halt():
+    """Launch the halting cartridge and require its notice in the core log."""
+    launch(from_system_view=True)
+    log = LOGS / "retroarch.log"
+    # The cartridge waits for fire and a raster line before halting, so a single
+    # early press can land before the program is listening. Re-press up to ten
+    # times rather than making the smoke timing-flaky.
+    for _ in range(10):
+        key("z")
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if HALT_NOTICE in log.read_text(errors="replace"):
+                require(True, f"captured core log names the halt: {HALT_NOTICE}")
+                quit_to_es_de(1)
+                return
+            time.sleep(0.15)
+    raise RuntimeError(f"core log never reported: {HALT_NOTICE}")
+
+
 def main():
-    setup(*sys.argv[1:])
+    core, cartridge, *rest = sys.argv[1:]
+    mode = rest[0] if rest else "play"
+    setup(core, cartridge, mode)
     print(run(ES_DE, "--home", str(PROFILE), "--version"), flush=True)
     print(run("retroarch", "--version").splitlines()[1], flush=True)
     es_log_path = LOGS / "es-de.log"
@@ -237,7 +267,7 @@ def main():
                 "ES-DE startup",
                 lambda: "Application startup time:" in es_log_path.read_text(),
             )
-            exercise()
+            exercise_halt() if mode == "halt" else exercise()
         finally:
             if es.poll() is None:
                 es.terminate()

@@ -4,11 +4,11 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 check="$root/tools/check-libretro.sh"
 case "${1:-}" in
-  --authored|--stock) mode=${1#--} ;;
+  --authored|--stock|--halt) mode=${1#--} ;;
   *) mode= ;;
 esac
 if [ "$#" -ne 2 ] || [ -z "$mode" ]; then
-  printf '%s\n' 'Usage: tools/check-c64gs.sh --authored|--stock CANDIDATE_DIR' >&2
+  printf '%s\n' 'Usage: tools/check-c64gs.sh --authored|--stock|--halt CANDIDATE_DIR' >&2
   exit 2
 fi
 
@@ -115,6 +115,12 @@ docker run --rm --init --cidfile "$work/container" --pull never --platform linux
   --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
   "$image" timeout -k 5s 240s /smoke/run.sh "$mode"
 "$check" --verify-candidate "$candidate"
+# A halt run is CI evidence, not stock or Deck evidence: it proves the core log
+# named the halt inside the real frontend, so it exits before the receipt block.
+if [ "$mode" = halt ]; then
+  printf 'check-c64gs: halt ABI and isolated ES-DE → RetroArch smoke passed\n'
+  exit 0
+fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
 receipt="$receipts/c64gs-$mode-$manifest.txt"

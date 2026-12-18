@@ -19,6 +19,18 @@ if [ "$mode" = stock ]; then
 else
   "$abi" emit-cartridge-firmware "$profile/system"
 fi
+
+if [ "$mode" = halt ]; then
+  # The halting cartridge stops before Beacon wins, so the `cartridge` ABI
+  # pre-check (which plays to the win) is deliberately skipped here.
+  halting=/tmp/halting.crt
+  "$abi" emit-halting-cartridge "$halting"
+  sha256sum "$core" "$halting"
+  sha1sum "$profile"/system/c64gs/*
+  exec xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' \
+    python3 /smoke/frontend.py "$core" "$halting" halt
+fi
+
 "$abi" cartridge "$core" "$profile/system" "$cartridge"
 sha256sum "$core" "$cartridge"
 sha1sum "$profile"/system/c64gs/*
