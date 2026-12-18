@@ -510,7 +510,7 @@ static void step_sprites(a64_vic *vic, uint16_t raster_line) {
 }
 
 static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
-                         uint32_t raster_cycle) {
+                         uint32_t raster_cycle, uint8_t *sprite_dma_out) {
   const uint32_t first_crop_line =
       A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
   const uint32_t first_crop_cycle =
@@ -569,7 +569,34 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
   if (raster_cycle == A64_VIC_BAD_LINE_LAST + 1U) {
     step_sprites(&machine->vic, raster_line);
   }
-  return (uint8_t)((ba_low << 1U) | aec_low);
+  /* Sprite DMA steals cycles through the same arbiter as bad lines. Each
+   * active sprite opens a five-cycle BA window and two AEC cycles. The window
+   * base p = (57 + 2n) mod 63 with a three-cycle lead: BA is low at
+   * (p-3 .. p+1) mod 63 and AEC low at p and p+1. The finish-then-stop
+   * contract consumes p-3 as the CPU's final access, which is the first cycle
+   * of this window. Modulo arithmetic lets sprite 3 (p = 0) cross cycle 62 to
+   * cycle 0 without a special case. Gate on the run state, never $D015. */
+  {
+    uint8_t ba = ba_low;
+    uint8_t aec = aec_low;
+    uint8_t sprite_dma = 0U;
+    for (unsigned n = 0U; n < 8U; ++n) {
+      if ((machine->vic.sprite_active & (uint8_t)(1U << n)) == 0U) {
+        continue;
+      }
+      const uint32_t p = (57U + 2U * n) % 63U;
+      const uint32_t d = (raster_cycle + 63U - p + 3U) % 63U; /* 0 = BA first */
+      if (d < 5U) {
+        ba = 1U;
+        sprite_dma = (uint8_t)(sprite_dma | (1U << n));
+      }
+      if (d == 3U || d == 4U) {
+        aec = 1U;
+      }
+    }
+    *sprite_dma_out = sprite_dma;
+    return (uint8_t)((ba << 1U) | aec);
+  }
 }
 
 static void check_raster_irq(a64_machine *machine, uint16_t raster_line,
@@ -1326,6 +1353,7 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
   const uint32_t raster_cycle =
       machine->frame_cycle % A64_PAL_CYCLES_PER_LINE;
   uint8_t ownership;
+  uint8_t sprite_dma = 0U;
   if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
     clear_frame(machine);
     memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
@@ -1349,9 +1377,10 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
     ++(*audio_index);
   }
   check_raster_irq(machine, raster_line, raster_cycle);
-  ownership = vic_cycle(machine, raster_line, raster_cycle);
+  ownership = vic_cycle(machine, raster_line, raster_cycle, &sprite_dma);
   machine->current_trace.ba_low = (uint8_t)((ownership >> 1U) & 1U);
   machine->current_trace.aec_low = (uint8_t)(ownership & 1U);
+  machine->current_trace.sprite_dma = sprite_dma;
   machine->current_trace.irq_asserted = machine->irq_asserted;
   machine->current_trace.nmi_pending = machine->nmi_pending;
   a64_cpu6510_cycle(machine, machine->current_trace.ba_low,

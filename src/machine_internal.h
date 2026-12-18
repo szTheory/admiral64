@@ -47,6 +47,7 @@ typedef struct a64_trace_event {
   uint8_t owner;
   uint8_t ba_low;
   uint8_t aec_low;
+  uint8_t sprite_dma;
   uint8_t irq_asserted;
   uint8_t nmi_pending;
   uint16_t cia1_timer_a;

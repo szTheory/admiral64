@@ -870,6 +870,7 @@ static int trace_events_equal(const a64_trace_event *left,
          left->requested_phase == right->requested_phase &&
          left->owner == right->owner && left->ba_low == right->ba_low &&
          left->aec_low == right->aec_low &&
+         left->sprite_dma == right->sprite_dma &&
          left->irq_asserted == right->irq_asserted &&
          left->nmi_pending == right->nmi_pending &&
          left->cia1_timer_a == right->cia1_timer_a &&
