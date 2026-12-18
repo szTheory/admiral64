@@ -170,11 +170,14 @@ typedef struct a64_sid_voice {
   uint32_t noise_lfsr;
   uint16_t frequency;
   uint16_t envelope;
+  uint16_t noise_reset;   /* TEST shift-register fade countdown */
   uint8_t gate;
   uint8_t attack;
   uint8_t release;
   uint8_t waveform;
   uint8_t envelope_stage;
+  uint8_t test;
+  uint8_t noise_pipeline; /* reSID's two-cycle shift pipeline */
 } a64_sid_voice;
 
 typedef struct a64_sid {

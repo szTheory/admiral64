@@ -301,4 +301,46 @@ static inline int a64_sid_voices_generate(uint8_t *destination,
   return 1;
 }
 
+/* The exact guest program run by the private VICE $D41B probe, loaded at $E000.
+ * sei, cld, ldx #$FF, txs; expose the I/O bank; disable the display, sprites
+ * and raster IRQ so the VIC never steals a badline; write master volume 0;
+ * pulse the SID TEST bit briefly and release it so the noise oscillator starts
+ * from a deterministic phase and one seed-derived shift; program voice 3 for
+ * maximum frequency noise with the gate off; read $D41B 256 times into
+ * $C000..$C0FF; write the $5A/$3C sentinels at $C100 and spin. Every operand is
+ * a fixed I/O or RAM address and every branch is relative, so the CRT copy at
+ * $8009 and this copy at $E000 execute the same instruction byte stream. */
+static inline int a64_sid_noise_generate(uint8_t *destination,
+                                         size_t capacity_bytes,
+                                         size_t *written_bytes) {
+  static const uint8_t program[] = {
+      0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0xA9, 0x37, 0x8D, 0x01, 0x00, 0xA9, 0x00,
+      0x8D, 0x11, 0xD0, 0x8D, 0x15, 0xD0, 0x8D, 0x1A, 0xD0, 0x8D, 0x18, 0xD4,
+      0xA0, 0x04, 0xA2, 0x00, 0xCA, 0xD0, 0xFD, 0x88, 0xD0, 0xF8, 0xA9, 0x08,
+      0x8D, 0x12, 0xD4, 0xA0, 0x02, 0xA2, 0x00, 0xCA, 0xD0, 0xFD, 0x88, 0xD0,
+      0xF8, 0xA9, 0x80, 0x8D, 0x12, 0xD4, 0xA9, 0xFF, 0x8D, 0x0E, 0xD4, 0x8D,
+      0x0F, 0xD4, 0xA2, 0x00, 0xAD, 0x1B, 0xD4, 0x9D, 0x00, 0xC0, 0xE8, 0xD0,
+      0xF7, 0xA9, 0x5A, 0x8D, 0x00, 0xC1, 0xA9, 0x3C, 0x8D, 0x01, 0xC1, 0xD0,
+      0xFE,
+  };
+  uint8_t *kernal;
+  if (destination == NULL || written_bytes == NULL ||
+      capacity_bytes < A64_DIAGNOSTIC_PAYLOAD_BYTES) {
+    return 0;
+  }
+  if (!a64_sid_idle_generate(destination, capacity_bytes, written_bytes)) {
+    return 0;
+  }
+  kernal = destination + A64_DIAGNOSTIC_HEADER_BYTES + (size_t)8192U;
+  memcpy(kernal, program, sizeof(program));
+  kernal[0x100U] = UINT8_C(0x40); /* RTI handler for a stray NMI or IRQ. */
+  kernal[0x1FFAU] = UINT8_C(0x00);
+  kernal[0x1FFBU] = UINT8_C(0xE1);
+  kernal[0x1FFCU] = UINT8_C(0x00);
+  kernal[0x1FFDU] = UINT8_C(0xE0);
+  kernal[0x1FFEU] = UINT8_C(0x00);
+  kernal[0x1FFFU] = UINT8_C(0xE1);
+  return 1;
+}
+
 #endif

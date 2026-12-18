@@ -19,6 +19,31 @@ uint16_t a64_sid_decay_step(unsigned rate) {
   return (uint16_t)(shifted > 1U ? shifted : 1U);
 }
 
+/* 12-bit noise output from taps 20, 18, 14, 11, 9, 5, 2 and 0, mapped into
+ * waveform bits 11 down to 4. The low four waveform bits are grounded. */
+static uint16_t a64_sid_noise12(uint32_t sr) {
+  return (uint16_t)(
+      ((sr & UINT32_C(0x100000)) >> 9) |  /* sr20 -> bit 11 */
+      ((sr & UINT32_C(0x040000)) >> 8) |  /* sr18 -> bit 10 */
+      ((sr & UINT32_C(0x004000)) >> 5) |  /* sr14 -> bit 9  */
+      ((sr & UINT32_C(0x000800)) >> 3) |  /* sr11 -> bit 8  */
+      ((sr & UINT32_C(0x000200)) >> 2) |  /* sr9  -> bit 7  */
+      ((sr & UINT32_C(0x000020)) << 1) |  /* sr5  -> bit 6  */
+      ((sr & UINT32_C(0x000004)) << 3) |  /* sr2  -> bit 5  */
+      ((sr & UINT32_C(0x000001)) << 4));  /* sr0  -> bit 4  */
+}
+
+static void a64_sid_noise_clock(uint32_t *sr) {
+  const uint32_t bit0 = ((*sr >> 22) ^ (*sr >> 17)) & UINT32_C(1);
+  *sr = ((*sr << 1) | bit0) & UINT32_C(0x7FFFFF);
+}
+
+/* TEST falling completes one shift with the inverted bit 17 fed back. */
+static void a64_sid_noise_test_shift(uint32_t *sr) {
+  const uint32_t bit0 = ((~*sr) >> 17) & UINT32_C(1);
+  *sr = ((*sr << 1) | bit0) & UINT32_C(0x7FFFFF);
+}
+
 void a64_sid_reset(a64_sid *sid) {
   unsigned voice;
   memset(sid, 0, sizeof(*sid));
@@ -41,7 +66,19 @@ void a64_sid_write(a64_machine *machine, uint8_t reg, uint8_t value) {
                                     ((uint16_t)sid->registers[base + 1U] << 8U));
     } else if (offset == 4U) {
       const uint8_t gate = (uint8_t)(value & 1U);
+      const uint8_t test = (uint8_t)(value & UINT8_C(0x08));
       entry->waveform = (uint8_t)(value & UINT8_C(0xF0));
+      if (test != 0U && entry->test == 0U) {
+        /* TEST rising holds the oscillator at zero and starts the shift
+         * register fade; a bounded TEST pulse avoids the fade entirely. */
+        entry->test = 1U;
+        entry->phase = 0U;
+        entry->noise_pipeline = 0U;
+        entry->noise_reset = UINT16_C(0x8000);
+      } else if (test == 0U && entry->test != 0U) {
+        entry->test = 0U;
+        a64_sid_noise_test_shift(&entry->noise_lfsr);
+      }
       if (gate != entry->gate) {
         entry->gate = gate;
         entry->envelope_stage = gate != 0U ? 1U : 4U;
@@ -64,8 +101,7 @@ void a64_sid_write(a64_machine *machine, uint8_t reg, uint8_t value) {
   sid->registers[reg] = value;
 }
 
-/* 12-bit voice-3 waveform value for the live $D41B read. Noise stays at zero
- * until the per-voice LFSR lands in plan 03. */
+/* 12-bit voice-3 waveform value for the live $D41B read. */
 static uint16_t a64_sid_voice3_dac12(const a64_sid *sid) {
   const a64_sid_voice *voice = &sid->voices[2];
   if ((voice->waveform & UINT8_C(0x10)) != 0U) {
@@ -84,6 +120,9 @@ static uint16_t a64_sid_voice3_dac12(const a64_sid *sid) {
                                       ((uint16_t)(sid->registers[17U] & 0x0FU)
                                        << 8U));
     return (uint16_t)(voice->phase >> 12U) < pulse ? UINT16_C(4095) : 0U;
+  }
+  if ((voice->waveform & UINT8_C(0x80)) != 0U) {
+    return a64_sid_noise12(voice->noise_lfsr);
   }
   return 0U;
 }
@@ -108,7 +147,38 @@ void a64_sid_tick(a64_machine *machine) {
     const uint8_t decay = (uint8_t)(sid->registers[base + 5U] & UINT8_C(0x0F));
     const uint8_t sustain = (uint8_t)(sid->registers[base + 6U] >> 4U);
     const uint16_t sustain_level = (uint16_t)((uint16_t)sustain * UINT16_C(4369));
-    entry->phase = (entry->phase + entry->frequency) & UINT32_C(0x00FFFFFF);
+    if (entry->test != 0U) {
+      /* TEST holds the oscillator at zero while the shift register fades. */
+      if (entry->noise_reset != 0U) {
+        entry->noise_reset--;
+        if (entry->noise_reset == 0U) {
+          const uint32_t faded =
+              (entry->noise_lfsr | UINT32_C(1)) & UINT32_C(0x7FFFFF);
+          entry->noise_lfsr =
+              (faded | (faded << 1)) & UINT32_C(0x7FFFFF);
+          if (entry->noise_lfsr != UINT32_C(0x7FFFFF)) {
+            entry->noise_reset = UINT16_C(0x8000);
+          }
+        }
+      }
+    } else {
+      const uint32_t before = entry->phase;
+      const uint32_t noise_selected =
+          (uint32_t)((entry->waveform & UINT8_C(0x80)) != 0U &&
+                     (entry->waveform & UINT8_C(0x70)) == 0U);
+      entry->phase = (entry->phase + entry->frequency) & UINT32_C(0x00FFFFFF);
+      if ((~before & entry->phase & UINT32_C(0x080000)) != 0U) {
+        /* reSID shifts the noise register two cycles after bit 19 rises. */
+        if (noise_selected != 0U) {
+          entry->noise_pipeline = 2U;
+        }
+      } else if (entry->noise_pipeline != 0U) {
+        entry->noise_pipeline--;
+        if (entry->noise_pipeline == 0U) {
+          a64_sid_noise_clock(&entry->noise_lfsr);
+        }
+      }
+    }
     if (entry->envelope_stage == 1U) {
       const uint32_t next = (uint32_t)entry->envelope + a64_sid_attack_step(entry->attack);
       if (next >= UINT16_MAX) {
@@ -159,8 +229,8 @@ static int32_t a64_sid_voice_sample(const a64_sid *sid, unsigned voice) {
     waveform = (uint16_t)(entry->phase >> 12U) < pulse ? INT32_C(32767)
                                                        : -INT32_C(32768);
   } else if ((entry->waveform & UINT8_C(0x80)) != 0U) {
-    waveform = (entry->phase & UINT32_C(0x00800000)) != 0U ? INT32_C(32767)
-                                                           : -INT32_C(32768);
+    waveform = ((int32_t)a64_sid_noise12(entry->noise_lfsr) << 4) -
+               INT32_C(32768);
   }
   return (waveform * (int32_t)entry->envelope) / INT32_C(65535);
 }

@@ -31,9 +31,9 @@ committed.
 - Probe: an 8 KiB ROML CRT (`C64 CARTRIDGE` header plus one `CHIP` at `$8000`)
   built in the same container shape as the Beacon cartridge. Entry `$8009`.
   Probe CRT SHA-256:
-  `0eaf18fe9872abb8ce60ce0b7432b46bc0e91581520e7adc611c2b1dc95b7b03`.
-- Executed guest program: 76 bytes, SHA-256
-  `a9baf2fd71aa76b33ab32401d600e20f1543d2669f88b602a7f675c9c1a05880`.
+  `0925b8cdc52b354180ff76c7170f820db669f4822ab44c30a3453790e0b0dc34`.
+- Executed guest program: 85 bytes, SHA-256
+  `d5eb8542ff560865676e02c325f476408b83ab9e0c124e357ad341ac7f71900e`.
   The same bytes are loaded at `$E000` by the core witness.
 
 ## Alignment decision
@@ -60,7 +60,8 @@ reproduced.
 
 The ROML probe and the core fixture execute the same instruction byte stream:
 `sei`, `cld`, `ldx #$FF`, `txs`, expose the I/O bank with a write of `$37` to
-`$0001`, write the master volume, pulse TEST and release it, program voice 3
+`$0001`, disable the display, sprites and raster IRQ so the VIC never steals a
+badline, write the master volume, pulse TEST and release it, program voice 3
 for maximum-frequency noise with the gate off, read `$D41B` 256 times into
 `$C000..$C0FF`, write two sentinel bytes at `$C100`, and spin.
 

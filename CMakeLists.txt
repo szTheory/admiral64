@@ -193,6 +193,8 @@ if(BUILD_TESTING)
   set_tests_properties(pal_sid_readback PROPERTIES TIMEOUT 10)
   add_test(NAME pal_sid_mix COMMAND pal_diagnostic_test --sid-mix)
   set_tests_properties(pal_sid_mix PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_sid_noise COMMAND pal_diagnostic_test --sid-noise)
+  set_tests_properties(pal_sid_noise PROPERTIES TIMEOUT 15)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
   set_tests_properties(pal_partition PROPERTIES TIMEOUT 15)
 

@@ -8,6 +8,19 @@
 
 #include "fixtures/nmos_branch_vectors.h"
 
+#if defined(__has_include)
+#if __has_include("fixtures/sid_noise_vector.h")
+#include "fixtures/sid_noise_vector.h"
+#else
+#error "capture the pinned VICE 3.9 $D41B vector: tests/fixtures/sid_noise_vector.h is missing"
+#endif
+#else
+#include "fixtures/sid_noise_vector.h"
+#endif
+#ifndef A64_SID_NOISE_VECTOR_PRESENT
+#error "capture the pinned VICE 3.9 $D41B vector: tests/fixtures/sid_noise_vector.h lacks A64_SID_NOISE_VECTOR_PRESENT"
+#endif
+
 #define FRAME_STRIDE ((size_t)A64_FRAME_WIDTH * 3U)
 #define FRAME_BYTES (FRAME_STRIDE * (size_t)A64_FRAME_HEIGHT)
 
@@ -212,6 +225,9 @@ static int run_timed_bus_probe(uint8_t *payload) {
   if (!require_condition(machine != NULL, "timed bus probe loads")) {
     return 0;
   }
+  /* Badline DMA requires the display enable bit; the authored probe program
+   * leaves the VIC registers at reset state. */
+  a64_bus_write_cpu(machine, 0xD011U, UINT8_C(0x10));
   if (!require_condition(a64_machine_advance_cycles(
                              machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
                              A64_OK,
@@ -1303,6 +1319,108 @@ done:
   return ok;
 }
 
+static int run_sid_noise_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  int16_t audio[1024];
+  int16_t distinct[64];
+  size_t written = 0U;
+  size_t i;
+  size_t distinct_count = 0U;
+  uint64_t nonzero = 0U;
+  int32_t minimum = INT32_MAX;
+  int32_t maximum = INT32_MIN;
+  int sentinel = 0;
+  a64_advance_result result = {0};
+  a64_machine *machine = NULL;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_sid_noise_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "SID noise fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "SID noise machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 50000U) {
+    if (a64_bus_read_cpu(machine, 0xC100U) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, 0xC101U) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "noise probe reaches its $C100 sentinel")) {
+    goto done;
+  }
+  for (i = 0U; i < 256U; ++i) {
+    const uint8_t expected = a64_sid_noise_vector[i];
+    const uint8_t actual = a64_bus_read_cpu(machine, (uint16_t)(0xC000U + i));
+    if (actual != expected) {
+      (void)fprintf(stderr,
+                    "sid_noise: mismatch byte=0x%02zX expected=0x%02X "
+                    "actual=0x%02X\n",
+                    i, expected, actual);
+      (void)require_condition(0, "captured $D41B vector matches");
+      goto done;
+    }
+  }
+  (void)printf("sid_noise: bytes=256 ok\n");
+
+  /* The volume-zero read loop never reaches the noise sample mapping, so feed
+   * the same voice into the audio path now. */
+  a64_bus_write_cpu(machine, 0xD413U, UINT8_C(0x0F)); /* attack/decay */
+  a64_bus_write_cpu(machine, 0xD414U, UINT8_C(0xFF)); /* sustain/release */
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, 0xD412U, UINT8_C(0x81)); /* noise and gate */
+  memset(audio, 0, sizeof(audio));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 audio, sizeof(audio) / sizeof(audio[0]),
+                                 &result) == A64_OK &&
+              result.audio_samples_produced > 0U,
+          "noise audio frame advances")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    const int32_t sample = audio[i];
+    size_t seen;
+    if (sample < minimum) {
+      minimum = sample;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample != 0) {
+      ++nonzero;
+    }
+    for (seen = 0U; seen < distinct_count; ++seen) {
+      if (distinct[seen] == audio[i]) {
+        break;
+      }
+    }
+    if (seen == distinct_count && distinct_count < 64U) {
+      distinct[distinct_count++] = audio[i];
+    }
+  }
+  if (!require_condition(nonzero > 100U && minimum < -5000 &&
+                             maximum > 5000 && distinct_count >= 32U,
+                         "noise sample mapping is non-silent and varied")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  if (ok != 0) {
+    (void)printf("sid_noise: audio=varied result=pass\n");
+  }
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 static int advance_partition(a64_machine *machine, uint64_t cycles,
                              int16_t *pcm, size_t pcm_capacity,
                              size_t *pcm_used, a64_advance_result *out) {
@@ -2208,6 +2326,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--sid-mix") == 0) {
     return run_sid_mix_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-noise") == 0) {
+    return run_sid_noise_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
     const int result = run_partition_test();

@@ -395,7 +395,9 @@ uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address) {
 
 static int is_bad_line(uint16_t raster_line, uint8_t d011) {
   const uint8_t y_scroll = (uint8_t)(d011 & UINT8_C(0x07));
-  return raster_line >= A64_VIC_FIRST_MATRIX_LINE &&
+  /* Badline DMA only runs while the display enable bit is set. */
+  return (d011 & UINT8_C(0x10)) != 0U &&
+         raster_line >= A64_VIC_FIRST_MATRIX_LINE &&
          raster_line <= A64_VIC_LAST_MATRIX_LINE &&
          ((raster_line & UINT16_C(0x0007)) == y_scroll);
 }
