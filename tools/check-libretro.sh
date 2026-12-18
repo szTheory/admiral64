@@ -185,7 +185,17 @@ cmp "$candidate/beacon.crt" /work/beacon-rebuild.crt || {
   exit 1
 }
 crt_before=$(sha256sum < "$candidate/beacon.crt")
-timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt"
+if ! timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt" \
+    > /work/beacon-native.log 2>&1; then
+  cat /work/beacon-native.log
+  printf '%s\n' 'check-libretro: Beacon native test failed' >&2
+  exit 1
+fi
+cat /work/beacon-native.log
+beacon_golden=pass
+if grep -q 'golden comparison skipped' /work/beacon-native.log; then
+  beacon_golden=skipped
+fi
 timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
 timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
 mkdir /work/cartridge-system
@@ -222,6 +232,7 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
     sed 's|  c64gs/|  authored/c64gs/|'
   printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass' 'abi_cartridge_authored=pass' \
     'abi_halt=pass' 'abi_pads=pass'
+  printf 'beacon_golden=%s\n' "$beacon_golden"
 } > "$candidate/BUILD.txt"
 LINUX
 

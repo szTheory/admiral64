@@ -421,8 +421,60 @@ static int cell_color(a64_machine *machine, unsigned row, unsigned column,
   return 0;
 }
 
-static int test_beacon(const char *crt_path) {
-  uint8_t black[3];
+static uint64_t hash_rgb24(const uint8_t *bytes, size_t size) {
+  uint64_t hash = UINT64_C(1469598103934665603);
+  size_t index;
+  for (index = 0U; index < size; ++index) {
+    hash = (hash ^ bytes[index]) * UINT64_C(1099511628211);
+  }
+  return hash;
+}
+
+/* Captured from the detached merge base 2743c4de5d71606bd25756159bb4536990ad56fa
+ * (the v0.3.0 source). beacon.crt sha256
+ * fd7b118424f0def4bff0674dbc65649c176b9a71d41e8fe88537e96bc8667745,
+ * built with ca65/ld65 V2.18 from the authored Beacon source only. */
+static const uint64_t beacon_boot_hashes[3] = {
+    UINT64_C(10869472657324008323),
+    UINT64_C(9679558056969008752),
+    UINT64_C(9679558056969008752),
+};
+/* FNV-1a 64 of the 8192-byte authored ROML at capture time. */
+static const uint64_t beacon_roml_fnv = UINT64_C(14087077975627116433);
+
+static int expect_beacon_boot_frames(a64_machine *machine) {
+  const size_t frame_bytes =
+      (size_t)A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U;
+  uint8_t frame[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
+  int16_t audio[4096];
+  unsigned frame_index;
+  for (frame_index = 0U; frame_index < 3U; ++frame_index) {
+    a64_advance_result result;
+    uint64_t actual;
+    if (!require(a64_machine_advance_av(
+                     machine, A64_PAL_CYCLES_PER_FRAME, audio,
+                     sizeof(audio) / sizeof(audio[0]), &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "a boot frame advances completely") ||
+        !require(a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                                              A64_FRAME_WIDTH * 3U) == A64_OK,
+                 "a boot frame copies as RGB24")) {
+      return 0;
+    }
+    actual = hash_rgb24(frame, frame_bytes);
+    if (!require(actual == beacon_boot_hashes[frame_index],
+                 "the boot frame matches the merge-base capture")) {
+      (void)fprintf(stderr,
+                    "FAIL: boot frame %u hash %llu, expected %llu\n",
+                    frame_index, (unsigned long long)actual,
+                    (unsigned long long)beacon_boot_hashes[frame_index]);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int test_beacon(const char *crt_path) {  uint8_t black[3];
   uint8_t cyan[3];
   uint8_t yellow[3];
   uint8_t white[3];
@@ -458,8 +510,19 @@ static int test_beacon(const char *crt_path) {
   a64_cartridge_firmware_initialize(system, character);
   if (!require(a64_machine_boot_cartridge(&machine, &firmware, container + 80U,
                                           A64_ROML_ROM_BYTES, NULL) == A64_OK,
-               "Beacon boots through the authored KERNAL") ||
-      !require(play_frames(machine, 0U, &heard) &&
+               "Beacon boots through the authored KERNAL")) {
+    goto done;
+  }
+  if (hash_rgb24(container + 80U, A64_ROML_ROM_BYTES) == beacon_roml_fnv) {
+    if (!expect_beacon_boot_frames(machine)) {
+      goto done;
+    }
+  } else {
+    (void)printf(
+        "NOTE: Beacon golden comparison skipped: input ROML differs from the "
+        "capture\n");
+  }
+  if (!require(play_frames(machine, 0U, &heard) &&
                    cell_color(machine, 2U, 17U, 2U, 0U, yellow) &&
                    cell_color(machine, 21U, 22U, 2U, 0U, cyan),
                "title paints its yellow B and the port number") ||
