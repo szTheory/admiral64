@@ -40,7 +40,11 @@
 #define FAULT_BYTES 256U
 #define HASH_SEED UINT64_C(1469598103934665603)
 #define HASH_PRIME UINT64_C(1099511628211)
-#define CRT_BYTES (80U + A64_ROML_ROM_BYTES)
+#define CRT_CHIP_HEADER_BYTES 16U
+#define CRT_BYTES (64U + CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define SECOND_CHIP_OFFSET (64U + CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define CRT_16K_BYTES \
+  (64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 #define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
 
 #define PAD(id) (1U << RETRO_DEVICE_ID_JOYPAD_##id)
@@ -57,6 +61,7 @@ typedef struct outcome {
   int input;
   uint64_t video_hash;
   uint64_t audio_hash;
+  char layout[24];
   char fault[FAULT_BYTES];
 } outcome;
 
@@ -267,6 +272,70 @@ static uint8_t *read_cartridge(const char *path, size_t *size) {
   return bytes;
 }
 
+static uint16_t read_be16(const uint8_t *bytes) {
+  return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
+}
+
+static uint32_t read_be32(const uint8_t *bytes) {
+  return ((uint32_t)bytes[0] << 24U) | ((uint32_t)bytes[1] << 16U) |
+         ((uint32_t)bytes[2] << 8U) | (uint32_t)bytes[3];
+}
+
+/* One CHIP packet header at OFFSET matches the authored shape and loads at
+ * LOAD. Every field is checked against the file length before it is read. */
+static int chip_matches(const uint8_t *bytes, size_t size, size_t offset,
+                        uint16_t load) {
+  const uint8_t *chip;
+  if (size < offset + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + offset;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
+         read_be16(chip + 12U) == load &&
+         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
+}
+
+/* Classify a cartridge from its raw header in the parent, never from the core
+ * log or the child, so a killed child cannot erase or forge the layout. The
+ * order matches the decoder's precedence. */
+static void classify_file(const char *path, char *out, size_t capacity) {
+  static const char signature[] = "C64 CARTRIDGE   ";
+  const char *tag = "refused-header";
+  size_t size = 0U;
+  uint8_t *bytes = read_cartridge(path, &size);
+  if (bytes != NULL && size >= 64U && memcmp(bytes, signature, 16U) == 0 &&
+      read_be32(bytes + 0x10U) == 64U) {
+    const uint8_t exrom = bytes[0x18U];
+    const uint8_t game = bytes[0x19U];
+    if (read_be16(bytes + 0x14U) != UINT16_C(0x0100)) {
+      tag = "refused-version";
+    } else if (exrom == 1U && game == 0U) {
+      tag = "ultimax";
+    } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
+      tag = "refused-mode";
+    } else if (read_be16(bytes + 0x16U) != 0U) {
+      tag = "bank-switched";
+    } else if (exrom == 0U && game == 1U) {
+      tag = size == CRT_BYTES &&
+                    chip_matches(bytes, size, 64U, UINT16_C(0x8000))
+                ? "roml-8k"
+                : "refused-chip";
+    } else {
+      tag = size == CRT_16K_BYTES &&
+                    chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+                    chip_matches(bytes, size, SECOND_CHIP_OFFSET,
+                                 UINT16_C(0xA000))
+                ? "roml-romh-16k"
+                : "refused-chip";
+    }
+  }
+  free(bytes);
+  (void)snprintf(out, capacity, "%s", tag);
+}
+
 /* Cold-load the cartridge and run every frame, either following the schedule
  * or with the pad always released. */
 static int run_pass(const struct retro_game_info *game, unsigned long frames) {
@@ -420,9 +489,9 @@ static void write_row(FILE *results, const char *path, const outcome *result) {
   for (name = name == NULL ? path : name + 1; *name != '\0'; ++name) {
     (void)fputc(*name == '\t' || *name == '\n' ? ' ' : *name, results);
   }
-  (void)fprintf(results, "\t%s\t%s\t%016llx\t%016llx\t%d\t%d\t%d\t%d\t%d\n",
-                rung_names[highest_rung(result)], result->fault,
-                (unsigned long long)result->video_hash,
+  (void)fprintf(results, "\t%s\t%s\t%s\t%016llx\t%016llx\t%d\t%d\t%d\t%d\t%d\n",
+                result->layout, rung_names[highest_rung(result)],
+                result->fault, (unsigned long long)result->video_hash,
                 (unsigned long long)result->audio_hash, result->admitted,
                 result->video, result->nonuniform, result->audio,
                 result->input);
@@ -451,6 +520,23 @@ static void print_counts(const outcome *outcomes, size_t count) {
     }
     (void)printf("fault %s: %zu\n", outcomes[i].fault, total);
   }
+  for (size_t i = 0U; i < count; ++i) {
+    size_t first = i;
+    for (size_t j = 0U; j < i; ++j) {
+      if (strcmp(outcomes[j].layout, outcomes[i].layout) == 0) {
+        first = j;
+        break;
+      }
+    }
+    if (first != i) {
+      continue;
+    }
+    size_t total = 0U;
+    for (size_t j = i; j < count; ++j) {
+      total += strcmp(outcomes[j].layout, outcomes[i].layout) == 0;
+    }
+    (void)printf("layout %s: %zu\n", outcomes[i].layout, total);
+  }
 }
 
 static int sweep(const sweep_options *options) {
@@ -476,10 +562,12 @@ static int sweep(const sweep_options *options) {
     (void)fprintf(stderr, "cartridge_sweep: cannot start the results\n");
     return 2;
   }
-  (void)fprintf(results, "name\trung\tfault\tvideo_hash\taudio_hash\tadmitted\t"
-                         "video\tnonuniform\taudio\tinput\n");
+  (void)fprintf(results, "name\tlayout\trung\tfault\tvideo_hash\taudio_hash\t"
+                         "admitted\tvideo\tnonuniform\taudio\tinput\n");
   for (size_t i = 0U; i < options->count; ++i) {
     sweep_one(options, options->cartridges[i], shared);
+    classify_file(options->cartridges[i], shared->layout,
+                  sizeof(shared->layout));
     outcomes[i] = *shared;
     write_row(results, options->cartridges[i], shared);
     (void)fflush(results);
@@ -557,18 +645,44 @@ static int expect(int condition, const char *description) {
   return condition;
 }
 
-static int row_has(const char *directory, const char *name, const char *rung,
-                   const char *fault, const char *flags) {
+static int row_has(const char *directory, const char *name,
+                   const char *layout, const char *rung, const char *fault,
+                   const char *flags) {
   char row[1024];
   char start[FAULT_BYTES + 128U];
   if (!read_row(directory, name, row, sizeof(row))) {
     return 0;
   }
-  (void)snprintf(start, sizeof(start), "%s\t%s\t%s\t", name, rung, fault);
+  (void)snprintf(start, sizeof(start), "%s\t%s\t%s\t%s\t", name, layout, rung,
+                 fault);
   const size_t length = strlen(row);
   const size_t flag_length = strlen(flags);
   return strncmp(row, start, strlen(start)) == 0 && length > flag_length &&
          strcmp(row + length - flag_length, flags) == 0;
+}
+
+static int row_has_layout(const char *directory, const char *name,
+                          const char *layout) {
+  char row[1024];
+  char start[FAULT_BYTES + 128U];
+  if (!read_row(directory, name, row, sizeof(row))) {
+    return 0;
+  }
+  (void)snprintf(start, sizeof(start), "%s\t%s\t", name, layout);
+  return strncmp(row, start, strlen(start)) == 0;
+}
+
+/* A row whose rung column is anything but "refused". */
+static int row_is_not_refused(const char *directory, const char *name) {
+  char row[1024];
+  const char *first;
+  const char *second;
+  if (!read_row(directory, name, row, sizeof(row))) {
+    return 0;
+  }
+  first = strchr(row, '\t');
+  second = first == NULL ? NULL : strchr(first + 1, '\t');
+  return second != NULL && strncmp(second + 1, "refused\t", 8U) != 0;
 }
 
 static int same_file(const char *first, const char *second) {
@@ -600,7 +714,8 @@ enum {
   EXITS,
   CONTROL_CRASH,
   HALT_CRASH,
-  CASE_COUNT
+  CASE_COUNT,
+  FIXTURE_CASES = 2
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -669,20 +784,66 @@ static int sweep_with_full_results(const sweep_options *options) {
              : -1;
 }
 
+/* Run the committed fixture builder through /bin/sh. No shell string is built,
+ * so a caller directory with spaces stays a single argv element. */
+static int run_fixture_script(const char *script, const char *directory) {
+  int status = 0;
+  (void)fflush(NULL);
+  const pid_t child = fork();
+  if (child == 0) {
+    (void)execl("/bin/sh", "sh", script, directory, (char *)NULL);
+    _exit(127);
+  }
+  return child > 0 && waitpid(child, &status, 0) == child &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static int self_test_cases(const char *core_path, const char *directory) {
+  static const char *const fixture_names[FIXTURE_CASES] = {"normal-8k.crt",
+                                                           "normal-16k.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
-  char *cartridges[CASE_COUNT];
+  char *cartridges[CASE_COUNT + FIXTURE_CASES];
+  char fixtures[PATH_BYTES];
+  char fixtures_again[PATH_BYTES];
+  char fixture_files[FIXTURE_CASES][PATH_BYTES];
+  char fixture_again_files[FIXTURE_CASES][PATH_BYTES];
   char again[PATH_BYTES];
   char first_results[PATH_BYTES + 16U];
   char second_results[PATH_BYTES + 16U];
   int passed = 1;
+#ifdef A64_CARTRIDGE_FIXTURES_SCRIPT
+  const char *const script = A64_CARTRIDGE_FIXTURES_SCRIPT;
+#else
+  const char *const script = "tools/make-cartridge-fixtures.sh";
+#endif
   if (!write_cases(directory)) {
     return expect(0, "authored cartridges are written");
   }
+  (void)snprintf(fixtures, sizeof(fixtures), "%s/fixtures", directory);
+  (void)snprintf(fixtures_again, sizeof(fixtures_again), "%s/fixtures-again",
+                 directory);
+  if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
+                  run_fixture_script(script, fixtures) &&
+                  run_fixture_script(script, fixtures_again),
+              "the fixture script writes both cartridges twice")) {
+    return 0;
+  }
+  for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+    (void)snprintf(fixture_files[i], sizeof(fixture_files[i]), "%s/%s",
+                   fixtures, fixture_names[i]);
+    (void)snprintf(fixture_again_files[i], sizeof(fixture_again_files[i]),
+                   "%s/%s", fixtures_again, fixture_names[i]);
+  }
+  passed &= expect(same_file(fixture_files[0], fixture_again_files[0]) &&
+                       same_file(fixture_files[1], fixture_again_files[1]),
+                   "two runs of the fixture script are byte-identical");
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
                    case_names[i]);
     cartridges[i] = paths[i];
+  }
+  for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+    cartridges[CASE_COUNT + i] = fixture_files[i];
   }
   sweep_options options = {.core_path = core_path,
                            .system_directory = directory,
@@ -690,37 +851,43 @@ static int self_test_cases(const char *core_path, const char *directory) {
                            .timeout = 60UL,
                            .frames = 300UL,
                            .cartridges = cartridges,
-                           .count = CASE_COUNT};
+                           .count = CASE_COUNT + FIXTURE_CASES};
   planted_signal = case_names[SIGNALS];
   planted_status = case_names[EXITS];
   planted_control[0] = case_names[CONTROL_CRASH];
   planted_control[1] = case_names[HALT_CRASH];
   passed &= expect(sweep(&options) == 0, "the authored set is swept");
-  passed &= expect(row_has(directory, "stick.crt", "input", "none",
+  passed &= expect(row_has_layout(directory, "normal-8k.crt", "roml-8k") &&
+                       row_is_not_refused(directory, "normal-8k.crt"),
+                   "the 8 KiB fixture is admitted as roml-8k");
+  passed &= expect(row_has_layout(directory, "normal-16k.crt",
+                                  "roml-romh-16k") &&
+                       row_is_not_refused(directory, "normal-16k.crt"),
+                   "the 16 KiB fixture is admitted as roml-romh-16k");
+  passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
-  passed &= expect(row_has(directory, "animates.crt", "non-uniform", "none",
-                           "\t1\t1\t1\t0\t0"),
+  passed &= expect(row_has(directory, "animates.crt", "roml-8k", "non-uniform",
+                           "none", "\t1\t1\t1\t0\t0"),
                    "a cartridge that only animates does not reach input");
-  passed &= expect(row_has(directory, "halts.crt", "input",
+  passed &= expect(row_has(directory, "halts.crt", "roml-8k", "input",
                            "halted $02@$8035", "\t1\t1\t1\t1\t1"),
                    "a planted halt is reported with opcode and address");
   passed &= expect(
-      row_has(directory, "bad-header.crt", "refused",
-              "refused: header signature is invalid",
-              "\t0\t0\t0\t0\t0"),
+      row_has(directory, "bad-header.crt", "refused-header", "refused",
+              "refused: header signature is invalid", "\t0\t0\t0\t0\t0"),
       "a refused file is reported with the core's reason");
-  passed &= expect(row_has(directory, "crash-signal.crt", "refused", "crash",
-                           "\t0\t0\t0\t0\t0"),
+  passed &= expect(row_has(directory, "crash-signal.crt", "roml-8k", "refused",
+                           "crash", "\t0\t0\t0\t0\t0"),
                    "a child ended by a signal is a crash");
-  passed &= expect(row_has(directory, "crash-status.crt", "refused", "crash",
-                           "\t0\t0\t0\t0\t0"),
+  passed &= expect(row_has(directory, "crash-status.crt", "roml-8k", "refused",
+                           "crash", "\t0\t0\t0\t0\t0"),
                    "a child with a non-zero status is a crash");
 
-  passed &= expect(row_has(directory, "crash-control.crt", "non-uniform",
-                           "crash", "\t1\t1\t1\t0\t0"),
+  passed &= expect(row_has(directory, "crash-control.crt", "roml-8k",
+                           "non-uniform", "crash", "\t1\t1\t1\t0\t0"),
                    "the control pass adds nothing to the row");
-  passed &= expect(row_has(directory, "crash-halted.crt", "audio",
+  passed &= expect(row_has(directory, "crash-halted.crt", "roml-8k", "audio",
                            "halted $02@$8035", "\t1\t1\t1\t1\t0"),
                    "a halt stays the fault when the child is then killed");
 
@@ -781,6 +948,12 @@ static int self_test(const char *core_path) {
   static const char *const created[] = {"c64gs/390852-01.u4",
                                         "c64gs/901225-01.u5",
                                         "c64gs",
+                                        "fixtures/normal-8k.crt",
+                                        "fixtures/normal-16k.crt",
+                                        "fixtures-again/normal-8k.crt",
+                                        "fixtures-again/normal-16k.crt",
+                                        "fixtures",
+                                        "fixtures-again",
                                         "again/results.tsv",
                                         "again",
                                         "results.tsv"};

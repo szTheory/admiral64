@@ -96,6 +96,8 @@ if(A64_BUILD_LIBRETRO)
       target_compile_definitions(cartridge_sweep PRIVATE _DARWIN_C_SOURCE)
     endif()
     target_link_libraries(cartridge_sweep PRIVATE "${CMAKE_DL_LIBS}")
+    target_compile_definitions(cartridge_sweep PRIVATE
+      A64_CARTRIDGE_FIXTURES_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh")
     add_test(NAME cartridge_sweep_selftest
       COMMAND cartridge_sweep --self-test
         "$<TARGET_FILE:admiral64_libretro>")
