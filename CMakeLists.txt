@@ -84,6 +84,9 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME libretro_abi_audio
       COMMAND libretro_abi_test audio "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_audio PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_crt_layout
+      COMMAND libretro_abi_test crt-layout "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_crt_layout PROPERTIES TIMEOUT 45)
     add_executable(cartridge_sweep tests/cartridge_sweep.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"

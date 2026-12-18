@@ -24,6 +24,8 @@
 #define MAX_RELAY_BYTES 512U
 #define KEY_CAPACITY 512U
 #define BEACON_CRT_BYTES (80U + A64_ROML_ROM_BYTES)
+#define CRT_16K_BYTES (64U + 2U * (16U + A64_ROML_ROM_BYTES))
+#define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
 
 typedef struct abi_api {
   unsigned (*api_version)(void);
@@ -1457,6 +1459,35 @@ static void build_halting_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
   memcpy(cartridge + 80U, roml, sizeof(roml));
 }
 
+/* Normal 16 KiB cartridge, EXROM low / GAME low: two 8 KiB ROM CHIP packets
+ * at $8000 and $A000. Screen on, then a loop mirroring $A000 into the border. */
+static void build_normal_16k_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
+  static const uint8_t header[] = {
+      'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
+      'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
+      0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
+      0x00U, 0x00U};
+  static const uint8_t low_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                     0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                     0x80U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t high_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                      0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                      0xA0U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t roml[] = {
+      /* $8000: cold and warm vectors, CBM80 */
+      0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+      /* $8009: screen on, blue background */
+      0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
+      /* $8013: mirror $A000 into the border forever */
+      0xADU, 0x00U, 0xA0U, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+  memset(cartridge, 0, CRT_16K_BYTES);
+  memcpy(cartridge, header, sizeof(header));
+  memcpy(cartridge + 64U, low_chip, sizeof(low_chip));
+  memcpy(cartridge + 80U, roml, sizeof(roml));
+  memcpy(cartridge + SECOND_CHIP_OFFSET, high_chip, sizeof(high_chip));
+  cartridge[SECOND_CHIP_OFFSET + 16U] = 0x02U;
+}
+
 static int fire_until_halt(unsigned expected_messages) {
   unsigned frame;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
@@ -1512,6 +1543,28 @@ static int test_halt(const char *core_path, const char *directory) {
   CHECK(api.load_game(&game) && sounds_before_fire(2U),
         "reloading returns the audio");
   CHECK(fire_until_halt(3U), "a halt after reload is reported again");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+static int test_crt_layout(const char *core_path, const char *directory) {
+  uint8_t cartridge[CRT_16K_BYTES];
+  const struct retro_game_info game = {.path = "normal-16k.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  build_normal_16k_cartridge(cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core");
+  CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
+  CHECK(run_frames(2U), "the 16 KiB session advances two PAL frames");
+  {
+    const uint64_t live = frame_hash();
+    CHECK(run_frames(1U) && frame_hash() == live,
+          "the 16 KiB border loop presents a stable frame");
+  }
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
@@ -1947,6 +2000,9 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "audio") == 0) {
     return run_with_firmware(test_audio, argv[2]) != 0 ? 0 : 1;
   }
+  if (argc == 3 && strcmp(argv[1], "crt-layout") == 0) {
+    return run_with_firmware(test_crt_layout, argv[2]) != 0 ? 0 : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -1976,6 +2032,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
+                  "       libretro_abi_test crt-layout CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n"
                   "       libretro_abi_test emit-halting-cartridge FILE\n");
     return 2;
