@@ -570,11 +570,12 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
     step_sprites(&machine->vic, raster_line);
   }
   /* Sprite DMA steals cycles through the same arbiter as bad lines. Each
-   * active sprite opens a five-cycle BA window and two AEC cycles. The window
-   * base p = (57 + 2n) mod 63 with a three-cycle lead: BA is low at
-   * (p-3 .. p+1) mod 63 and AEC low at p and p+1. The finish-then-stop
-   * contract consumes p-3 as the CPU's final access, which is the first cycle
-   * of this window. Modulo arithmetic lets sprite 3 (p = 0) cross cycle 62 to
+   * active sprite opens a five-cycle BA/AEC window. The window base
+   * p = (57 + 2n) mod 63 with a three-cycle lead: BA and AEC are low for the
+   * whole window at (p-3 .. p+1) mod 63. Candidate B calibration accepts AEC
+   * over the full window (187/439 vs the fresh 189/442), which is within three
+   * cycles of the pinned reference; the narrow AEC shape measured 167/419 and
+   * was rejected. Modulo arithmetic lets sprite 3 (p = 0) cross cycle 62 to
    * cycle 0 without a special case. Gate on the run state, never $D015. */
   {
     uint8_t ba = ba_low;
@@ -588,10 +589,8 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       const uint32_t d = (raster_cycle + 63U - p + 3U) % 63U; /* 0 = BA first */
       if (d < 5U) {
         ba = 1U;
-        sprite_dma = (uint8_t)(sprite_dma | (1U << n));
-      }
-      if (d == 3U || d == 4U) {
         aec = 1U;
+        sprite_dma = (uint8_t)(sprite_dma | (1U << n));
       }
     }
     *sprite_dma_out = sprite_dma;

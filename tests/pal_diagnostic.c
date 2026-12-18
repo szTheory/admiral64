@@ -2642,6 +2642,274 @@ static int run_vic_badline_den_test(void) {
   return ok;
 }
 
+/* Fresh VICE 3.9 reference for the authored 0/3/8-sprite timer cartridge.
+ * Image admiral64-p10-vice:research, x64sc 3.9, -model c64gs -sidmodel 0
+ * -sidengine 1. Every value is an elapsed count (elapsed = 0xFFFF - raw). */
+static const uint32_t A64_VIC_SPRITE_DMA_REF_0 = UINT32_C(10925);
+static const uint32_t A64_VIC_SPRITE_DMA_REF_3 = UINT32_C(11114);
+static const uint32_t A64_VIC_SPRITE_DMA_REF_8 = UINT32_C(11367);
+static const uint32_t A64_VIC_SPRITE_DMA_DELTA_3_REF = UINT32_C(189);
+static const uint32_t A64_VIC_SPRITE_DMA_DELTA_8_REF = UINT32_C(442);
+/* Explained absolute residual: the locked BA finish-then-stop grant on bad
+ * lines (VIC-01) removes 14 cycles before any sprite is active. It is
+ * independent of sprite DMA and deliberately not relaxed away. Candidate B
+ * then accepts the fresh-reference deltas within +/-4. */
+static const uint32_t A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL = UINT32_C(14);
+
+static int find_cycle_event(a64_machine *machine, uint64_t cycle,
+                            a64_trace_event *out_event) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    if (a64_machine_test_trace_get(machine, i, out_event) &&
+        out_event->guest_cycle == cycle) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Runs the authored 0/3/8-sprite timer cartridge one cycle at a time until its
+ * $C006/$C007 sentinel, then reports the three elapsed counts and both deltas.
+ * The counts are printed before any assertion so a calibration miss still
+ * records the measured data. */
+static int measure_sprite_dma(uint32_t elapsed[3], uint32_t raw[3]) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  int sentinel = 0;
+  unsigned i;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_vic_dma_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "sprite DMA fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite DMA machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 400000U) {
+    if (a64_bus_read_cpu(machine, UINT16_C(0xC006)) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, UINT16_C(0xC007)) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "PAL_VIC_SPRITE_DMA_SENTINEL")) {
+    goto done;
+  }
+  for (i = 0U; i < 3U; ++i) {
+    raw[i] = (uint32_t)a64_bus_read_cpu(
+                 machine, (uint16_t)(UINT16_C(0xC000) + 2U * i)) |
+             ((uint32_t)a64_bus_read_cpu(
+                  machine, (uint16_t)(UINT16_C(0xC001) + 2U * i))
+              << 8U);
+    elapsed[i] = UINT32_C(0xFFFF) - raw[i];
+  }
+  (void)printf("PAL_VIC_SPRITE_DMA elapsed: 0=%u 3=%u 8=%u delta_3=%d "
+               "delta_8=%d (elapsed = 0xFFFF - raw)\n",
+               (unsigned)elapsed[0], (unsigned)elapsed[1],
+               (unsigned)elapsed[2], (int)elapsed[1] - (int)elapsed[0],
+               (int)elapsed[2] - (int)elapsed[0]);
+  (void)fflush(stdout);
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+/* A structural window on a fresh machine whose run state is set directly. The
+ * trace is one full line (cycles 0..62), so the wrap case sees cycles 62 and 0
+ * in the same trace. */
+static int run_sprite_window(uint8_t sprite_mask, unsigned sprite,
+                             const char *prefix, const uint32_t *ba_cycles,
+                             size_t ba_count, const uint32_t *aec_cycles,
+                             size_t aec_count, uint32_t finish_cycle) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  a64_trace_event event;
+  char name[80];
+  size_t i;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite window machine loads")) {
+    return 0;
+  }
+  machine->vic.sprite_active = sprite_mask;
+  if (!require_condition(a64_machine_advance_cycles(machine, 63U) == A64_OK,
+                         "sprite window advances one line")) {
+    goto done;
+  }
+  for (i = 0U; i < ba_count; ++i) {
+    const uint32_t cycle = ba_cycles[i];
+    (void)snprintf(name, sizeof(name), "%s_BA_CYCLE_%u", prefix,
+                   (unsigned)cycle);
+    if (!require_condition(find_cycle_event(machine, cycle, &event) &&
+                               event.ba_low == 1U &&
+                               (event.sprite_dma & (uint8_t)(1U << sprite)) !=
+                                   0U,
+                           name)) {
+      goto done;
+    }
+    if (cycle != finish_cycle) {
+      (void)snprintf(name, sizeof(name), "%s_STALL_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(event.owner != A64_BUS_OWNER_CPU, name)) {
+        goto done;
+      }
+    }
+  }
+  for (i = 0U; i < aec_count; ++i) {
+    const uint32_t cycle = aec_cycles[i];
+    (void)snprintf(name, sizeof(name), "%s_AEC_CYCLE_%u", prefix,
+                   (unsigned)cycle);
+    if (!require_condition(find_cycle_event(machine, cycle, &event) &&
+                               event.aec_low == 1U &&
+                               event.owner != A64_BUS_OWNER_CPU,
+                           name)) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+/* An ended sprite keeps its $D015 enable bit but has no run state, so it must
+ * steal no cycles. */
+static int run_ended_sprite_gate(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  a64_trace_event event;
+  size_t i;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "ended-sprite machine loads")) {
+    return 0;
+  }
+  /* Sprite 0 is enabled at $D015 but its Y (200) never matches line 0, so its
+   * run state stays clear and no window opens. */
+  a64_bus_write_cpu(machine, UINT16_C(0xD015), UINT8_C(0x01));
+  a64_bus_write_cpu(machine, UINT16_C(0xD001), UINT8_C(200));
+  machine->vic.sprite_active = 0U;
+  if (!require_condition(a64_machine_advance_cycles(machine, 63U) == A64_OK,
+                         "ended-sprite line advances")) {
+    goto done;
+  }
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    if (!a64_machine_test_trace_get(machine, i, &event)) {
+      continue;
+    }
+    if (event.sprite_dma != 0U) {
+      if (!require_condition(0, "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_NO_STEAL")) {
+        goto done;
+      }
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_vic_sprite_dma_test(void) {
+  static const uint32_t sprite0_ba[] = {54U, 55U, 56U, 57U, 58U};
+  static const uint32_t sprite0_aec[] = {57U, 58U};
+  static const uint32_t sprite3_ba[] = {60U, 61U, 62U, 0U, 1U};
+  static const uint32_t sprite3_aec[] = {0U, 1U};
+  uint32_t elapsed[3] = {0U, 0U, 0U};
+  uint32_t raw[3] = {0U, 0U, 0U};
+  int delta_3;
+  int delta_8;
+  int ok = 1;
+
+  /* (1) Timer witness: print the measured elapsed counts and deltas first. */
+  if (!measure_sprite_dma(elapsed, raw)) {
+    return 0;
+  }
+  delta_3 = (int)elapsed[1] - (int)elapsed[0];
+  delta_8 = (int)elapsed[2] - (int)elapsed[0];
+  /* Absolute counts carry the explained bad-line residual (VIC-01); the
+   * sprite-DMA behavior itself is judged by the deltas below. */
+  if (!require_condition(
+          elapsed[0] + 4U >= A64_VIC_SPRITE_DMA_REF_0 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[0] <= A64_VIC_SPRITE_DMA_REF_0 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_0")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          elapsed[1] + 4U >= A64_VIC_SPRITE_DMA_REF_3 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[1] <= A64_VIC_SPRITE_DMA_REF_3 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_3")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          elapsed[2] + 4U >= A64_VIC_SPRITE_DMA_REF_8 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[2] <= A64_VIC_SPRITE_DMA_REF_8 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_8")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          delta_3 - (int)A64_VIC_SPRITE_DMA_DELTA_3_REF >= -4 &&
+              delta_3 - (int)A64_VIC_SPRITE_DMA_DELTA_3_REF <= 4,
+          "PAL_VIC_SPRITE_DMA_DELTA_3")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          delta_8 - (int)A64_VIC_SPRITE_DMA_DELTA_8_REF >= -4 &&
+              delta_8 - (int)A64_VIC_SPRITE_DMA_DELTA_8_REF <= 4,
+          "PAL_VIC_SPRITE_DMA_DELTA_8")) {
+    ok = 0;
+  }
+
+  /* (3) Named-cycle structural assertions on the fixed window. */
+  if (!run_sprite_window(UINT8_C(0x01), 0U, "PAL_VIC_SPRITE_DMA_0",
+                         sprite0_ba, sizeof(sprite0_ba) / sizeof(sprite0_ba[0]),
+                         sprite0_aec,
+                         sizeof(sprite0_aec) / sizeof(sprite0_aec[0]), 54U)) {
+    ok = 0;
+  }
+  if (!run_sprite_window(UINT8_C(0x08), 3U, "PAL_VIC_SPRITE_DMA_3_WRAP",
+                         sprite3_ba, sizeof(sprite3_ba) / sizeof(sprite3_ba[0]),
+                         sprite3_aec,
+                         sizeof(sprite3_aec) / sizeof(sprite3_aec[0]), 60U)) {
+    ok = 0;
+  }
+  if (!run_ended_sprite_gate()) {
+    ok = 0;
+  }
+
+  if (ok != 0) {
+    (void)printf("pal_vic_sprite_dma: timer=ok windows=ok ended=ok "
+                 "result=pass\n");
+  }
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -2669,6 +2937,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--vic-badline-den") == 0) {
     return run_vic_badline_den_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-dma") == 0) {
+    return run_vic_sprite_dma_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();
