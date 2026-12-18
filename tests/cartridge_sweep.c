@@ -999,7 +999,7 @@ static int self_test(const char *core_path) {
     return 1;
   }
   (void)snprintf(path, sizeof(path), "%s/c64gs", directory);
-  a64_cartridge_firmware_initialize(system, character);
+  a64_cartridge_firmware_initialize_text(system, character);
   const int passed =
       mkdir(path, 0700) == 0 &&
       write_file(path, "390852-01.u4", system, sizeof(system)) &&

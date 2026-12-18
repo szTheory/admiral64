@@ -42,7 +42,7 @@ static inline void a64_cartridge_firmware_initialize_text(uint8_t *system,
       0x85U, 0x04U,            /* STA $04 */
       0x68U,                   /* PLA */
       0xC9U, 0x40U,            /* CMP #$40 */
-      0x90U, 0x02U,            /* BCC past the subtract */
+      0x90U, 0x03U,            /* BCC past SEC/SBC to STA ($04),Y */
       0x38U,                   /* SEC */
       0xE9U, 0x40U,            /* SBC #$40 */
       0x91U, 0x04U,            /* STA ($04),Y */
