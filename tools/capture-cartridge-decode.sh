@@ -227,7 +227,10 @@ if [ "$MODE" = '--check' ]; then
   FRESH="$TASK_ROOT/cartridge_decode.h"
   emit_header >"$FRESH"
   if ! cmp -s "$FRESH" "$COMMITTED"; then
-    diff -u "$COMMITTED" "$FRESH" >&2 || :
+    # Relative labels only: the diff is a diagnostic, and a maintainer's
+    # absolute checkout path must not reach a log.
+    diff -u --label tests/fixtures/cartridge_decode.h \
+      --label 'fresh capture' "$COMMITTED" "$FRESH" >&2 || :
     fail 'the fresh capture differs from tests/fixtures/cartridge_decode.h'
   fi
   printf 'cartridge_decode=pass\n'
