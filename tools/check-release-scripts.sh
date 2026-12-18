@@ -1839,8 +1839,10 @@ case_doc_claims() {
       'frame-latched DEN' 'raster line $30' 'sprite DMA'; do
     grep -qF -- "$phrase" "$readme" || die "the bundle README lacks $phrase"
   done
-  for limit in 'unexpanded single-colour sprites' 'no sprite collisions' \
-      'no SID filter' 'combined waveforms unmodelled' 'simplified envelope'; do
+  for limit in 'unexpanded single-colour sprites' \
+      'sprite collisions are latched in $D01E' 'raise no interrupt' \
+      '$D01F is not modelled' 'no SID filter' 'combined waveforms unmodelled' \
+      'simplified envelope'; do
     grep -qF -- "$limit" "$readme" || die "the bundle README lacks the limit: $limit"
   done
   if grep -rniE 'sprite DMA (stops|stopping|stop) the CPU|bad lines? (ignore|ignores|ignored|ignoring) display' \

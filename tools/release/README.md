@@ -38,7 +38,7 @@ changes:
 The remaining limits are:
 
 - unexpanded single-colour sprites;
-- no sprite collisions;
+- sprite collisions are latched in $D01E but raise no interrupt, and $D01F is not modelled;
 - no SID filter;
 - combined waveforms unmodelled;
 - a simplified envelope.
