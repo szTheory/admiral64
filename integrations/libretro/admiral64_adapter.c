@@ -1075,7 +1075,7 @@ bool retro_load_game(const struct retro_game_info *game) {
     if (status != A64_OK) {
       if (diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE) {
         a64_report(RETRO_LOG_ERROR,
-                   "admiral64: CRT refused: machine rejected the decoded cartridge image\n");
+                   "admiral64: CRT refused: machine rejected ROML vector or autostart signature\n");
       } else if (diagnostic.issue != A64_FIRMWARE_ISSUE_NONE) {
         a64_report(RETRO_LOG_ERROR,
                    "admiral64: CRT boot failed: %s firmware: %s\n",
