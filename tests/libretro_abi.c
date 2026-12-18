@@ -26,6 +26,7 @@
 #define BEACON_CRT_BYTES (80U + A64_ROML_ROM_BYTES)
 #define CRT_16K_BYTES (64U + 2U * (16U + A64_ROML_ROM_BYTES))
 #define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
+#define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
   unsigned (*api_version)(void);
@@ -1321,7 +1322,7 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
       {0x13U, 0x3FU, "header size"},
       {0x15U, 1U, "version 1.0"},
       {0x17U, 15U, "type 0"},
-      {0x19U, 0U, "GAME high"},
+      {0x19U, 0U, "exactly two ROM CHIP packets"},
       {64U, 'X', "ROM CHIP"},
       {0x4BU, 1U, "bank 0"},
       {0x4CU, 0xA0U, "load at"},
@@ -1551,20 +1552,88 @@ static int test_halt(const char *core_path, const char *directory) {
 }
 
 static int test_crt_layout(const char *core_path, const char *directory) {
+  /* One single- or double-field mutation per unsupported layout, each named
+   * by its own refusal. The legacy mode string stays reachable for its real
+   * cause.
+   */
+  static const struct {
+    size_t offset;
+    uint8_t value;
+    size_t second_offset;
+    uint8_t second_value;
+    size_t size;
+    const char *error;
+  } invalid[] = {
+      {0x19U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires EXROM low and GAME low"},
+      {NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
+       "16 KiB mode requires exactly two ROM CHIP packets"},
+      {SECOND_CHIP_OFFSET + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires the high ROM CHIP at $A000"},
+      {SECOND_CHIP_OFFSET + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
+      {0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax cartridges are not supported"},
+      {0x17U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "bank-switched cartridge hardware types are not supported"},
+      {0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
+       "normal 8 KiB mode requires EXROM low and GAME high"},
+      {NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
+       "expected two ROM CHIP packets and no trailing data"},
+  };
+  const size_t case_count = sizeof(invalid) / sizeof(invalid[0]);
   uint8_t cartridge[CRT_16K_BYTES];
+  uint8_t mutated[CRT_16K_BYTES + 1U];
+  char messages[sizeof(invalid) / sizeof(invalid[0])][256];
+  struct retro_game_info bad = {
+      .path = "layout.crt", .data = mutated, .size = CRT_16K_BYTES};
   const struct retro_game_info game = {.path = "normal-16k.crt",
                                        .data = cartridge,
                                        .size = sizeof(cartridge)};
+  uint64_t live;
   build_normal_16k_cartridge(cartridge);
   CHECK(load_api(core_path) && initialize_frontend(directory),
         "frontend initializes the core");
   CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
   CHECK(run_frames(2U), "the 16 KiB session advances two PAL frames");
-  {
-    const uint64_t live = frame_hash();
-    CHECK(run_frames(1U) && frame_hash() == live,
-          "the 16 KiB border loop presents a stable frame");
+  live = frame_hash();
+  CHECK(run_frames(1U) && frame_hash() == live,
+        "the 16 KiB border loop presents a stable frame");
+  memcpy(mutated, cartridge, sizeof(cartridge));
+  mutated[CRT_16K_BYTES] = 0U;
+  for (size_t i = 0U; i < case_count; ++i) {
+    if (invalid[i].offset != NO_OFFSET) {
+      mutated[invalid[i].offset] = invalid[i].value;
+    }
+    if (invalid[i].second_offset != NO_OFFSET) {
+      mutated[invalid[i].second_offset] = invalid[i].second_value;
+    }
+    bad.size = invalid[i].size;
+    CHECK(cartridge_refuses(&bad, invalid[i].error), invalid[i].error);
+    (void)snprintf(messages[i], sizeof(messages[i]), "%s", last_core_error);
+    if (invalid[i].offset != NO_OFFSET) {
+      mutated[invalid[i].offset] = cartridge[invalid[i].offset];
+    }
+    if (invalid[i].second_offset != NO_OFFSET) {
+      mutated[invalid[i].second_offset] = cartridge[invalid[i].second_offset];
+    }
   }
+  {
+    int distinct = 1;
+    for (size_t i = 0U; i < case_count; ++i) {
+      if (messages[i][0] == '\0') {
+        distinct = 0;
+      }
+      for (size_t j = i + 1U; j < case_count; ++j) {
+        if (strcmp(messages[i], messages[j]) == 0) {
+          distinct = 0;
+        }
+      }
+    }
+    CHECK(distinct, "every refusal names a distinct, non-empty cause");
+  }
+  CHECK(run_frames(1U) && frame_hash() == live,
+        "the refused loads leave the 16 KiB session playable");
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
