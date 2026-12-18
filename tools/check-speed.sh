@@ -282,6 +282,32 @@ land_file() {
     fail "could not replace $target_file"
 }
 
+# require_source_provenance ROOT: print the revision whose tree the accepted
+# values describe. The revision is provenance the gate and the release
+# checklist rely on, so refuse a source tree git cannot vouch for: it must be a
+# checkout with no uncommitted tracked changes outside the baseline file and no
+# untracked source under the compile roots.
+require_source_provenance() {
+  root=$1
+  git -C "$root" rev-parse --is-inside-work-tree > /dev/null 2>&1 ||
+    fail "source root $root is not a git checkout; cannot record an honest revision"
+  dirty=$(git -C "$root" status --porcelain --untracked-files=no -- . \
+    ':(exclude)tools/speed-baseline.txt') ||
+    fail "could not read the status of $root"
+  if [ -n "$dirty" ]; then
+    printf '%s\n' "$dirty" | sed 's/^/  /' >&2
+    fail "source root $root has uncommitted tracked changes; commit them before recording accepted values"
+  fi
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- \
+    src include tests) ||
+    fail "could not list untracked sources under $root"
+  if [ -n "$untracked" ]; then
+    printf '%s\n' "$untracked" | sed 's/^/  /' >&2
+    fail "source root $root has untracked sources; commit them before recording accepted values"
+  fi
+  git -C "$root" rev-parse HEAD
+}
+
 host_provenance() {
   printf '%s %s' "$(uname -s)" "$(uname -m)"
 }
@@ -338,12 +364,12 @@ record_head() {
   source_root=${A64_SPEED_SOURCE_ROOT:-$PROJECT_ROOT}
   [ -f "$source_root/tests/core_speed.c" ] ||
     fail "source root $source_root lacks tests/core_speed.c"
+  revision=$(require_source_provenance "$source_root") || exit 1
   executable="$TASK_ROOT/head-core_speed"
   compile_source "$source_root" "$executable" "$TASK_ROOT/compile.log" \
     "$PLATFORM_DEFINE" || fail 'head harness failed to compile'
   rt=$(measure_median "$executable" "$TASK_ROOT/head") ||
     fail 'head harness did not pass'
-  revision=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
   instructions=$(metric_value "$TASK_ROOT/head.$SAMPLES.out" instructions)
   require_integer accepted_instructions_per_frame "$instructions" || exit 1
   require_integer accepted_rt_multiple "$rt" || exit 1
