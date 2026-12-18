@@ -104,6 +104,10 @@ static const char *planted_status;
  * has observed sound. */
 static const char *planted_control[2];
 static int planted_in_control;
+/* Set only by the self-test: a cartridge whose classified layout is
+ * deliberately wrong, proving the layout assertion reads the classifier. */
+static const char *planted_layout_name;
+static const char *planted_layout;
 
 static void log_callback(enum retro_log_level level, const char *format, ...) {
   if (level == RETRO_LOG_ERROR) {
@@ -303,9 +307,11 @@ static int chip_matches(const uint8_t *bytes, size_t size, size_t offset,
  * order matches the decoder's precedence. */
 static void classify_file(const char *path, char *out, size_t capacity) {
   static const char signature[] = "C64 CARTRIDGE   ";
+  const char *name = strrchr(path, '/');
   const char *tag = "refused-header";
   size_t size = 0U;
   uint8_t *bytes = read_cartridge(path, &size);
+  name = name == NULL ? path : name + 1;
   if (bytes != NULL && size >= 64U && memcmp(bytes, signature, 16U) == 0 &&
       read_be32(bytes + 0x10U) == 64U) {
     const uint8_t exrom = bytes[0x18U];
@@ -333,6 +339,10 @@ static void classify_file(const char *path, char *out, size_t capacity) {
     }
   }
   free(bytes);
+  if (planted_layout_name != NULL && planted_layout != NULL &&
+      strcmp(name, planted_layout_name) == 0) {
+    tag = planted_layout;
+  }
   (void)snprintf(out, capacity, "%s", tag);
 }
 
@@ -807,6 +817,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   char fixtures_again[PATH_BYTES];
   char fixture_files[FIXTURE_CASES][PATH_BYTES];
   char fixture_again_files[FIXTURE_CASES][PATH_BYTES];
+  char planted[PATH_BYTES];
   char again[PATH_BYTES];
   char first_results[PATH_BYTES + 16U];
   char second_results[PATH_BYTES + 16U];
@@ -901,6 +912,21 @@ static int self_test_cases(const char *core_path, const char *directory) {
                        same_file(first_results, second_results),
                    "two runs of one set give identical results");
 
+  /* A planted wrong label must appear in the row and make the true-layout
+   * assertion false, proving the classifier output is load-bearing. */
+  planted_layout_name = "normal-16k.crt";
+  planted_layout = "roml-8k";
+  (void)snprintf(planted, sizeof(planted), "%s/planted", directory);
+  options.out_directory = planted;
+  passed &= expect(mkdir(planted, 0700) == 0 && sweep(&options) == 0 &&
+                       row_has_layout(planted, "normal-16k.crt", "roml-8k") &&
+                       !row_has_layout(planted, "normal-16k.crt",
+                                       "roml-romh-16k"),
+                   "a planted wrong layout is visible and fails the assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
   char *const slow[] = {cartridges[STICK], cartridges[BAD_SIGNATURE]};
   options.cartridges = slow;
   options.count = ARRAY_LENGTH(slow);
@@ -954,6 +980,8 @@ static int self_test(const char *core_path) {
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures",
                                         "fixtures-again",
+                                        "planted/results.tsv",
+                                        "planted",
                                         "again/results.tsv",
                                         "again",
                                         "results.tsv"};
