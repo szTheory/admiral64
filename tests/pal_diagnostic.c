@@ -2494,6 +2494,38 @@ static int den_any_bad_event(a64_machine *machine, uint64_t from_cycle,
   return require_condition(0, name);
 }
 
+/* Steps through raster cycles 1..62 of the line the machine is positioned one
+ * cycle into (see advance_to_line) and asserts the full bad-line bus window:
+ * BA low across 12..54 and AEC low across 15..54. Reads the live cycle trace so
+ * it works after the one-frame trace buffer has filled. */
+static int observe_full_bad_line(a64_machine *machine, const char *prefix) {
+  static const uint32_t first_ba = 12U;
+  static const uint32_t first_aec = 15U;
+  static const uint32_t last = 54U;
+  char name[96];
+  uint32_t cycle;
+  for (cycle = 1U; cycle <= 62U; ++cycle) {
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      return 0;
+    }
+    if (cycle >= first_ba && cycle <= last) {
+      (void)snprintf(name, sizeof(name), "%s_BA_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(machine->current_trace.ba_low == 1U, name)) {
+        return 0;
+      }
+    }
+    if (cycle >= first_aec && cycle <= last) {
+      (void)snprintf(name, sizeof(name), "%s_AEC_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(machine->current_trace.aec_low == 1U, name)) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
 /* Measures the authored display-off timer-A loop and prints the elapsed count
  * before any DEN case runs, so a pre-change run still reports the number when a
  * DEN case fails. The guest stores the raw $DC04/$DC05 pair; elapsed is always
@@ -2553,7 +2585,7 @@ static void make_den_idle_payload(uint8_t *payload) {
   (void)a64_sid_idle_generate(payload, A64_DIAGNOSTIC_PAYLOAD_BYTES, &written);
 }
 
-/* The three DEN cases. The idle guest only executes JMP $E000, so the host
+/* The four DEN cases. The idle guest only executes JMP $E000, so the host
  * writes to $D011 are the only display-enable changes. */
 static int run_vic_badline_den_test(void) {
   uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
@@ -2636,8 +2668,52 @@ static int run_vic_badline_den_test(void) {
     a64_machine_destroy(&machine);
   }
 
+  /* Case 4: DEN set after the line-$30 sample point (raster cycle 1). The
+   * latch stays clear for this frame, so no partial bad line opens, and the
+   * write only takes effect at the next frame's line $30: line $38 of the next
+   * frame runs a full bad line. */
+  {
+    a64_machine *machine = load_machine(payload);
+    uint64_t write_cycle = 0U;
+    if (!require_condition(machine != NULL, "DEN late-cycle machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x30U),
+                           "PAL_VIC_DEN_LATE_CYCLE_ADVANCE_LINE_30")) {
+      ok = 0;
+    } else if (!require_condition(
+                   a64_machine_advance_cycles(machine, 19U) == A64_OK,
+                   "PAL_VIC_DEN_LATE_CYCLE_ADVANCE_CYCLE_20")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      write_cycle = a64_machine_guest_cycles(machine);
+      if (!require_condition(machine->vic.den_latched == 0U,
+                             "PAL_VIC_DEN_LATE_CYCLE_LATCH_CLEAR")) {
+        ok = 0;
+      } else if (!require_condition(advance_to_frame_end(machine),
+                                    "PAL_VIC_DEN_LATE_CYCLE_FRAME_ADVANCES")) {
+        ok = 0;
+      } else if (den_no_bad_events(
+                     machine, write_cycle,
+                     "PAL_VIC_DEN_LATE_CYCLE_NO_PARTIAL_BAD_LINE") == 0) {
+        ok = 0;
+      } else if (!require_condition(advance_to_line(machine, 0x38U),
+                                    "PAL_VIC_DEN_NEXT_FRAME_LINE_38")) {
+        ok = 0;
+      } else if (!require_condition(machine->vic.den_latched == 1U,
+                                    "PAL_VIC_DEN_NEXT_FRAME_LATCH_SET")) {
+        ok = 0;
+      } else if (!observe_full_bad_line(machine,
+                                        "PAL_VIC_DEN_NEXT_FRAME_LINE_38")) {
+        ok = 0;
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
   if (ok != 0) {
-    (void)printf("pal_vic_badline_den: den_cases=3 display_off=ok result=pass\n");
+    (void)printf("pal_vic_badline_den: den_cases=4 display_off=ok result=pass\n");
   }
   return ok;
 }

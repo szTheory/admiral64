@@ -515,10 +515,12 @@ static uint8_t vic_cycle(a64_machine *machine, uint16_t raster_line,
       A64_DISPLAY_FIRST_RASTER - A64_DISPLAY_Y;
   const uint32_t first_crop_cycle =
       A64_VIC_BAD_LINE_AEC_FIRST - A64_DISPLAY_X / 8U;
-  /* DEN has exactly one sample point per frame: raster line $30. Every later
-   * line reads the latch, so a mid-frame $D011 change cannot re-gate bad
-   * lines until the next frame. */
-  if (raster_line == UINT16_C(0x0030) &&
+  /* DEN has exactly one sample point per frame: raster cycle 1 of line $30.
+   * Sampling a single fixed cycle makes a bad line all-or-nothing — a write
+   * later on line $30 cannot open a partial window or affect this frame — and
+   * every later line reads the latch, so a mid-frame $D011 change cannot
+   * re-gate bad lines until the next frame. */
+  if (raster_line == UINT16_C(0x0030) && raster_cycle == UINT16_C(1) &&
       (machine->vic.registers[0x11U] & UINT8_C(0x10)) != 0U) {
     machine->vic.den_latched = 1U;
   }
@@ -1356,7 +1358,7 @@ static void machine_cycle(a64_machine *machine, int16_t *audio,
   if (machine->frame_cycle == 0U && machine->guest_cycles != 0U) {
     clear_frame(machine);
     memset(machine->vic.matrix, 0, sizeof(machine->vic.matrix));
-    machine->vic.den_latched = 0U; /* Sampled again on line $30. */
+    machine->vic.den_latched = 0U; /* Sampled again at line $30 cycle 1. */
   }
   machine->vic.raster_line = raster_line;
   machine->current_trace = (a64_trace_event){
