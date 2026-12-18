@@ -24,6 +24,12 @@
 #define FRAME_STRIDE ((size_t)A64_FRAME_WIDTH * 3U)
 #define FRAME_BYTES (FRAME_STRIDE * (size_t)A64_FRAME_HEIGHT)
 
+/* One PAL frame of the authored diagnostic firmware retires exactly this many
+ * instructions. The value is pinned so a placement change that skips, doubles
+ * or delays the increment fails the native witness. Captured once from a
+ * correct single-frame run in Debug and Release, which agree. */
+static const uint64_t A64_DIAGNOSTIC_INSTRUCTIONS_PER_FRAME = UINT64_C(4815);
+
 static int require_condition(int condition, const char *name) {
   if (!condition) {
     (void)fprintf(stderr, "FAIL: %s\n", name);
@@ -169,6 +175,82 @@ static a64_machine *load_machine(const uint8_t *payload) {
     return NULL;
   }
   return machine;
+}
+
+/* One PAL frame of authored firmware retires a deterministic, non-zero number
+ * of instructions. Two independent machines must agree, the count may never
+ * exceed the guest cycles it took, it must equal the pinned value, and a reset
+ * must clear it. The counter is reachable only through the private header. */
+static int run_instruction_retire_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *first = NULL;
+  a64_machine *second = NULL;
+  uint64_t first_count;
+  uint64_t second_count;
+  uint64_t guest_cycles;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "instruction-retire fixture generation succeeds")) {
+    return 0;
+  }
+  first = load_machine(payload);
+  second = load_machine(payload);
+  if (!require_condition(first != NULL && second != NULL,
+                         "two independent instruction-retire machines load")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_cycles(first,
+                                     (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                  A64_OK &&
+              a64_machine_advance_cycles(
+                  second, (uint64_t)A64_PAL_CYCLES_PER_FRAME) == A64_OK,
+          "both instruction-retire machines run one PAL frame")) {
+    goto done;
+  }
+  guest_cycles = a64_machine_guest_cycles(first);
+  first_count = a64_machine_test_instructions_retired(first);
+  second_count = a64_machine_test_instructions_retired(second);
+  if (!require_condition(first_count > 0U,
+                         "one PAL frame retires a non-zero instruction count")) {
+    goto done;
+  }
+  if (!require_condition(
+          first_count <= guest_cycles,
+          "instruction count never exceeds the guest cycles it took")) {
+    goto done;
+  }
+  if (!require_condition(
+          second_count == first_count,
+          "two independent machines retire the same count")) {
+    goto done;
+  }
+  if (!require_condition(first_count == A64_DIAGNOSTIC_INSTRUCTIONS_PER_FRAME,
+                         "instruction count matches the pinned per-frame value")) {
+    (void)fprintf(stderr, "observed instructions=%llu guest_cycles=%llu\n",
+                  (unsigned long long)first_count,
+                  (unsigned long long)guest_cycles);
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_reset(first) == A64_OK &&
+              a64_machine_test_instructions_retired(first) == 0U,
+          "machine reset clears the retired-instruction counter")) {
+    goto done;
+  }
+  (void)printf("pal_instruction_retire: instructions=%llu guest_cycles=%llu "
+               "result=pass\n",
+               (unsigned long long)first_count,
+               (unsigned long long)guest_cycles);
+  ok = 1;
+done:
+  a64_machine_destroy(&second);
+  a64_machine_destroy(&first);
+  return ok;
 }
 
 static int trace_has(a64_machine *machine, uint16_t address, uint8_t phase,
@@ -3064,6 +3146,9 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
     const int result = run_partition_test();
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--instruction-retire") == 0) {
+    return run_instruction_retire_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cpu-branch") == 0) {
     return run_nmos_branch_vectors() ? 0 : 1;

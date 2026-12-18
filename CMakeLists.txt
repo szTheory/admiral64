@@ -205,6 +205,9 @@ if(BUILD_TESTING)
   set_tests_properties(pal_sid_noise PROPERTIES TIMEOUT 15)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
   set_tests_properties(pal_partition PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_instruction_retire
+    COMMAND pal_diagnostic_test --instruction-retire)
+  set_tests_properties(pal_instruction_retire PROPERTIES TIMEOUT 10)
 
   add_executable(open_firmware_test tests/open_firmware.c)
   target_include_directories(open_firmware_test PRIVATE

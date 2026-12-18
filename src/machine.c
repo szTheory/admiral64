@@ -1284,6 +1284,7 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->prg_loaded = 0U;
   machine->cpu_halt_trace = (a64_trace_event){0};
   machine->guest_cycles = 0U;
+  machine->instructions_retired = 0U;
   machine->frame_cycle = 0U;
   machine->audio_phase = 0U;
   machine->current_input = (a64_input_state){
@@ -1620,4 +1621,8 @@ int a64_machine_test_trace_get(const a64_machine *machine, size_t index,
   }
   *out_event = machine->trace[index];
   return 1;
+}
+
+uint64_t a64_machine_test_instructions_retired(const a64_machine *machine) {
+  return machine == NULL ? 0U : machine->instructions_retired;
 }

@@ -227,6 +227,7 @@ struct a64_machine {
   uint8_t palette[16][3];
   a64_sid sid;
   uint64_t guest_cycles;
+  uint64_t instructions_retired;
   uint32_t frame_cycle;
   uint64_t cpu_halt_cycle;
   uint8_t cpu_halt_observed;
@@ -267,5 +268,6 @@ void a64_machine_trace_commit(a64_machine *machine);
 size_t a64_machine_test_trace_count(const a64_machine *machine);
 int a64_machine_test_trace_get(const a64_machine *machine, size_t index,
                                a64_trace_event *out_event);
+uint64_t a64_machine_test_instructions_retired(const a64_machine *machine);
 
 #endif

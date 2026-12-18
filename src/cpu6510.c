@@ -648,6 +648,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->opcode = value;
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
       decode_opcode(cpu);
+      ++machine->instructions_retired;
     }
     break;
   case A64_CPU_IMMEDIATE:
