@@ -36,7 +36,33 @@ it names creates a tag, a release or an upload.
    is green. It needs the revision to be pushed, which is a separate decision
    and is not run by any script here.
 
-4. **Candidate and archive.** Build the candidate and archive, then read the
+4. **libfuturo and speed gates.** The hosted `libfuturo` job is the primary
+   gate: it clones the pinned `v0.4.0` SDK and Nesturbator revisions and runs
+   the consumer with its fingerprint control. Run the same gate locally when
+   the pinned clone is reachable; the CI job remains the primary evidence and
+   this run is the offline fallback.
+
+   ```sh
+   tools/check-libfuturo.sh --fingerprint-control
+   ```
+
+   Ends with a `check-libfuturo:` line whose `result=pass` follows
+   `fingerprint_restored=`. The hosted `speed` job runs the same-host gate and
+   its planted slowdown; run both locally:
+
+   ```sh
+   tools/check-speed.sh
+   tools/check-speed-mutant.sh
+   ```
+
+   Each ends with a `result=pass` line naming its thresholds:
+   `check-speed: baseline_revision=38c78d7e48bac74c71dd72760b69787d46f26ee5 ... rt_floor_percent=80 ipf_tolerance_percent=10 result=pass`
+   and `check-speed-mutant: ... witness=rt-floor result=pass`. The speed gate
+   records a same-host real-time ratio and a deterministic instructions-per-frame
+   value against the committed baseline; it does not claim absolute performance
+   on every host.
+
+5. **Candidate and archive.** Build the candidate and archive, then read the
    identities from the archive.
 
    ```sh
@@ -47,7 +73,7 @@ it names creates a tag, a release or an upload.
    Record `candidate_manifest`, `candidate_source_revision`, `core_sha256` and
    `beacon_crt_sha256`, and note `packaging_revision`.
 
-5. **macOS, Windows and Linux.** Pull requests are gated on Linux only, so a
+6. **macOS, Windows and Linux.** Pull requests are gated on Linux only, so a
    release needs its own platforms run for `candidate_source_revision`. Start
    one on a pushed branch or tag that points at that revision, wait for it to
    finish, and then ask for the receipt. Pushing that ref is a separate
@@ -70,7 +96,7 @@ it names creates a tag, a release or an upload.
    `platforms-macos` gates it here. Its ROM-dependent tests run only locally,
    through `tools/check-open-inputs.sh --desktop`.
 
-6. **Archive digest against the evidence record.** Read the archive SHA-256
+7. **Archive digest against the evidence record.** Read the archive SHA-256
    from the `.sha256` file, not from `PROVENANCE.txt`, and compare it with the
    archive SHA-256 in the evidence record.
 
@@ -84,7 +110,7 @@ it names creates a tag, a release or an upload.
    `beacon.crt`, `install.sh` or `rollback.sh`), qualify again. Otherwise record
    that the archive was rewrapped.
 
-7. **Build inputs since the candidate.** Compare the candidate's source
+8. **Build inputs since the candidate.** Compare the candidate's source
    revision with HEAD over the build inputs.
 
    ```sh
@@ -95,14 +121,14 @@ it names creates a tag, a release or an upload.
    the [replay](deck-qualification.md#11-replay-a-later-candidate) or a new
    physical session. No difference means a rewrap keeps the receipts.
 
-8. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
+9. **Rights and notices.** `tools/release/RIGHTS.md` states no item that
    awaits an owner decision, and the notices are in the archive listing.
 
    ```sh
    tar -tzf dist/admiral64-v0.3.0-linux-x86_64.tar.gz
    ```
 
-9. **Receipts against the candidate.** Validate the stock and Deck receipts before the gate.
+10. **Receipts against the candidate.** Validate the stock and Deck receipts before the gate.
 
    ```sh
    tools/check-promotion.sh --check-receipt stock .local/receipts/c64gs-stock-MANIFEST.txt .local/c64gs-candidate
@@ -112,7 +138,7 @@ it names creates a tag, a release or an upload.
    Each prints `receipt accepted`. To reuse an earlier physical Deck session,
    check `replay .local/receipts/replay-MANIFEST.txt` here in place of `deck`.
 
-10. **Final archive gate.** Run it on the final archive with the three receipts.
+11. **Final archive gate.** Run it on the final archive with the three receipts.
 
    ```sh
    tools/check-promotion.sh dist/admiral64-v0.3.0-linux-x86_64.tar.gz \
@@ -126,7 +152,7 @@ it names creates a tag, a release or an upload.
    the receipt carried forward. Scripted input and PCM do not prove audible
    speakers or a physical pad; only that carried observation does.
 
-11. **Release notes.** List the evidence: the core and cartridge digests, the
+12. **Release notes.** List the evidence: the core and cartridge digests, the
     ES-DE and RetroArch versions, the receipt dates and the platforms run ID. If
     the physical Deck observation was carried forward, say so and name the
     candidate it was made on. Label the release experimental.

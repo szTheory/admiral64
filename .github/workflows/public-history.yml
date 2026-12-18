@@ -20,7 +20,7 @@ jobs:
   # anything but success fails it.
   ci-required:
     name: ci-required
-    needs: [private-paths, beacon-authored, pal-native]
+    needs: [private-paths, beacon-authored, libfuturo, speed, pal-native]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -86,6 +86,31 @@ jobs:
             dist/admiral64-v*-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7
+
+  libfuturo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Consume the pinned libfuturo SDK with its fingerprint control
+        run: tools/check-libfuturo.sh --fingerprint-control
+
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The gate stages the merge-base baseline from git history.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate the same-host real-time multiple and instructions per frame
+        run: tools/check-speed.sh
+      - name: Prove the gate fails a planted slowdown
+        run: tools/check-speed-mutant.sh
 
   pal-native:
     runs-on: ubuntu-latest

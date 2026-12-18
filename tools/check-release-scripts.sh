@@ -1083,6 +1083,35 @@ case_ci_required_block_list() {
   refuses 1 'job two is missing' "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
 }
 
+# The real workflow gates libfuturo and speed before pal-native, and every job
+# stays wired: the exact needs order, the fingerprint control, both speed
+# scripts, and pal-native last so a job appended after it is caught.
+case_ci_needs_order() {
+  workflow="$PROJECT_ROOT/.github/workflows/public-history.yml"
+  need='    needs: [private-paths, beacon-authored, libfuturo, speed, pal-native]'
+  grep -qxF -- "$need" "$workflow" ||
+    die 'the ci-required needs list is not the expected order'
+  last_job=$(grep -E '^  [A-Za-z_][A-Za-z0-9_-]*:$' "$workflow" |
+    sed -n '$p' | sed 's/^  //; s/:$//')
+  [ "$last_job" = 'pal-native' ] ||
+    die 'pal-native is not the last job of public-history.yml'
+  awk '/^  libfuturo:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- '--fingerprint-control' ||
+    die 'the libfuturo job does not run the fingerprint control'
+  awk '/^  speed:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-speed.sh' ||
+    die 'the speed job does not run tools/check-speed.sh'
+  awk '/^  speed:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-speed-mutant.sh' ||
+    die 'the speed job does not run tools/check-speed-mutant.sh'
+}
+
 case_promotion_blank_form() {
   new_release
   cp "$PROJECT_ROOT/tools/release/deck-receipt.txt" "$DECK"
@@ -2071,6 +2100,7 @@ check 'ci-required check refuses a workflow without the gate' \
 check 'ci-required check refuses a job line it cannot read' \
   case_ci_required_planted odd-job 'cannot read'
 check 'ci-required check reads a block needs list' case_ci_required_block_list
+check 'the CI needs list gates libfuturo and speed before pal-native' case_ci_needs_order
 check 'gate refuses an absent receipt file' case_promotion_missing absent-file
 for kind in stock deck; do
   check "gate refuses authored firmware in the $kind receipt" \
