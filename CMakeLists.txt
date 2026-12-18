@@ -7,6 +7,29 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 include(CTest)
 
+# Authored cartridge fixtures are generated from the one committed script so
+# every test and route reads the same bytes. Defined before the libretro block
+# because Plan 03's ABI case is registered inside it.
+if(BUILD_TESTING)
+  set(A64_CARTRIDGE_FIXTURES_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/cartridge_fixtures")
+  set(A64_CARTRIDGE_FIXTURES_STAMP
+    "${A64_CARTRIDGE_FIXTURES_DIR}/.fixtures.stamp")
+  file(MAKE_DIRECTORY "${A64_CARTRIDGE_FIXTURES_DIR}")
+  add_custom_command(
+    OUTPUT "${A64_CARTRIDGE_FIXTURES_STAMP}"
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh"
+      "${A64_CARTRIDGE_FIXTURES_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${A64_CARTRIDGE_FIXTURES_STAMP}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh"
+    BYPRODUCTS
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-8k.crt"
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt"
+    VERBATIM)
+  add_custom_target(cartridge_fixtures
+    DEPENDS "${A64_CARTRIDGE_FIXTURES_STAMP}")
+endif()
+
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
   "External pinned firmware directory for opt-in Open ROM tests")
 option(A64_BUILD_SDL3 "Build the optional SDL3 desktop player" OFF)
@@ -242,6 +265,7 @@ if(BUILD_TESTING)
   target_include_directories(open_firmware_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(open_firmware_test PRIVATE admiral64::machine)
+  add_dependencies(open_firmware_test cartridge_fixtures)
   add_test(NAME open_firmware_cld COMMAND open_firmware_test --cld)
   set_tests_properties(open_firmware_cld PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_txs COMMAND open_firmware_test --txs)
@@ -408,6 +432,10 @@ if(BUILD_TESTING)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_ready PROPERTIES TIMEOUT 20)
+    add_test(NAME open_firmware_cartridge_16k
+      COMMAND open_firmware_test --cartridge-16k "${A64_TEST_ROM_DIR}"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+    set_tests_properties(open_firmware_cartridge_16k PROPERTIES TIMEOUT 30)
     add_test(NAME open_firmware_typing
       COMMAND open_firmware_test --typing "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)

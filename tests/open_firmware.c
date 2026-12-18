@@ -10,8 +10,13 @@
 #define FRAME_STRIDE ((size_t)A64_FRAME_WIDTH * 3U)
 #define FRAME_BYTES (FRAME_STRIDE * (size_t)A64_FRAME_HEIGHT)
 #define READY_CELLS 6U
+#define CARTRIDGE_16K_CELLS 6U
+#define CARTRIDGE_16K_BYTES 16480U
+#define CARTRIDGE_CHIP_HEADER_BYTES 16U
 
 static const uint8_t ready_codes[READY_CELLS] = {18U, 5U, 1U, 4U, 25U, 46U};
+static const uint8_t cartridge_16k_codes[CARTRIDGE_16K_CELLS] = {
+    0x31U, 0x36U, 0x0BU, 0x20U, 0x0FU, 0x0BU};
 
 typedef struct ready_checkpoint {
   uint64_t guest_cycle;
@@ -5996,6 +6001,78 @@ static int read_bounded_path(const char *path, uint8_t *destination,
   return 1;
 }
 
+static uint16_t read_be16(const uint8_t *bytes) {
+  return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
+}
+
+static uint32_t read_be32(const uint8_t *bytes) {
+  return ((uint32_t)bytes[0] << 24U) | ((uint32_t)bytes[1] << 16U) |
+         ((uint32_t)bytes[2] << 8U) | (uint32_t)bytes[3];
+}
+
+static int read_exact_path(const char *path, uint8_t *destination,
+                           size_t expected_size) {
+  FILE *file;
+  size_t bytes;
+  int extra;
+  file = fopen(path, "rb");
+  if (file == NULL) {
+    (void)fprintf(stderr, "FAIL: cannot open fixture file %s\n", path);
+    return 0;
+  }
+  bytes = fread(destination, 1U, expected_size, file);
+  extra = fgetc(file);
+  {
+    const int read_error = ferror(file);
+    const int close_error = fclose(file);
+    if (read_error != 0 || close_error != 0 || bytes != expected_size ||
+        extra != EOF) {
+      (void)fprintf(stderr,
+                    "FAIL: fixture file %s is not exactly %zu bytes\n", path,
+                    expected_size);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* The authored 16 KiB CRT carries the normal EXROM/GAME pair, a 64-byte
+ * header and two 8 KiB CHIP packets at $8000 and $A000. Everything is
+ * validated before any machine is created. */
+static int cartridge_16k_header_ok(const uint8_t *cartridge) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R',
+                                        'T', 'R', 'I', 'D', 'G', 'E', ' ',
+                                        ' ', ' '};
+  static const uint8_t chip_magic[4] = {'C', 'H', 'I', 'P'};
+  const size_t low_chip = 64U;
+  const size_t high_chip =
+      64U + CARTRIDGE_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  if (memcmp(cartridge, signature, sizeof(signature)) != 0 ||
+      read_be32(cartridge + 0x10U) != 64U ||
+      read_be16(cartridge + 0x14U) != 0x0100U ||
+      read_be16(cartridge + 0x16U) != 0U || cartridge[0x18U] != 0U ||
+      cartridge[0x19U] != 0U) {
+    return 0;
+  }
+  if (memcmp(cartridge + low_chip, chip_magic, sizeof(chip_magic)) != 0 ||
+      read_be32(cartridge + low_chip + 4U) !=
+          (uint32_t)(CARTRIDGE_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) ||
+      read_be16(cartridge + low_chip + 8U) != 0U ||
+      read_be16(cartridge + low_chip + 10U) != 0U ||
+      read_be16(cartridge + low_chip + 12U) != 0x8000U) {
+    return 0;
+  }
+  if (memcmp(cartridge + high_chip, chip_magic, sizeof(chip_magic)) != 0 ||
+      read_be32(cartridge + high_chip + 4U) !=
+          (uint32_t)(CARTRIDGE_CHIP_HEADER_BYTES + A64_ROMH_ROM_BYTES) ||
+      read_be16(cartridge + high_chip + 8U) != 0U ||
+      read_be16(cartridge + high_chip + 10U) != 0U ||
+      read_be16(cartridge + high_chip + 12U) != 0xA000U) {
+    return 0;
+  }
+  return 1;
+}
+
 static int find_ready_screen(const a64_machine *machine, uint16_t *out_row,
                              uint16_t *out_column,
                              uint8_t out_screen[1000]) {
@@ -6019,6 +6096,38 @@ static int find_ready_screen(const a64_machine *machine, uint16_t *out_row,
       }
     }
     if (index == READY_CELLS) {
+      *out_row = (uint16_t)(cell / 40U);
+      *out_column = (uint16_t)column;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int find_cartridge_16k_screen(const a64_machine *machine,
+                                     uint16_t *out_row,
+                                     uint16_t *out_column,
+                                     uint8_t out_screen[1000]) {
+  const uint16_t bank_base = (uint16_t)((uint16_t)machine->vic.bank << 14U);
+  const uint16_t screen_base =
+      (uint16_t)((uint16_t)(machine->vic.registers[0x18U] & 0xF0U) << 6U);
+  unsigned cell;
+  for (cell = 0U; cell < 1000U; ++cell) {
+    out_screen[cell] = a64_bus_read_vic(
+        (a64_machine *)machine, (uint16_t)(bank_base + screen_base + cell));
+  }
+  for (cell = 0U; cell + CARTRIDGE_16K_CELLS <= 1000U; ++cell) {
+    const unsigned column = cell % 40U;
+    unsigned index;
+    if (column + CARTRIDGE_16K_CELLS > 40U) {
+      continue;
+    }
+    for (index = 0U; index < CARTRIDGE_16K_CELLS; ++index) {
+      if (out_screen[cell + index] != cartridge_16k_codes[index]) {
+        break;
+      }
+    }
+    if (index == CARTRIDGE_16K_CELLS) {
       *out_row = (uint16_t)(cell / 40U);
       *out_column = (uint16_t)column;
       return 1;
@@ -8009,6 +8118,74 @@ done:
   return ok;
 }
 
+static int test_cartridge_16k(const char *directory, const char *crt_path) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t cartridge[CARTRIDGE_16K_BYTES];
+  a64_firmware_set firmware;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  a64_firmware_diagnostic diagnostic;
+  uint16_t row = 0U;
+  uint16_t column = 0U;
+  uint8_t screen[1000];
+  unsigned frame;
+  int ok = 0;
+  if (!read_exact_file(directory, "basic_generic.rom", basic,
+                       sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character)) ||
+      !read_exact_path(crt_path, cartridge, sizeof(cartridge))) {
+    return 0;
+  }
+  if (!require_condition(cartridge_16k_header_ok(cartridge),
+                         "the authored 16 KiB CRT has the normal header and "
+                         "both CHIP packets")) {
+    return 0;
+  }
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  image.layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
+  image.roml =
+      (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES,
+                     A64_ROML_ROM_BYTES};
+  image.romh =
+      (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES +
+                         A64_ROML_ROM_BYTES + CARTRIDGE_CHIP_HEADER_BYTES,
+                     A64_ROMH_ROM_BYTES};
+  if (!require_condition(
+          a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                           &diagnostic) == A64_OK &&
+              diagnostic.issue == A64_FIRMWARE_ISSUE_NONE,
+          "the authored 16 KiB fixture boots through the open-roms KERNAL")) {
+    goto done;
+  }
+  for (frame = 0U; frame < 300U; ++frame) {
+    if (find_cartridge_16k_screen(machine, &row, &column, screen)) {
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) !=
+        A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(frame < 300U,
+                         "the authored 16 KiB fixture did not print 16K OK "
+                         "on its first screen")) {
+    goto done;
+  }
+  (void)printf("open_firmware_cartridge_16k: screen=(%u,%u) frames=%u\n",
+               (unsigned)row, (unsigned)column, frame);
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--cld") == 0) {
     const int passed = test_cld();
@@ -8422,6 +8599,9 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--ready") == 0) {
     return test_ready(argv[2]) != 0 ? 0 : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "--cartridge-16k") == 0) {
+    return test_cartridge_16k(argv[2], argv[3]) != 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--refusal") == 0) {
     const int passed = test_boot_refusal();
     if (passed != 0) {
@@ -8436,7 +8616,9 @@ int main(int argc, char **argv) {
     return test_play(argv[2], argv[3]) != 0 ? 0 : 1;
   }
   (void)fprintf(stderr,
-                "usage: %s --cld | --ready ROM_DIRECTORY | --typing ROM_DIRECTORY | --play ROM_DIRECTORY TRAIL_QUEST_PRG\n",
+                "usage: %s --cld | --ready ROM_DIRECTORY | "
+                "--cartridge-16k ROM_DIRECTORY CRT_PATH | --typing ROM_DIRECTORY "
+                "| --play ROM_DIRECTORY TRAIL_QUEST_PRG\n",
                 argv[0]);
   return 2;
 }
