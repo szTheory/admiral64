@@ -12,12 +12,18 @@
 #include <unistd.h>
 
 #define A64_LIBRETRO_FRAME_CYCLES UINT64_C(19656)
-/* The KERNAL scans the keyboard once per jiffy. A RETURN hold shorter than the
- * scan window can land between scans and be lost (the frame-latched DEN moves
- * the boot boundary by a frame), while a hold that outlasts the game's first
- * matrix read starts play immediately instead of showing WAIT. 14000 cycles
- * clears the scan and releases before the authored game polls the matrix. */
-#define A64_LIBRETRO_RETURN_HOLD_CYCLES UINT64_C(14000)
+/* The KERNAL drives its jiffy clock and keyboard scan from CIA1 at 60 Hz
+ * (timer-A latch $4025 = 16421 cycles), independently of the PAL video frame.
+ * A RETURN hold shorter than one scan period is phase-dependent: if it starts
+ * just after a scan and ends before the next, the guest never reads it and the
+ * scheduled RUN is lost. Holding for exactly one scan period guarantees a scan
+ * falls inside the window from any boot phase, so the RETURN is never lost.
+ * The release still lands before the authored game first polls the matrix, so
+ * the game shows WAIT instead of starting immediately. */
+#define A64_LIBRETRO_KERNAL_SCAN_HZ UINT64_C(60)
+#define A64_LIBRETRO_RETURN_HOLD_CYCLES \
+  (((uint64_t)A64_GUEST_CLOCK_HZ + A64_LIBRETRO_KERNAL_SCAN_HZ - 1U) / \
+   A64_LIBRETRO_KERNAL_SCAN_HZ)
 #define A64_LIBRETRO_RUN_KEYS 4U
 #define A64_LIBRETRO_STARTUP_RUNS (A64_LIBRETRO_RUN_KEYS * 3U)
 #define A64_LIBRETRO_MAX_PRG_BYTES \
