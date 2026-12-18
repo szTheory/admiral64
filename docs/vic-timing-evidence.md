@@ -17,11 +17,12 @@ retail media are retained privately and are not part of this file.
 | `12-03-cycle-2026-12-17` | `9fc72aa892e3f01b4e44f0511301c6eb5ed82617` | pinned VICE 3.9 capture of the authored 0/3/8-sprite CIA1 timer-A fixture, CRT `sha256:afbde7959afc3958c091c7b0fa4d81874451bd353f00bb411b4a089b70a4aa32`, program `sha256:9104a3027223582bf8a347eb7494b30213b03e4ca92a319b961c5167e8bfc1de`; current core from the same revision | 2026-12-17 |
 | `12-02-den-2026-12-17` | pre-change `5d3fafd`, post-change `0c028dd` | pinned VICE 3.9 display-off reference from the Phase 10 input set; current core from the same revisions | 2026-12-17 |
 
-The VICE match was measured at `9fc72aa`. The only later commit, `be9def6`,
-changes the libretro scheduled BASIC RUN input hold; it does not touch the
-CPU, VIC or SID core, and the match loads cartridges directly, so the match
-rows remain valid for the core they measured. The sweep candidate is
-`be9def6`.
+The VICE match was measured at `9fc72aa`. Two commits are later than that
+revision: `be9def6` changes the libretro scheduled BASIC RUN input hold, and
+`803196b` adds this evidence document and adjusts the open-firmware play notes.
+Neither touches the CPU, VIC or SID core, and the match loads cartridges
+directly, so the match rows remain valid for the core they measured. The sweep
+candidate is `be9def6`.
 
 ## Timer convention
 
