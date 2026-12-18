@@ -2,9 +2,9 @@
 baseline_revision=38c78d7e48bac74c71dd72760b69787d46f26ee5
 frames=600
 baseline_instructions_per_frame=4805
-baseline_rt_multiple=43523
+baseline_rt_multiple=60884
 host=Darwin arm64
-recorded=2026-12-18T04:22:05Z
-accepted_revision=fcc218432a616bea9f088a7183ce25bc0a8732c5
+recorded=2026-12-18T04:43:10Z
+accepted_revision=5ab758f141e9d07a47203e5a757b3679232e91ad
 accepted_instructions_per_frame=4812
-accepted_rt_multiple=38193
+accepted_rt_multiple=51925
