@@ -4,6 +4,7 @@
 #include "../src/machine_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int require(int condition, const char *description) {
@@ -151,6 +152,112 @@ static void image_roml_initialize(uint8_t roml[A64_ROML_ROM_BYTES]) {
   roml[11U] = 0x80U;
 }
 
+/* Pointer-to-size table: the public deallocator callback is pointer-only, so
+ * the table is how the witness learns the freed byte count without changing
+ * the allocation header or alignment. */
+#define COUNTING_ALLOCATOR_SLOTS 32U
+
+typedef struct counting_allocator {
+  void *pointers[COUNTING_ALLOCATOR_SLOTS];
+  size_t sizes[COUNTING_ALLOCATOR_SLOTS];
+  size_t outstanding_bytes;
+  size_t live_count;
+  size_t allocations;
+  size_t deallocations;
+  int unmatched_free;
+} counting_allocator;
+
+static void *counting_allocate(void *context, size_t bytes) {
+  counting_allocator *state = context;
+  void *pointer = malloc(bytes);
+  size_t slot;
+  if (pointer == NULL) {
+    return NULL;
+  }
+  for (slot = 0U; slot < COUNTING_ALLOCATOR_SLOTS; ++slot) {
+    if (state->pointers[slot] == NULL) {
+      break;
+    }
+  }
+  if (slot == COUNTING_ALLOCATOR_SLOTS) {
+    free(pointer);
+    return NULL;
+  }
+  state->pointers[slot] = pointer;
+  state->sizes[slot] = bytes;
+  state->outstanding_bytes += bytes;
+  ++state->live_count;
+  ++state->allocations;
+  return pointer;
+}
+
+static void counting_deallocate(void *context, void *allocation) {
+  counting_allocator *state = context;
+  size_t slot;
+  for (slot = 0U; slot < COUNTING_ALLOCATOR_SLOTS; ++slot) {
+    if (state->pointers[slot] == allocation) {
+      break;
+    }
+  }
+  if (slot == COUNTING_ALLOCATOR_SLOTS) {
+    state->unmatched_free = 1;
+    return;
+  }
+  state->outstanding_bytes -= state->sizes[slot];
+  state->pointers[slot] = NULL;
+  state->sizes[slot] = 0U;
+  --state->live_count;
+  ++state->deallocations;
+  free(allocation);
+}
+
+static int expect_image_refusal(a64_machine **machine,
+                                a64_machine *expected_machine,
+                                uint64_t expected_cycles,
+                                const a64_firmware_set *firmware,
+                                const a64_cartridge_image *image,
+                                a64_firmware_issue expected_issue,
+                                const char *description) {
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  const a64_status status = a64_machine_boot_cartridge_image(
+      machine, firmware, image, &diagnostic);
+  return require(status == A64_INVALID_ARGUMENT &&
+                     diagnostic.issue == expected_issue &&
+                     *machine == expected_machine &&
+                     a64_machine_guest_cycles(*machine) == expected_cycles,
+                 description);
+}
+
+static int test_image_allocator_balanced(const a64_firmware_set *firmware,
+                                         const a64_cartridge_image *image) {
+  counting_allocator state = {0};
+  const a64_allocator allocator = {
+      .allocate = counting_allocate,
+      .deallocate = counting_deallocate,
+      .context = &state,
+  };
+  a64_machine *machine = NULL;
+  int passed = 0;
+
+  if (!require(a64_machine_create(&allocator, &machine) == A64_OK,
+               "the counting allocator creates a machine") ||
+      !require(a64_machine_boot_cartridge_image(&machine, firmware, image,
+                                                NULL) == A64_OK,
+               "the counting allocator boots a 16 KiB image")) {
+    a64_machine_destroy(&machine);
+    return 0;
+  }
+  a64_machine_destroy(&machine);
+  passed =
+      require(machine == NULL &&
+                  state.allocations == state.deallocations &&
+                  state.live_count == 0U && state.outstanding_bytes == 0U &&
+                  state.unmatched_free == 0,
+              "destroy frees ROML and ROMH with nothing outstanding");
+  return passed;
+}
+
 static int test_image(void) {
   uint8_t system[16384];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -162,8 +269,13 @@ static int test_image(void) {
       .character = {character, sizeof(character)},
   };
   a64_cartridge_image image;
+  a64_cartridge_image malformed;
   a64_firmware_diagnostic diagnostic;
+  a64_media_diagnostic media_diagnostic = {A64_MEDIA_ISSUE_NONE};
   a64_machine *machine = NULL;
+  a64_machine *booted;
+  uint64_t cycles;
+  const uint8_t prg[2] = {0x01U, 0x08U};
   int passed = 0;
 
   a64_cartridge_firmware_initialize(system, character);
@@ -183,15 +295,76 @@ static int test_image(void) {
       !require(machine->bus.roml != NULL && machine->bus.romh != NULL &&
                    memcmp(machine->bus.roml, roml, sizeof(roml)) == 0 &&
                    memcmp(machine->bus.romh, romh, sizeof(romh)) == 0,
-               "the machine owns byte-equal copies of ROML and ROMH") ||
-      !require(a64_machine_reset(machine) == A64_OK &&
+               "the machine owns byte-equal copies of ROML and ROMH")) {
+    goto done;
+  }
+  booted = machine;
+  cycles = a64_machine_guest_cycles(machine);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, NULL,
+                                                &diagnostic) ==
+                       A64_INVALID_ARGUMENT &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_MISSING &&
+                   machine == booted &&
+                   a64_machine_guest_cycles(machine) == cycles,
+               "a null image descriptor is refused as missing") ||
+      !require(a64_machine_load_prg(machine, prg, sizeof(prg),
+                                     &media_diagnostic) == A64_NOT_LOADED &&
+                   media_diagnostic.issue == A64_MEDIA_ISSUE_SESSION_NOT_READY,
+               "a cartridge session is not a fresh BASIC session")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.layout = (a64_cartridge_layout)99;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an unknown layout is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.layout = A64_CARTRIDGE_LAYOUT_ROML_8K;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an 8 KiB image with a ROMH pointer is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.layout = A64_CARTRIDGE_LAYOUT_ROML_8K;
+  malformed.romh = (a64_rom_view){NULL, 1U};
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an 8 KiB image with a ROMH size is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.romh = (a64_rom_view){NULL, 0U};
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a 16 KiB image without ROMH is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.romh.size_bytes = A64_ROMH_ROM_BYTES - 1U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a 16 KiB image with a short ROMH is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.roml.size_bytes = A64_ROML_ROM_BYTES - 1U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a 16 KiB image with a short ROML is refused")) {
+    goto done;
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK &&
                    machine->bus.romh != NULL &&
                    memcmp(machine->bus.romh, romh, sizeof(romh)) == 0,
                "reset preserves the owned ROMH bytes") ||
       !require(a64_machine_boot_cartridge(&machine, &firmware, roml,
                                           sizeof(roml), &diagnostic) == A64_OK &&
                    machine->bus.roml != NULL && machine->bus.romh == NULL,
-               "the 8 KiB wrapper forwards an image with no ROMH")) {
+               "the 8 KiB wrapper forwards an image with no ROMH") ||
+      !test_image_allocator_balanced(&firmware, &image)) {
     goto done;
   }
   passed = 1;
@@ -201,7 +374,8 @@ done:
   return passed;
 }
 
-static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {  const a64_input_state input = {.joystick_port2 = joystick};
+static int play_frames(a64_machine *machine, uint8_t joystick, int *heard) {
+  const a64_input_state input = {.joystick_port2 = joystick};
   int16_t audio[1024U];
   a64_advance_result result;
   if (a64_machine_schedule_input(machine, a64_machine_guest_cycles(machine),

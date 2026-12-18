@@ -1052,7 +1052,12 @@ a64_status a64_machine_boot_cartridge_image(
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
-  } else if (image->layout != A64_CARTRIDGE_LAYOUT_ROML_8K) {
+  } else if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_8K) {
+    if (image->romh.data != NULL || image->romh.size_bytes != 0U) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
+  } else {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
