@@ -150,7 +150,7 @@ static int test_cld(void) {
     goto done;
   }
   machine->cpu.p = UINT8_C(0xED);
-  a64_cpu6510_cycle(machine, 1U, 0U);
+  a64_cpu6510_cycle(machine, 1U, 1U);
   if (!require_condition(machine->cpu.p == UINT8_C(0xED) &&
                              machine->cpu.state ==
                                  (uint8_t)A64_CPU_IMPLIED &&
@@ -221,7 +221,7 @@ static int test_txs(void) {
     report_cpu_stop(machine, "TXS unsupported at reset checkpoint");
     goto done;
   }
-  a64_cpu6510_cycle(machine, 1U, 0U);
+  a64_cpu6510_cycle(machine, 1U, 1U);
   if (!require_condition(machine->cpu.sp == UINT8_C(0xFD) &&
                              machine->cpu.p == UINT8_C(0xED) &&
                              machine->cpu.state ==
@@ -426,7 +426,7 @@ static int test_jsr(void) {
   {
     const uint8_t state_before = stalled_machine->cpu.state;
     const uint8_t flags_before = stalled_machine->cpu.p;
-    a64_cpu6510_cycle(stalled_machine, 1U, 0U);
+    a64_cpu6510_cycle(stalled_machine, 1U, 1U);
     if (!require_condition(stalled_machine->cpu.state == state_before &&
                                stalled_machine->cpu.sp == UINT8_C(0xFD) &&
                                stalled_machine->cpu.pc == UINT16_C(0xFCE4) &&
@@ -638,7 +638,7 @@ static int test_absx(void) {
   }
   {
     const uint8_t state_before = stalled->cpu.state;
-    a64_cpu6510_cycle(stalled, 1U, 0U);
+    a64_cpu6510_cycle(stalled, 1U, 1U);
     if (!require_condition(stalled->cpu.state == state_before &&
                                stalled->cpu.a == UINT8_C(0x33) &&
                                stalled->cpu.p == UINT8_C(0x24),
@@ -3020,7 +3020,7 @@ static int test_rts(void) {
   }
   {
     const uint8_t state_before = stalled->cpu.state;
-    a64_cpu6510_cycle(stalled, 1U, 0U);
+    a64_cpu6510_cycle(stalled, 1U, 1U);
     if (!require_condition(stalled->cpu.state == state_before &&
                                stalled->cpu.sp == UINT8_C(0xFB) &&
                                stalled->cpu.pc == UINT16_C(0xFCE3) &&
@@ -3176,7 +3176,7 @@ static int test_pla(void) {
   }
   {
     const uint8_t state_before = machine->cpu.state;
-    a64_cpu6510_cycle(machine, 1U, 0U);
+    a64_cpu6510_cycle(machine, 1U, 1U);
     if (!require_condition(machine->cpu.state == state_before &&
                                machine->cpu.a == UINT8_C(0x00) &&
                                machine->cpu.sp == UINT8_C(0xFC),
@@ -5718,7 +5718,7 @@ static int test_sta_absolute_y(void) {
   }
   {
     const uint8_t state_before = stalled->cpu.state;
-    a64_cpu6510_cycle(stalled, 1U, 0U);
+    a64_cpu6510_cycle(stalled, 1U, 1U);
     if (!require_condition(stalled->cpu.state == state_before &&
                                stalled->bus.ram[0x2108U] == UINT8_C(0x22),
                            "stalled indexed dummy read does not write early")) {

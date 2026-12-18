@@ -185,14 +185,11 @@ static int trace_has(a64_machine *machine, uint16_t address, uint8_t phase,
   return 0;
 }
 
-static int run_timed_bus_probe(uint8_t *payload) {
+static void author_timed_bus_probe(uint8_t *payload) {
   uint8_t *basic = payload + A64_DIAGNOSTIC_HEADER_BYTES;
   uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES +
                     A64_BASIC_ROM_BYTES;
   const size_t program_offset = 3U + 1511U; /* Write lands on line $30. */
-  a64_machine *machine;
-  size_t i;
-  int ok = 0;
   basic[0] = UINT8_C(0xA5);
   memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
   kernal[0] = UINT8_C(0x4C); /* JMP $E003 */
@@ -221,6 +218,13 @@ static int run_timed_bus_probe(uint8_t *payload) {
                                              (uint16_t)(program_offset + 16U)) >>
                                             8U);
   set_vector(kernal, UINT16_C(0xFFFC), UINT16_C(0xE000));
+}
+
+static int run_timed_bus_probe(uint8_t *payload) {
+  a64_machine *machine;
+  size_t i;
+  int ok = 0;
+  author_timed_bus_probe(payload);
   machine = load_machine(payload);
   if (!require_condition(machine != NULL, "timed bus probe loads")) {
     return 0;
@@ -2289,6 +2293,65 @@ static int run_vic_sprite_timing(void) {
   return ok;
 }
 
+/* A real bad line through machine_cycle: cycle 12 completes its write, the
+ * CPU stalls through cycle 54 (BA low), then resumes once BA rises. */
+static int run_bad_line_stall_case(uint8_t *payload) {
+  const uint64_t line_base = UINT64_C(0x30) * UINT64_C(63);
+  a64_machine *machine;
+  int cycle_12_ok = 0;
+  int stall_clean = 1;
+  int resume_ok = 0;
+  size_t i;
+  int ok = 0;
+
+  author_timed_bus_probe(payload);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "bad-line stall machine loads")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xD011U, UINT8_C(0x10)); /* DEN, YSCROLL 0 */
+  if (!require_condition(a64_machine_advance_cycles(
+                             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                             A64_OK,
+                         "bad-line stall probe runs one frame")) {
+    goto done;
+  }
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event)) {
+      continue;
+    }
+    if (event.guest_cycle == line_base + UINT64_C(12)) {
+      cycle_12_ok = event.owner == A64_BUS_OWNER_CPU &&
+                    event.ba_low == 1U && event.aec_low == 0U &&
+                    event.requested_phase == A64_CPU_PHASE_DATA_WRITE &&
+                    event.value == UINT8_C(0x5A);
+    } else if (event.guest_cycle == line_base + UINT64_C(55)) {
+      resume_ok = event.owner == A64_BUS_OWNER_CPU;
+    } else if (event.guest_cycle >= line_base + UINT64_C(13) &&
+               event.guest_cycle <= line_base + UINT64_C(54)) {
+      if (event.ba_low != 1U || event.owner == A64_BUS_OWNER_CPU) {
+        stall_clean = 0;
+      }
+    }
+  }
+  if (!require_condition(cycle_12_ok,
+                         "PAL_CPU_BA_AEC_BADLINE_CYCLE_12")) {
+    goto done;
+  }
+  if (!require_condition(stall_clean, "PAL_CPU_BA_AEC_STALL_13_54")) {
+    goto done;
+  }
+  if (!require_condition(resume_ok, "PAL_CPU_BA_AEC_RESUME_55")) {
+    goto done;
+  }
+  ok = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 /* Drives a64_cpu6510_cycle directly so the contract is checked without the
  * full machine retrying a refused access on a later cycle. */
 static int run_cpu_ba_aec_test(void) {
@@ -2377,7 +2440,10 @@ static int run_cpu_ba_aec_test(void) {
 
 done:
   a64_machine_destroy(&machine);
-  return ok;
+  if (!ok) {
+    return 0;
+  }
+  return run_bad_line_stall_case(payload);
 }
 
 int main(int argc, char **argv) {
