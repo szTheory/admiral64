@@ -38,6 +38,7 @@ stage() {
   ln -s "$PROJECT_ROOT/CMakeLists.txt" "$source_root/CMakeLists.txt"
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
+  ln -s "$PROJECT_ROOT/tools" "$source_root/tools"
   ln -s "$PROJECT_ROOT/src/cpu6510.c" "$source_root/src/cpu6510.c"
   ln -s "$PROJECT_ROOT/src/sid.c" "$source_root/src/sid.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
@@ -59,6 +60,24 @@ run_decode() {
   fi
   ctest --test-dir "$build" --no-tests=error --verbose --output-on-failure \
     --timeout 10 -R '^native_cartridge_decode$' >"$log" 2>&1
+}
+
+# run_open_firmware NAME FIXTURE: build and run only the authored 16 KiB
+# first-screen case; returns its status.
+run_open_firmware() {
+  name=$1
+  fixture=$2
+  build="$TASK_ROOT/$name-build"
+  log="$TASK_ROOT/$name-open.log"
+  if ! {
+    cmake -S "$TASK_ROOT/$name-source" -B "$build" -DCMAKE_BUILD_TYPE=Debug &&
+      cmake --build "$build" --target open_firmware_test --parallel 2
+  } >"$log" 2>&1; then
+    cat "$log" >&2
+    fail "$name did not build"
+  fi
+  "$build/open_firmware_test" --cartridge-16k "$A64_TEST_ROM_DIR" "$fixture" \
+    >"$log" 2>&1
 }
 
 # mutant NAME ORIGINAL SED_SCRIPT: apply one line and require the named
@@ -95,6 +114,43 @@ mutant() {
   grep -F 'FAIL: DECODE_A000_PORT_2' "$log"
 }
 
+# mutant_open_firmware NAME ORIGINAL SED_SCRIPT: apply one line and require the
+# named first-screen failure. The baseline for this rule is checked by the
+# caller before the mutation.
+mutant_open_firmware() {
+  name=$1
+  original=$2
+  script=$3
+
+  [ "$(grep -Fc -- "$original" "$TRUSTED_MACHINE")" -eq 1 ] ||
+    fail "$name: the line to mutate is missing or ambiguous"
+  stage "$name"
+  mutated="$TASK_ROOT/$name-source/src/machine.c"
+  sed "$script" "$TRUSTED_MACHINE" >"$mutated"
+  changed=$(diff "$TRUSTED_MACHINE" "$mutated" |
+    awk '/^</ { old += 1 } /^>/ { new += 1 } END { print old + 0, new + 0 }')
+  [ "$changed" = '1 1' ] || fail "$name: the mutant did not change one line"
+
+  if run_open_firmware "$name" "$fixture"; then
+    fail "$name: mutant unexpectedly passed open_firmware_cartridge_16k"
+  fi
+  log="$TASK_ROOT/$name-open.log"
+  if grep -E '(^|\*\*\*)Timeout|\*\*\*Exception|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|Segmentation fault|Abort trap|Subprocess aborted' \
+    "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant run timed out or aborted"
+  fi
+  if ! grep -F 'FAIL: the authored 16 KiB fixture did not print 16K OK on its first screen' \
+    "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant failed without the first-screen witness"
+  fi
+  printf 'check-cartridge-mutant: changed_rule=%s baseline=pass mutant=expected-failure\n' \
+    "$name"
+  grep -F 'FAIL: the authored 16 KiB fixture did not print 16K OK on its first screen' \
+    "$log"
+}
+
 stage baseline
 if ! run_decode baseline; then
   cat "$TASK_ROOT/baseline.log" >&2
@@ -115,3 +171,22 @@ s/if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {/if (0) {/
 mutant romh-hiram-only \
   'machine->bus.romh != NULL && hiram != 0U' \
   's/machine->bus.romh != NULL && hiram != 0U/machine->bus.romh != NULL \&\& loram != 0U \&\& hiram != 0U/'
+
+# The fixture's $A000 gate depends on the ROMH read. Without it, $A000 falls
+# through to BASIC and the fixture prints the failure line, so the named
+# first-screen witness must fail.
+if [ -z "${A64_TEST_ROM_DIR:-}" ]; then
+  fail 'prechange-decode: set A64_TEST_ROM_DIR to the staged open-roms directory'
+fi
+mkdir -p "$TASK_ROOT/fixtures"
+"$PROJECT_ROOT/tools/make-cartridge-fixtures.sh" "$TASK_ROOT/fixtures" ||
+  fail 'prechange-decode: the fixture script did not write the authored fixtures'
+fixture="$TASK_ROOT/fixtures/normal-16k.crt"
+if ! run_open_firmware baseline "$fixture"; then
+  cat "$TASK_ROOT/baseline-open.log" >&2
+  fail 'trusted open_firmware_cartridge_16k baseline did not pass'
+fi
+
+mutant_open_firmware prechange-decode \
+  'machine->bus.romh != NULL && hiram != 0U' \
+  's/machine->bus.romh != NULL && hiram != 0U/0/'
