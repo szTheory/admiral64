@@ -36,7 +36,7 @@ sha256_file() {
 
 manifest() {
   manifest_dir=$1
-  set -- "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt
+  set -- "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt admiral64_libretro.info
   if [ -e "$manifest_dir/beacon.crt" ] ||
      grep -qx 'abi_cartridge_authored=pass' "$manifest_dir/BUILD.txt"; then
     set -- "$@" beacon.crt BEACON-LICENSE.txt
@@ -51,7 +51,8 @@ manifest() {
 
 verify_candidate() {
   candidate=$1
-  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256; do
+  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256 \
+      admiral64_libretro.info; do
     [ -f "$candidate/$entry" ] && [ ! -L "$candidate/$entry" ] &&
       [ -s "$candidate/$entry" ] || fail "candidate is missing a regular $entry"
   done
@@ -165,6 +166,7 @@ cmake --build /work/build --parallel 2
 candidate=/work/candidate
 core="$candidate/admiral64_libretro.so"
 cp /work/build/admiral64_libretro.so "$core"
+cp /src/integrations/libretro/admiral64_libretro.info "$candidate/admiral64_libretro.info"
 readelf --file-header "$core" > /work/elf.txt
 grep -Eq 'Class:[[:space:]]+ELF64' /work/elf.txt
 grep -Eq 'Type:[[:space:]]+DYN' /work/elf.txt

@@ -281,7 +281,9 @@ make_candidate() {
   printf 'fake core\n' > "$build/$CORE"
   printf 'fake relay\n' > "$build/relay.prg"
   printf 'fake libretro license\n' > "$build/LIBRETRO-LICENSE.txt"
-  set -- "$1" "$2" "${3:-}" "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt
+  printf 'fake libretro info\n' > "$build/admiral64_libretro.info"
+  set -- "$1" "$2" "${3:-}" "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt \
+    admiral64_libretro.info
   {
     printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass'
     [ "$3" = uncartridged ] || printf '%s\n' 'abi_cartridge_authored=pass'
@@ -440,10 +442,10 @@ case_bundle_layout() {
       install.sh rollback.sh \
       candidate/BEACON-LICENSE.txt candidate/BUILD.txt candidate/CORE-SHA256 \
       candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS "candidate/$CORE" \
-      candidate/beacon.crt candidate/relay.prg; do
+      candidate/admiral64_libretro.info candidate/beacon.crt candidate/relay.prg; do
     grep -qx -- "$member" "$CASE/members" || die "missing member $member"
   done
-  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 16 ] || die 'unexpected members'
+  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 17 ] || die 'unexpected members'
   diff -r "$MASTER_CANDIDATE" "$PROFILE/candidate" || die 'candidate/ differs'
   for key in packaging_revision candidate_manifest candidate_source_revision \
       core_sha256 beacon_crt_sha256; do
@@ -1709,7 +1711,7 @@ case_version() {
   tree=$CASE/tree
   mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
   for path in CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
-      integrations/libretro/admiral64_adapter.c; do
+      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info; do
     cp "$PROJECT_ROOT/$path" "$tree/$path"
   done
   git init -q "$tree"
@@ -1987,9 +1989,9 @@ check 'packaging refuses a misnamed candidate' \
 check 'packaging refuses a candidate without the cartridge receipt' \
   case_package_refuses no-receipt 'candidate has no cartridge ABI receipt'
 check 'packaging refuses an extra file' \
-  case_package_refuses extra 'must hold exactly its eight files'
+  case_package_refuses extra 'must hold exactly its nine files'
 check 'packaging refuses an extra dotfile' \
-  case_package_refuses extra-dotfile 'must hold exactly its eight files'
+  case_package_refuses extra-dotfile 'must hold exactly its nine files'
 check 'packaging refuses an altered core' \
   case_package_refuses altered 'CORE-SHA256 differs'
 check 'packaging refuses an unlicensed source revision' \

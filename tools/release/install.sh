@@ -106,14 +106,15 @@ verify_bundle() {
   done < "$sums"
   for path in install.sh rollback.sh candidate/$CORE candidate/relay.prg \
       candidate/BUILD.txt candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS \
-      candidate/CORE-SHA256 candidate/beacon.crt candidate/BEACON-LICENSE.txt; do
+      candidate/CORE-SHA256 candidate/beacon.crt candidate/BEACON-LICENSE.txt \
+      candidate/admiral64_libretro.info; do
     case "$listed" in
       *"|$path|"*) ;;
       *) fail "bundle SHA256SUMS does not list $path" ;;
     esac
   done
   entries=$(find "$bundle/candidate/." -mindepth 1 | wc -l | tr -d '[:space:]')
-  [ "$entries" = 8 ] || fail 'bundle candidate/ holds unexpected files'
+  [ "$entries" = 9 ] || fail 'bundle candidate/ holds unexpected files'
 }
 
 check_target() {

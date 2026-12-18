@@ -104,7 +104,7 @@ sed -n "s|^$name/||; /[^/]$/p" /tmp/members | while IFS= read -r member; do
   grep -qF "\`$member\`" "$bundle/RIGHTS.md" || fail "RIGHTS.md omits $member"
 done
 for file in admiral64_libretro.so relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS \
-    CORE-SHA256 beacon.crt BEACON-LICENSE.txt; do
+    CORE-SHA256 beacon.crt BEACON-LICENSE.txt admiral64_libretro.info; do
   cmp "/candidate/$file" "$bundle/candidate/$file" ||
     fail "the bundled $file differs from the candidate"
 done
