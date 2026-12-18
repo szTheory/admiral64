@@ -4,6 +4,14 @@
 # real-time multiple against the live baseline and the HEAD instructions per
 # frame against the accepted value in tools/speed-baseline.txt.
 #
+# The workload is short, so one wall-clock sample is dominated by host
+# scheduling and cache state. Each build therefore runs SAMPLES times,
+# interleaved, and the gate compares the medians. A sample set whose spread
+# exceeds STABILITY_PERCENT is resampled up to MAX_SAMPLE_ATTEMPTS times; if it
+# never settles, the gate still compares the medians and reports stable=no.
+# The medians hold the floor meaningful without failing a commit that did not
+# regress, and a real slowdown moves the whole sample set.
+#
 # The recorded values are provenance, not a cross-host oracle: the real-time
 # reference is the live baseline build on this host. Thresholds are named
 # constants and printed in the result line.
@@ -15,6 +23,9 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 BASELINE_FILE="$PROJECT_ROOT/tools/speed-baseline.txt"
 FRAMES=600
+SAMPLES=5
+STABILITY_PERCENT=20
+MAX_SAMPLE_ATTEMPTS=3
 RT_FLOOR_PERCENT=80
 IPF_TOLERANCE_PERCENT=10
 DEFAULT_BASELINE_REVISION=38c78d7e48bac74c71dd72760b69787d46f26ee5
@@ -142,6 +153,55 @@ require_integer() {
   return 0
 }
 
+# The median of integer arguments.
+median() {
+  printf '%s\n' "$@" | sort -n | awk '
+    { value[NR] = $1 }
+    END {
+      if (NR == 0) exit 1
+      if (NR % 2 == 1) {
+        print value[(NR + 1) / 2]
+      } else {
+        print int((value[NR / 2] + value[NR / 2 + 1]) / 2)
+      }
+    }'
+}
+
+# The spread of integer arguments as a percent of their median: the retry
+# signal for a sample set the host disturbed.
+spread_percent() {
+  printf '%s\n' "$@" | sort -n | awk '
+    { value[NR] = $1 }
+    END {
+      if (NR == 0) exit 1
+      if (NR % 2 == 1) {
+        mid = value[(NR + 1) / 2]
+      } else {
+        mid = (value[NR / 2] + value[NR / 2 + 1]) / 2
+      }
+      if (mid <= 0) { print 1000000; exit }
+      print int((value[NR] - value[1]) * 100 / mid)
+    }'
+}
+
+# measure_median EXE PREFIX: run the harness SAMPLES times and print the median
+# rt_milli. Each sample must pass on its own.
+measure_median() {
+  exe=$1
+  prefix=$2
+  samples=
+  sample=0
+  while [ "$sample" -lt "$SAMPLES" ]; do
+    sample=$((sample + 1))
+    out="$prefix.$sample.out"
+    run_harness "$exe" "$out" || return 1
+    value=$(metric_value "$out" rt_milli)
+    require_integer rt_milli "$value" || return 1
+    samples="$samples $value"
+  done
+  median $samples
+}
+
 # instrument_tree ROOT: apply the four anchored counter insertion points to a
 # staged merge-base checkout, exactly as the HEAD source carries them.
 instrument_tree() {
@@ -236,10 +296,9 @@ record_baseline() {
   executable="$TASK_ROOT/baseline-core_speed"
   compile_source "$source_root" "$executable" "$TASK_ROOT/compile.log" \
     "$PLATFORM_DEFINE" || fail 'baseline harness failed to compile'
-  run_harness "$executable" "$TASK_ROOT/baseline.out" ||
+  rt=$(measure_median "$executable" "$TASK_ROOT/baseline") ||
     fail 'baseline harness did not pass'
-  instructions=$(metric_value "$TASK_ROOT/baseline.out" instructions)
-  rt=$(metric_value "$TASK_ROOT/baseline.out" rt_milli)
+  instructions=$(metric_value "$TASK_ROOT/baseline.$SAMPLES.out" instructions)
   require_integer baseline_instructions_per_frame "$instructions" || exit 1
   require_integer baseline_rt_multiple "$rt" || exit 1
   ipf=$((instructions / FRAMES))
@@ -275,11 +334,10 @@ record_head() {
   executable="$TASK_ROOT/head-core_speed"
   compile_source "$source_root" "$executable" "$TASK_ROOT/compile.log" \
     "$PLATFORM_DEFINE" || fail 'head harness failed to compile'
-  run_harness "$executable" "$TASK_ROOT/head.out" ||
+  rt=$(measure_median "$executable" "$TASK_ROOT/head") ||
     fail 'head harness did not pass'
   revision=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
-  instructions=$(metric_value "$TASK_ROOT/head.out" instructions)
-  rt=$(metric_value "$TASK_ROOT/head.out" rt_milli)
+  instructions=$(metric_value "$TASK_ROOT/head.$SAMPLES.out" instructions)
   require_integer accepted_instructions_per_frame "$instructions" || exit 1
   require_integer accepted_rt_multiple "$rt" || exit 1
   ipf=$((instructions / FRAMES))
@@ -344,12 +402,59 @@ run_gate() {
 
   base_out="$TASK_ROOT/baseline.out"
   head_out="$TASK_ROOT/head.out"
-  run_harness "$base_exe" "$base_out" || fail 'baseline harness did not pass'
-  run_harness "$head_exe" "$head_out" || fail 'head harness did not pass'
+  base_samples=
+  head_samples=
+  head_ipf=
+  stable=0
+  attempts=0
+  while [ "$attempts" -lt "$MAX_SAMPLE_ATTEMPTS" ] && [ "$stable" -eq 0 ]; do
+    attempts=$((attempts + 1))
+    base_samples=
+    head_samples=
+    sample=0
+    while [ "$sample" -lt "$SAMPLES" ]; do
+      sample=$((sample + 1))
+      base_out="$TASK_ROOT/baseline.$attempts.$sample.out"
+      head_out="$TASK_ROOT/head.$attempts.$sample.out"
+      run_harness "$base_exe" "$base_out" || fail 'baseline harness did not pass'
+      run_harness "$head_exe" "$head_out" || fail 'head harness did not pass'
+      base_rt=$(metric_value "$base_out" rt_milli)
+      head_rt=$(metric_value "$head_out" rt_milli)
+      require_integer baseline_rt_milli "$base_rt" || exit 1
+      require_integer head_rt_milli "$head_rt" || exit 1
+      sample_frames=$(metric_value "$head_out" frames)
+      [ "$sample_frames" = "$FRAMES" ] ||
+        fail "the head harness ran $sample_frames frames, not $FRAMES"
+      sample_ipf=$(metric_value "$head_out" instructions_per_frame_milli)
+      require_integer head_instructions_per_frame_milli "$sample_ipf" || exit 1
+      if [ -n "$head_ipf" ] && [ "$sample_ipf" != "$head_ipf" ]; then
+        fail 'the head harness reported inconsistent instructions per frame'
+      fi
+      head_ipf=$sample_ipf
+      base_samples="$base_samples $base_rt"
+      head_samples="$head_samples $head_rt"
+    done
+    base_spread=$(spread_percent $base_samples)
+    head_spread=$(spread_percent $head_samples)
+    if [ "$base_spread" -le "$STABILITY_PERCENT" ] &&
+       [ "$head_spread" -le "$STABILITY_PERCENT" ]; then
+      stable=1
+    elif [ "$attempts" -lt "$MAX_SAMPLE_ATTEMPTS" ]; then
+      printf 'check-speed: sample set %s unstable (baseline spread %s%%, head spread %s%%); resampling\n' \
+        "$attempts" "$base_spread" "$head_spread" >&2
+    fi
+  done
 
-  base_rt=$(metric_value "$base_out" rt_milli)
-  head_rt=$(metric_value "$head_out" rt_milli)
-  head_ipf=$(metric_value "$head_out" instructions_per_frame_milli)
+  base_rt=$(median $base_samples)
+  head_rt=$(median $head_samples)
+  if [ "$stable" -eq 1 ]; then
+    stable_label=yes
+  else
+    stable_label=no
+    printf 'check-speed: sample set stayed unstable after %s attempts (baseline spread %s%%, head spread %s%%); gating on the medians\n' \
+      "$attempts" "$base_spread" "$head_spread" >&2
+  fi
+
   require_integer baseline_rt_milli "$base_rt" || exit 1
   require_integer head_rt_milli "$head_rt" || exit 1
   require_integer head_instructions_per_frame_milli "$head_ipf" || exit 1
@@ -357,8 +462,9 @@ run_gate() {
   thresholds_check "$base_rt" "$head_rt" "$head_ipf" \
     $((ACCEPTED_IPF * 1000)) || exit 1
 
-  printf 'check-speed: baseline_revision=%s frames=%s baseline_rt_milli=%s head_rt_milli=%s baseline_ipf=unavailable head_ipf_milli=%s rt_floor_percent=%s ipf_tolerance_percent=%s result=pass\n' \
-    "$BASE_REVISION" "$FRAMES" "$base_rt" "$head_rt" "$head_ipf" \
+  printf 'check-speed: baseline_revision=%s frames=%s samples=%s attempts=%s stable=%s baseline_spread_percent=%s head_spread_percent=%s baseline_rt_milli=%s head_rt_milli=%s baseline_ipf=unavailable head_ipf_milli=%s rt_floor_percent=%s ipf_tolerance_percent=%s result=pass\n' \
+    "$BASE_REVISION" "$FRAMES" "$SAMPLES" "$attempts" "$stable_label" \
+    "$base_spread" "$head_spread" "$base_rt" "$head_rt" "$head_ipf" \
     "$RT_FLOOR_PERCENT" "$IPF_TOLERANCE_PERCENT"
 }
 
