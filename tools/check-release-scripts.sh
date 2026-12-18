@@ -1797,6 +1797,28 @@ case_doc_links() {
   done
 }
 
+# ---- The c64gs halt smoke wiring ----
+
+# The halt smoke is only evidence if every link in its chain stays wired: the
+# mode whitelist, the cartridge emitter, the exact core-log assertion, and the
+# CI invocation. Removing any one must fail this case.
+case_c64gs_halt_mode() {
+  c64gs="$PROJECT_ROOT/tools/check-c64gs.sh"
+  run="$PROJECT_ROOT/tools/c64gs/run.sh"
+  frontend="$PROJECT_ROOT/tools/c64gs/frontend.py"
+  beacon="$PROJECT_ROOT/tools/check-beacon.sh"
+  grep -qF -- '--halt' "$c64gs" || die 'check-c64gs.sh usage does not list --halt'
+  grep -qF -- 'emit-halting-cartridge' "$run" ||
+    die 'run.sh does not emit the halting cartridge'
+  grep -qF -- 'CPU halted on undocumented opcode $02 at $8035' "$frontend" ||
+    die 'frontend.py lacks the exact halt log assertion'
+  grep -qF -- 'check-c64gs.sh --halt' "$beacon" ||
+    die 'check-beacon.sh does not invoke the halt smoke'
+  PROFILE="$CASE/profile"
+  mkdir -p "$PROFILE"
+  refuses 2 'Usage:' "$c64gs" --halt
+}
+
 cases=0
 failures=0
 matches=0
@@ -2198,6 +2220,8 @@ check 'the maintainer workflow documents the fast check, --case and the Docker c
   case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
+check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
+  case_c64gs_halt_mode
 
 check 'writer records every key the gate requires' case_writer_keys
 check 'authored run writes an authored receipt the gate refuses' case_receipt_written authored
