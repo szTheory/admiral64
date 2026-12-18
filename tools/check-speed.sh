@@ -266,6 +266,13 @@ stage_revision() {
     fail "could not stage revision $revision"
   cp "$PROJECT_ROOT/tests/core_speed.c" "$destination/tests/core_speed.c" ||
     fail 'could not place the harness in the staged revision'
+  # Both builds must run the same authored workload, so the fixture that
+  # generates it comes from HEAD alongside the harness; only the core sources
+  # stay at the baseline revision.
+  mkdir -p "$destination/tests/fixtures"
+  cp "$PROJECT_ROOT/tests/fixtures/pal_diagnostic.h" \
+    "$destination/tests/fixtures/pal_diagnostic.h" ||
+    fail 'could not place the workload fixture in the staged revision'
 }
 
 land_file() {
