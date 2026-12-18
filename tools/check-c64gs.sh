@@ -106,6 +106,7 @@ docker build $cache_args --platform linux/amd64 --iidfile "$work/image" "$root/t
 image=$(cat "$work/image")
 printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
   "$mode" "$manifest" "$revision" "$image"
+status=0
 docker run --rm --init --cidfile "$work/container" --pull never --platform linux/amd64 \
   --network none --read-only --tmpfs /tmp:exec,size=768m \
   --user "$(id -u):$(id -g)" \
@@ -113,13 +114,27 @@ docker run --rm --init --cidfile "$work/container" --pull never --platform linux
   --mount "type=bind,source=$work/system,target=/firmware,readonly" \
   --mount "type=bind,source=$candidate,target=/candidate,readonly" \
   --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
-  "$image" timeout -k 5s 240s /smoke/run.sh "$mode"
+  "$image" timeout -k 5s 240s /smoke/run.sh "$mode" > "$work/run.log" 2>&1 ||
+  status=$?
+cat "$work/run.log"
+[ "$status" -eq 0 ] || fail "container route exited with status $status"
 "$check" --verify-candidate "$candidate"
 # A halt run is CI evidence, not stock or Deck evidence: it proves the core log
 # named the halt inside the real frontend, so it exits before the receipt block.
 if [ "$mode" = halt ]; then
   printf 'check-c64gs: halt ABI and isolated ES-DE → RetroArch smoke passed\n'
   exit 0
+fi
+# The 16 KiB CRT is generated inside the container, so its digest comes from
+# the captured run log. Record only a parsed, validated value.
+authored16=
+if [ "$mode" = authored ]; then
+  authored16=$(sed -n 's/^authored16_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored16" in
+    ''|*[!0-9a-f]*) fail 'authored 16 KiB digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored16}" -eq 64 ] ||
+    fail 'authored 16 KiB digest must be 64 hex characters'
 fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
@@ -134,6 +149,9 @@ receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
     "$(awk '$2 == "admiral64_libretro.so" { print $1 }' "$candidate/SHA256SUMS")"
   printf 'beacon_crt_sha256=%s\n' \
     "$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")"
+  if [ "$mode" = authored ]; then
+    printf 'authored16_crt_sha256=%s\n' "$authored16"
+  fi
   printf 'source_revision=%s\n' "$revision"
   printf 'candidate_manifest=%s\n' "$manifest"
   printf 'frontend_image=%s\n' "$image"

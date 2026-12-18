@@ -11,7 +11,8 @@ import xml.etree.ElementTree as xml
 from PIL import Image
 
 
-PROFILE = Path("/tmp/profile")
+PROFILE = Path(os.environ.get("A64_SMOKE_PROFILE", "/tmp/profile"))
+ROM_NAME = os.environ.get("A64_SMOKE_ROM_NAME", "Beacon.crt")
 LOGS = PROFILE / "logs"
 SHOTS = PROFILE / "screenshots"
 PCM = PROFILE / "audio.raw"
@@ -53,9 +54,10 @@ def key(name, hold=150):
 def setup(core, cartridge, mode="play"):
     """Prepare the ES-DE and RetroArch profile for one smoke run.
 
-    ``mode`` selects the exercise: the default Beacon play through, or the
-    authored halt cartridge. The cartridge is always installed as Beacon.crt so
-    the ES-DE entry and launcher are identical in both modes.
+    ``mode`` selects the exercise: the default Beacon play through, the authored
+    halt cartridge, or the authored 16 KiB fixture. ``A64_SMOKE_PROFILE`` and
+    ``A64_SMOKE_ROM_NAME`` isolate each run, so the Beacon and 16 KiB entries
+    never share configuration, logs or audio.
     """
     roms = PROFILE / "ROMs" / "c64gs"
     custom = PROFILE / "ES-DE" / "custom_systems"
@@ -63,7 +65,7 @@ def setup(core, cartridge, mode="play"):
                    "logs", "screenshots", "assets")
     for directory in (roms, custom, *(PROFILE / name for name in directories)):
         directory.mkdir(parents=True)
-    shutil.copyfile(cartridge, roms / "Beacon.crt")
+    shutil.copyfile(cartridge, roms / ROM_NAME)
     settings = {
         "system_directory": PROFILE / "system",
         "savefile_directory": PROFILE / "saves",
@@ -112,7 +114,7 @@ def setup(core, cartridge, mode="play"):
     launcher.write_text(
         '#!/bin/sh\n'
         'set -eu\n'
-        f'[ "$#" -eq 1 ] && [ "$1" = "{roms}/Beacon.crt" ]\n'
+        f'[ "$#" -eq 1 ] && [ "$1" = "{roms}/{ROM_NAME}" ]\n'
         f'echo launch >> "{LOGS}/lifecycle"\n'
         'status=0\n'
         f'ALSA_CONFIG_PATH="{PROFILE}/alsa.conf" '
@@ -173,7 +175,8 @@ def launch(from_system_view=False):
         key("Return")
         time.sleep(1)
     key("Return")
-    wait_for("ES-DE to invoke the Beacon launcher", lambda: len(lifecycle()) > before)
+    wait_for("ES-DE to invoke the cartridge launcher",
+             lambda: len(lifecycle()) > before)
     focus(r"^RetroArch")
 
 
@@ -230,6 +233,48 @@ def exercise():
 HALT_NOTICE = "CPU halted on undocumented opcode $02 at $8035"
 
 
+def stereo_pcm():
+    """True when both interleaved 16-bit channels carry a nonzero sample.
+
+    The capture is raw S16_LE stereo, so each frame is four bytes: the left
+    pair then the right pair. Check the two pairs separately rather than any
+    nonzero byte, so a silent channel cannot pass on the other channel's audio.
+    """
+    data = PCM.read_bytes()
+    if len(data) < 4:
+        return False
+    left = data[0::4]
+    left_high = data[1::4]
+    right = data[2::4]
+    right_high = data[3::4]
+    return (any(low | high for low, high in zip(left, left_high))
+            and any(low | high for low, high in zip(right, right_high)))
+
+
+def exercise_authored16():
+    """Launch the authored 16 KiB fixture and require its first screen and PCM.
+
+    The fixture is a KERNAL text boot that prints "16K OK". Columns 0 and 4 are
+    authored glyphs and column 3 is a blank space; the failure line "16K NO"
+    leaves column 4 blank, so the three cells together prove the success path.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 3, 3, 2) != (255, 255, 255)
+            and pixel(image, 0, 4, 3, 2) == (255, 255, 255),
+            "ES-DE launches the 16 KiB fixture to its 16K OK first screen")
+    wait_for("RetroArch 16 KiB audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the 16 KiB launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
 def exercise_halt():
     """Launch the halting cartridge and require its notice in the core log."""
     launch(from_system_view=True)
@@ -267,7 +312,12 @@ def main():
                 "ES-DE startup",
                 lambda: "Application startup time:" in es_log_path.read_text(),
             )
-            exercise_halt() if mode == "halt" else exercise()
+            if mode == "halt":
+                exercise_halt()
+            elif mode == "authored16":
+                exercise_authored16()
+            else:
+                exercise()
         finally:
             if es.poll() is None:
                 es.terminate()

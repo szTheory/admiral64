@@ -31,6 +31,36 @@ if [ "$mode" = halt ]; then
     python3 /smoke/frontend.py "$core" "$halting" halt
 fi
 
+if [ "$mode" = authored ]; then
+  # Beacon first, with the same commands, profile and assertions as stock; the
+  # authored run adds the 16 KiB fixture in its own isolated profile.
+  "$abi" cartridge "$core" "$profile/system" "$cartridge"
+  sha256sum "$core" "$cartridge"
+  sha1sum "$profile"/system/c64gs/*
+  export A64_SMOKE_PROFILE=$profile A64_SMOKE_ROM_NAME=Beacon.crt
+  xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' \
+    python3 /smoke/frontend.py "$core" "$cartridge"
+
+  # The authored 16 KiB fixture is generated from the committed script, not a
+  # candidate member, and runs under its own profile and ROM entry.
+  profile16=/tmp/profile16
+  cart16=/tmp/fixtures/normal-16k.crt
+  mkdir -p /tmp/fixtures
+  /src/tools/make-cartridge-fixtures.sh /tmp/fixtures
+  export XDG_CONFIG_HOME=$profile16/config XDG_DATA_HOME=$profile16/data \
+    XDG_CACHE_HOME=$profile16/cache XDG_RUNTIME_DIR=$profile16/runtime
+  export A64_SMOKE_PROFILE=$profile16 A64_SMOKE_ROM_NAME=Normal16.crt
+  mkdir -p "$profile16/system" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  "$abi" emit-cartridge-firmware-text "$profile16/system"
+  "$abi" cartridge-16k "$core" "$cart16"
+  sha256sum "$core" "$cart16"
+  sha1sum "$profile16"/system/c64gs/*
+  printf 'authored16_crt_sha256=%s\n' "$(sha256sum "$cart16" | awk '{ print $1 }')"
+  exec xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' \
+    python3 /smoke/frontend.py "$core" "$cart16" authored16
+fi
+
 "$abi" cartridge "$core" "$profile/system" "$cartridge"
 sha256sum "$core" "$cartridge"
 sha1sum "$profile"/system/c64gs/*
