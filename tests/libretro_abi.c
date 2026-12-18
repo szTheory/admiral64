@@ -51,6 +51,7 @@ typedef struct abi_api {
   unsigned (*get_region)(void);
   void *(*get_memory_data)(unsigned);
   size_t (*get_memory_size)(unsigned);
+  uint64_t (*audio_dropped_frames)(void);
 } abi_api;
 
 static abi_api api;
@@ -204,6 +205,179 @@ static size_t audio_batch_callback(const int16_t *data, size_t frames) {
   return frames;
 }
 
+/* Audio-delivery mode: a fake frontend that accepts part of a batch, none of
+ * it, or a hostile count, and records what it actually consumed. */
+#define AUDIO_STREAM_FRAMES 20000U
+#define AUDIO_BASELINE_RUNS 12U
+#define AUDIO_QUEUE_CAPACITY 4096U
+
+static int16_t audio_delivered[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_delivered_frames;
+static int16_t audio_baseline[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_baseline_frames;
+static int16_t audio_snapshot[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_snapshot_frames;
+static int16_t audio_overflow_baseline[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_overflow_baseline_frames;
+static int16_t audio_overflow[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_overflow_frames;
+static int16_t audio_scalar[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_scalar_frames;
+static uint64_t audio_produced_total;
+static unsigned audio_zero_calls;
+static int audio_hostile_armed;
+static size_t audio_hostile_offered;
+static size_t audio_hostile_returned;
+static unsigned audio_overflow_remaining;
+static int audio_overflow_accepted_any;
+static size_t audio_offered_calls[32];
+static unsigned audio_offered_call_count;
+static int audio_track_offered;
+static int audio_strict_pacing;
+
+static int audio_stream_append(int16_t *buffer, size_t *used,
+                               const int16_t *data, size_t frames) {
+  size_t index;
+  if (frames > AUDIO_STREAM_FRAMES - *used) {
+    return 0;
+  }
+  for (index = 0U; index < frames; ++index) {
+    if (data[index * 2U] != data[index * 2U + 1U]) {
+      return 0;
+    }
+  }
+  if (frames != 0U) {
+    memcpy(buffer + *used * 2U, data, frames * 2U * sizeof(int16_t));
+  }
+  *used += frames;
+  return 1;
+}
+
+static size_t audio_batch_record_full(const int16_t *data, size_t frames) {
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+    return frames;
+  }
+  ++batch_count;
+  audio_produced_total += frames;
+  if (audio_strict_pacing != 0 && (frames < 957U || frames > 958U)) {
+    callback_error = 1;
+  }
+  if (audio_track_offered != 0 && audio_offered_call_count < 32U) {
+    audio_offered_calls[audio_offered_call_count++] = frames;
+  }
+  return frames;
+}
+
+static size_t audio_batch_partial(const int16_t *data, size_t frames) {
+  const size_t accepted = frames > 3U ? frames - 3U : 0U;
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           accepted)) {
+    callback_error = 1;
+  }
+  ++batch_count;
+  return accepted;
+}
+
+static size_t audio_batch_zero_then_full(const int16_t *data, size_t frames) {
+  ++batch_count;
+  if (audio_zero_calls > 0U) {
+    --audio_zero_calls;
+    audio_snapshot_frames = 0U;
+    if (!audio_stream_append(audio_snapshot, &audio_snapshot_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+    return 0U;
+  }
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+  }
+  return frames;
+}
+
+static size_t audio_batch_hostile_once(const int16_t *data, size_t frames) {
+  if (audio_hostile_armed != 0) {
+    audio_hostile_armed = 0;
+    audio_hostile_offered = frames;
+    audio_hostile_returned = frames + 1U;
+    if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+    ++batch_count;
+    return frames + 1U;
+  }
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+  }
+  ++batch_count;
+  if (audio_strict_pacing != 0 && (frames < 957U || frames > 958U)) {
+    callback_error = 1;
+  }
+  return frames;
+}
+
+static size_t audio_batch_overflow(const int16_t *data, size_t frames) {
+  ++batch_count;
+  if (audio_overflow_remaining > 0U) {
+    --audio_overflow_remaining;
+    return 0U;
+  }
+  if (audio_overflow_accepted_any == 0) {
+    audio_overflow_accepted_any = 1;
+    audio_overflow_frames = 0U;
+    if (!audio_stream_append(audio_overflow, &audio_overflow_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+  }
+  return frames;
+}
+
+static void audio_scalar_record(int16_t left, int16_t right) {
+  if (left != right) {
+    callback_error = 1;
+  }
+  if (audio_scalar_frames >= AUDIO_STREAM_FRAMES) {
+    callback_error = 1;
+    return;
+  }
+  audio_scalar[audio_scalar_frames * 2U] = left;
+  audio_scalar[audio_scalar_frames * 2U + 1U] = right;
+  ++audio_scalar_frames;
+}
+
+static void reset_audio_streams(void) {
+  audio_delivered_frames = 0U;
+  audio_snapshot_frames = 0U;
+  audio_overflow_frames = 0U;
+  audio_scalar_frames = 0U;
+  audio_produced_total = 0U;
+  audio_zero_calls = 0U;
+  audio_hostile_armed = 0;
+  audio_hostile_offered = 0U;
+  audio_hostile_returned = 0U;
+  audio_overflow_remaining = 0U;
+  audio_overflow_accepted_any = 0;
+  audio_offered_call_count = 0U;
+  audio_track_offered = 0;
+  audio_strict_pacing = 0;
+  callback_error = 0;
+}
+
+static int audio_reload(const struct retro_game_info *game) {
+  api.unload_game();
+  if (!api.load_game(game)) {
+    return 0;
+  }
+  reset_audio_streams();
+  return 1;
+}
+
 static void input_poll_callback(void) {
   ++poll_count;
   memcpy(delivered_joypad, polled_joypad, sizeof(delivered_joypad));
@@ -275,6 +449,7 @@ static int load_api(const char *path) {
   LOAD_FUNCTION(get_region, "retro_get_region");
   LOAD_FUNCTION(get_memory_data, "retro_get_memory_data");
   LOAD_FUNCTION(get_memory_size, "retro_get_memory_size");
+  LOAD_FUNCTION(audio_dropped_frames, "a64_libretro_audio_dropped_frames");
   {
     struct retro_system_info info = {0};
     api.get_system_info(&info);
@@ -1344,10 +1519,163 @@ static int test_halt(const char *core_path, const char *directory) {
   return 1;
 }
 
-/* Normal 8 KiB cartridge that shows both joystick ports as four border bands,
- * top to bottom: port 1 directions, port 1 fire, port 2 directions, port 2
- * fire. Each port is read just before its band is written. The wait lines are
- * above 55, so each matches only once in a 312-line frame. */
+/* Fake frontend that proves partial, zero, overflow and scalar audio delivery. */
+static int test_audio(const char *core_path, const char *directory) {
+  uint8_t cartridge[BEACON_CRT_BYTES];
+  const struct retro_game_info game = {.data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t baseline_produced;
+  build_halting_cartridge(cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core for audio delivery");
+  CHECK(api.load_game(&game), "halting cartridge boots for audio delivery");
+  reset_audio_streams();
+  api.set_audio_sample_batch(audio_batch_record_full);
+  audio_strict_pacing = 1;
+  audio_track_offered = 1;
+  CHECK(run_frames(AUDIO_BASELINE_RUNS),
+        "full acceptance advances twelve PAL frames");
+  {
+    unsigned call;
+    int paced = audio_offered_call_count == AUDIO_BASELINE_RUNS;
+    for (call = 0U; call < audio_offered_call_count; ++call) {
+      if (audio_offered_calls[call] < 957U || audio_offered_calls[call] > 958U) {
+        paced = 0;
+      }
+    }
+    CHECK(paced, "every clean batch offers 957 or 958 PAL frames");
+  }
+  {
+    const uint64_t expected =
+        (uint64_t)AUDIO_BASELINE_RUNS * A64_AUDIO_SAMPLE_RATE_HZ *
+        A64_PAL_CYCLES_PER_FRAME / A64_GUEST_CLOCK_HZ;
+    uint64_t difference = audio_produced_total > expected
+                              ? audio_produced_total - expected
+                              : expected - audio_produced_total;
+    CHECK(difference <= 1U,
+          "baseline cumulative audio pacing stays within one sample");
+  }
+  baseline_produced = audio_produced_total;
+  audio_baseline_frames = audio_delivered_frames;
+  memcpy(audio_baseline, audio_delivered,
+         audio_delivered_frames * 2U * sizeof(int16_t));
+  CHECK(audio_baseline_frames == (size_t)baseline_produced &&
+            audio_baseline_frames >= 957U * AUDIO_BASELINE_RUNS,
+        "baseline records the whole twelve-frame stereo stream");
+
+  CHECK(audio_reload(&game), "reload restages before the partial phase");
+  api.set_audio_sample_batch(audio_batch_partial);
+  CHECK(run_frames(6U), "partial acceptance returns every retro_run");
+  api.set_audio_sample_batch(audio_batch_record_full);
+  CHECK(run_frames(6U), "full acceptance drains the partial remainder");
+  {
+    const size_t shorter = audio_delivered_frames < audio_baseline_frames
+                               ? audio_delivered_frames
+                               : audio_baseline_frames;
+    const size_t difference = audio_delivered_frames > audio_baseline_frames
+                                  ? audio_delivered_frames - audio_baseline_frames
+                                  : audio_baseline_frames - audio_delivered_frames;
+    CHECK(difference <= 1U,
+          "partial acceptance delivers the baseline frame total within one");
+    CHECK(memcmp(audio_delivered, audio_baseline,
+                 shorter * 2U * sizeof(int16_t)) == 0,
+          "partial acceptance delivers every frame once in baseline order");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the zero-accept phase");
+  audio_zero_calls = 3U;
+  api.set_audio_sample_batch(audio_batch_zero_then_full);
+  {
+    const int batches_before = batch_count;
+    CHECK(run_frames(8U),
+          "zero acceptance returns every retro_run and retries next call");
+    CHECK(batch_count - batches_before == 8,
+          "zero acceptance makes exactly one batch call per retro_run");
+  }
+  CHECK(audio_snapshot_frames > 0U,
+        "the zero-accept runs leave a non-empty frame snapshot");
+  CHECK(audio_delivered_frames >= 8U * 957U - 1U &&
+            audio_delivered_frames <= 8U * 958U + 1U &&
+            audio_delivered_frames <= audio_baseline_frames &&
+            memcmp(audio_delivered, audio_baseline,
+                   audio_delivered_frames * 2U * sizeof(int16_t)) == 0,
+        "zero acceptance delivers the baseline prefix with no skipped frame");
+
+  CHECK(audio_reload(&game),
+        "reload restages before the overflow baseline");
+  api.set_audio_sample_batch(audio_batch_record_full);
+  CHECK(run_frames(9U), "nine-frame full acceptance records the overflow baseline");
+  baseline_produced = audio_produced_total;
+  audio_overflow_baseline_frames = audio_delivered_frames;
+  memcpy(audio_overflow_baseline, audio_delivered,
+         audio_delivered_frames * 2U * sizeof(int16_t));
+  CHECK(baseline_produced > AUDIO_QUEUE_CAPACITY,
+        "nine PAL frames produce more than the queue capacity");
+
+  CHECK(audio_reload(&game), "reload restages before the overflow phase");
+  CHECK(api.audio_dropped_frames() == 0U,
+        "a reload clears the observed drop counter");
+  audio_overflow_remaining = 8U;
+  api.set_audio_sample_batch(audio_batch_overflow);
+  CHECK(run_frames(9U), "overflowing acceptance returns every retro_run");
+  CHECK(api.audio_dropped_frames() > 0U,
+        "overflow counts the oldest frames it drops");
+  CHECK(audio_overflow_frames > 0U &&
+            audio_overflow_frames <= AUDIO_QUEUE_CAPACITY,
+        "the first accepted overflow batch is bounded by the queue capacity");
+  {
+    const size_t start = (size_t)baseline_produced - audio_overflow_frames;
+    CHECK(start + audio_overflow_frames <= audio_overflow_baseline_frames &&
+              memcmp(audio_overflow, audio_overflow_baseline + start * 2U,
+                     audio_overflow_frames * 2U * sizeof(int16_t)) == 0,
+          "overflow delivers the newest baseline suffix, proving drop-oldest");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the hostile-return phase");
+  audio_strict_pacing = 1;
+  audio_hostile_armed = 1;
+  api.set_audio_sample_batch(audio_batch_hostile_once);
+  CHECK(run_frames(AUDIO_BASELINE_RUNS),
+        "a hostile accepted count still returns every retro_run");
+  CHECK(audio_hostile_returned == audio_hostile_offered + 1U,
+        "the hostile callback really returned one frame more than offered");
+  {
+    const size_t shorter = audio_delivered_frames < audio_baseline_frames
+                               ? audio_delivered_frames
+                               : audio_baseline_frames;
+    const size_t difference = audio_delivered_frames > audio_baseline_frames
+                                  ? audio_delivered_frames - audio_baseline_frames
+                                  : audio_baseline_frames - audio_delivered_frames;
+    CHECK(difference <= 1U &&
+              memcmp(audio_delivered, audio_baseline,
+                     shorter * 2U * sizeof(int16_t)) == 0,
+          "the accepted clamp keeps the baseline stream byte for byte");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the scalar-drain phase");
+  audio_zero_calls = 3U;
+  api.set_audio_sample_batch(audio_batch_zero_then_full);
+  CHECK(run_frames(1U), "one zero-accept frame queues the offered frames");
+  CHECK(audio_snapshot_frames > 0U,
+        "the scalar phase has a queued remainder to compare");
+  api.set_audio_sample_batch(NULL);
+  api.set_audio_sample(audio_scalar_record);
+  api.run();
+  CHECK(audio_scalar_frames >= audio_snapshot_frames &&
+            memcmp(audio_scalar, audio_snapshot,
+                   audio_snapshot_frames * 2U * sizeof(int16_t)) == 0,
+        "the scalar path drains the queue before the new frame");
+  api.set_audio_sample(audio_callback);
+  api.set_audio_sample_batch(audio_batch_callback);
+  CHECK(callback_error == 0,
+        "every audio callback saw matched stereo channels");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
 static void build_pads_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
   static const uint8_t roml[] = {
       /* $8000: cold and warm vectors, CBM80 */
@@ -1616,6 +1944,9 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "pads") == 0) {
     return run_with_firmware(test_pads, argv[2]) != 0 ? 0 : 1;
   }
+  if (argc == 3 && strcmp(argv[1], "audio") == 0) {
+    return run_with_firmware(test_audio, argv[2]) != 0 ? 0 : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -1644,6 +1975,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
+                  "       libretro_abi_test audio CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n"
                   "       libretro_abi_test emit-halting-cartridge FILE\n");
     return 2;
