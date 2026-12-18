@@ -50,6 +50,7 @@ step cpu-vectors python3 -I tools/extract-65x02-vectors.py --self-test
 step pal tools/check-pal.sh
 step timing-mutant tools/check-timing-mutant.sh
 step cpu-mutant tools/check-cpu-mutant.sh
+step sid-mutant tools/check-sid-mutant.sh
 
 printf 'check-fast: ok in %ss (fast subset only, not a substitute for tools/check-release-scripts.sh and the hosted run)\n' \
   "$(( $(date +%s) - started ))"

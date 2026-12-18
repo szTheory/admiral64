@@ -41,7 +41,7 @@ static void a64_sid_noise_clock(uint32_t *sr) {
 /* TEST falling completes one shift with the inverted bit 17 fed back. */
 static void a64_sid_noise_test_shift(uint32_t *sr) {
   const uint32_t bit0 = ((~*sr) >> 17) & UINT32_C(1);
-  *sr = ((*sr << 1) | bit0) & UINT32_C(0x7FFFFF);
+  *sr = ((*sr << 1U) | bit0) & UINT32_C(0x7FFFFF);
 }
 
 void a64_sid_reset(a64_sid *sid) {
