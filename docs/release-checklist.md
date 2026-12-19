@@ -107,8 +107,8 @@ it names creates a tag, a release or an upload.
 
    If it differs from the record, extract both archives and run
    `diff -r` on them. If a member that ran on the Deck differs (the core,
-   `beacon.crt`, `install.sh` or `rollback.sh`), qualify again. Otherwise record
-   that the archive was rewrapped.
+   `beacon.crt`, `admiral64_libretro.info`, `install.sh` or `rollback.sh`),
+   qualify again. Otherwise record that the archive was rewrapped.
 
 8. **Build inputs since the candidate.** Compare the candidate's source
    revision with HEAD over the build inputs.

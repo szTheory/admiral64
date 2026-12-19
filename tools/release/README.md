@@ -65,21 +65,18 @@ file were not both replaced, so take the digest from the release itself.
 
 ## 2. Install
 
-Choose your frontend's core directory and the content directory for this
-system. Both must exist. Quit the frontend first.
+Choose your frontend's core directory, the content directory for this system
+and the core-info directory. All three must exist. Quit the frontend first.
 
 ```sh
-./install.sh --core-dir DIR --content-dir DIR
+./install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-The script writes `admiral64_libretro.so` to the core directory and
-`Beacon.crt` to the content directory. Files already at those two paths are
-backed up with the suffix `.a64-previous`.
-
-The bundle also ships `candidate/admiral64_libretro.info`, the libretro core
-metadata. `install.sh` does not install it. Copy it yourself to your frontend's
-core-info directory so the frontend shows the core name, the supported
-extensions and the firmware entries.
+The script writes `admiral64_libretro.so` to the core directory, `Beacon.crt`
+to the content directory and `admiral64_libretro.info` to the core-info
+directory. Files already at those three paths are backed up with the suffix
+`.a64-previous`. The `.info` is the libretro core metadata, so the frontend
+shows the core name, the supported extensions and the firmware entries.
 
 ## 3. Play
 
@@ -94,12 +91,13 @@ extensions and the firmware entries.
 Quit the frontend, then run the rollback script with the same directories:
 
 ```sh
-./rollback.sh --core-dir DIR --content-dir DIR
+./rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-It restores the backed-up files and removes files that did not exist before the
-install. Keep this extracted bundle until you no longer need to roll back. It
-refuses to overwrite a core or cartridge that changed after the install.
+It restores the backed-up core, cartridge and `.info`, and removes the three
+files that did not exist before the install. Keep this extracted bundle until
+you no longer need to roll back. It refuses to overwrite a core, cartridge or
+`.info` that changed after the install.
 
 ## 5. Recover
 

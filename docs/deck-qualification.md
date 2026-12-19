@@ -54,14 +54,16 @@ looks like.
 
 ## 3. Install
 
-Pass the two directories you wrote down. They are never defaulted.
+Pass the two directories you wrote down and the frontend's core-info
+directory. They are never defaulted.
 
 ```sh
-./install.sh --core-dir DIR --content-dir DIR
+./install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-It writes `admiral64_libretro.so` into the core directory and `Beacon.crt`
-into the content directory, and keeps a record so that step 9 can undo it.
+It writes `admiral64_libretro.so` into the core directory, `Beacon.crt` into
+the content directory and `admiral64_libretro.info` into the core-info
+directory, and keeps a record so that step 9 can undo it.
 
 ## 4. Check the firmware identities
 
@@ -125,11 +127,11 @@ validation command refuses a failed receipt, which is intended.
 ## 9. Roll back
 
 ```sh
-./rollback.sh --core-dir DIR --content-dir DIR
+./rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-with the same two directories. It puts back the files that were there before
-step 3, or removes the two it added.
+with the same three directories. It puts back the core, cartridge and `.info`
+that were there before step 3, or removes the three it added.
 
 ## 10. Requalification
 

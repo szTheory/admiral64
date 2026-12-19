@@ -1805,8 +1805,9 @@ case_version() {
 
 case_doc_runbook() {
   [ -s "$RUNBOOK" ] || die 'docs/deck-qualification.md is missing'
-  for needle in --core-dir --content-dir install.sh rollback.sh 'sha256sum -c' sha1sum \
-      'Commodore 64 Games System' Beacon.crt 'check-receipt deck' 'invalidates both'; do
+  for needle in --core-dir --content-dir --core-info-dir install.sh rollback.sh \
+      'sha256sum -c' sha1sum 'Commodore 64 Games System' Beacon.crt \
+      'check-receipt deck' 'invalidates both'; do
     grep -qF -- "$needle" "$RUNBOOK" || die "the runbook lacks $needle"
   done
   keys=$(sed -n "s/^COMMON_KEYS='\(.*\)'$/\1/p; s/^STOCK_KEYS='\(.*\)'$/\1/p; s/^DECK_KEYS='\(.*\)'$/\1/p" "$GATE")
@@ -1836,7 +1837,7 @@ case_doc_checklist() {
   [ -s "$CHECKLIST" ] || die 'docs/release-checklist.md is missing'
   for needle in 'tools/check-public-tree.sh --history' tools/check-release-scripts.sh \
       tools/prepare-release.sh check-receipt 'tools/check-promotion.sh dist/' \
-      tar.gz.sha256 'diff -r'; do
+      tar.gz.sha256 'diff -r' admiral64_libretro.info; do
     grep -qF -- "$needle" "$CHECKLIST" || die "the checklist lacks $needle"
   done
   [ "$(grep '^#' "$CHECKLIST" | tail -n 1)" = '## Authorize publication' ] ||
