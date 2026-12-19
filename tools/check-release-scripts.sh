@@ -1278,7 +1278,19 @@ case "$1" in
       [ "$1" != --iidfile ] || printf 'sha256:synthetic\n' > "$2"
       shift
     done ;;
-  run|rm) ;;
+  run)
+    # The authored route prints the fixture digest the receipt records; the
+    # stub must emit it or the gate rightly refuses the receipt.
+    previous=''
+    for argument in "$@"; do
+      if [ "$previous" = /smoke/run.sh ] && [ "$argument" = authored ]; then
+        printf 'authored16_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        break
+      fi
+      previous=$argument
+    done ;;
+  rm) ;;
   *) exit 1 ;;
 esac
 SHIM
