@@ -26,6 +26,7 @@
 #define BEACON_CRT_BYTES (80U + A64_ROML_ROM_BYTES)
 #define CRT_16K_BYTES (64U + 2U * (16U + A64_ROML_ROM_BYTES))
 #define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
+#define CRT_16K_SINGLE_BYTES (64U + 16U + 2U * A64_ROML_ROM_BYTES)
 #define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
@@ -1490,33 +1491,50 @@ static void build_halting_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
   memcpy(cartridge + 80U, roml, sizeof(roml));
 }
 
+/* The normal 16 KiB header and ROML payload, shared by both encodings: the
+ * two-CHIP form and the single-CHIP form the retail corpus uses. */
+static const uint8_t normal_16k_header[] = {
+    'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
+    'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
+    0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
+    0x00U, 0x00U};
+static const uint8_t normal_16k_roml[] = {
+    /* $8000: cold and warm vectors, CBM80 */
+    0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+    /* $8009: screen on, blue background */
+    0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
+    /* $8013: mirror $A000 into the border forever */
+    0xADU, 0x00U, 0xA0U, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+
 /* Normal 16 KiB cartridge, EXROM low / GAME low: two 8 KiB ROM CHIP packets
  * at $8000 and $A000. Screen on, then a loop mirroring $A000 into the border. */
 static void build_normal_16k_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
-  static const uint8_t header[] = {
-      'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
-      'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
-      0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
-      0x00U, 0x00U};
   static const uint8_t low_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
                                      0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
                                      0x80U, 0x00U, 0x20U, 0x00U};
   static const uint8_t high_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
                                       0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
                                       0xA0U, 0x00U, 0x20U, 0x00U};
-  static const uint8_t roml[] = {
-      /* $8000: cold and warm vectors, CBM80 */
-      0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
-      /* $8009: screen on, blue background */
-      0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
-      /* $8013: mirror $A000 into the border forever */
-      0xADU, 0x00U, 0xA0U, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
   memset(cartridge, 0, CRT_16K_BYTES);
-  memcpy(cartridge, header, sizeof(header));
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
   memcpy(cartridge + 64U, low_chip, sizeof(low_chip));
-  memcpy(cartridge + 80U, roml, sizeof(roml));
+  memcpy(cartridge + 80U, normal_16k_roml, sizeof(normal_16k_roml));
   memcpy(cartridge + SECOND_CHIP_OFFSET, high_chip, sizeof(high_chip));
   cartridge[SECOND_CHIP_OFFSET + 16U] = 0x02U;
+}
+
+/* The same layout in one 16400-byte ROM CHIP at $8000: the first half is
+ * ROML and the second half is ROMH. */
+static void build_normal_16k_single_cartridge(
+    uint8_t cartridge[CRT_16K_SINGLE_BYTES]) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x40U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x40U, 0x00U};
+  memset(cartridge, 0, CRT_16K_SINGLE_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  memcpy(cartridge + 64U, chip, sizeof(chip));
+  memcpy(cartridge + 80U, normal_16k_roml, sizeof(normal_16k_roml));
+  cartridge[80U + A64_ROML_ROM_BYTES] = 0x02U;
 }
 
 static int fire_until_halt(unsigned expected_messages) {
@@ -1584,9 +1602,11 @@ static int test_halt(const char *core_path, const char *directory) {
 static int test_crt_layout(const char *core_path, const char *directory) {
   /* One single- or double-field mutation per unsupported layout, each named
    * by its own refusal. The legacy mode string stays reachable for its real
-   * cause.
+   * cause. `single` selects the single-CHIP base so each row names the
+   * encoding it mutates.
    */
   static const struct {
+    int single;
     size_t offset;
     uint8_t value;
     size_t second_offset;
@@ -1594,26 +1614,36 @@ static int test_crt_layout(const char *core_path, const char *directory) {
     size_t size;
     const char *error;
   } invalid[] = {
-      {0x19U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, 0x19U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "16 KiB mode requires EXROM low and GAME low"},
-      {NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
+      {0, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
        "16 KiB mode requires exactly two ROM CHIP packets"},
-      {SECOND_CHIP_OFFSET + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, SECOND_CHIP_OFFSET + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "16 KiB mode requires the high ROM CHIP at $A000"},
-      {SECOND_CHIP_OFFSET + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, SECOND_CHIP_OFFSET + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
-      {0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax cartridges are not supported"},
-      {0x17U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, 0x17U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "bank-switched cartridge hardware types are not supported"},
-      {0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
+      {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
-      {NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
+      {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
        "expected two ROM CHIP packets and no trailing data"},
+      {1, 64U + 12U, 0xA0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES,
+       "16 KiB mode requires the single ROM CHIP at $8000"},
+      {1, 64U + 14U, 0x20U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES,
+       "16 KiB mode requires the single ROM CHIP to hold 16384 bytes"},
+      {1, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
+       "16 KiB single ROM CHIP packet is truncated"},
+      {1, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES + 1U,
+       "expected one 16 KiB ROM CHIP packet and no trailing data"},
   };
   const size_t case_count = sizeof(invalid) / sizeof(invalid[0]);
   uint8_t cartridge[CRT_16K_BYTES];
   uint8_t mutated[CRT_16K_BYTES + 1U];
+  uint8_t single_cartridge[CRT_16K_SINGLE_BYTES];
+  uint8_t single_mutated[CRT_16K_SINGLE_BYTES + 1U];
   char messages[sizeof(invalid) / sizeof(invalid[0])][256];
   struct retro_game_info bad = {
       .path = "layout.crt", .data = mutated, .size = CRT_16K_BYTES};
@@ -1622,6 +1652,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
                                        .size = sizeof(cartridge)};
   uint64_t live;
   build_normal_16k_cartridge(cartridge);
+  build_normal_16k_single_cartridge(single_cartridge);
   CHECK(load_api(core_path) && initialize_frontend(directory),
         "frontend initializes the core");
   CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
@@ -1629,24 +1660,23 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   live = frame_hash();
   CHECK(run_frames(1U) && frame_hash() == live,
         "the 16 KiB border loop presents a stable frame");
-  memcpy(mutated, cartridge, sizeof(cartridge));
-  mutated[CRT_16K_BYTES] = 0U;
   for (size_t i = 0U; i < case_count; ++i) {
+    uint8_t *const base = invalid[i].single != 0 ? single_cartridge : cartridge;
+    uint8_t *const target = invalid[i].single != 0 ? single_mutated : mutated;
+    const size_t base_size =
+        invalid[i].single != 0 ? CRT_16K_SINGLE_BYTES : CRT_16K_BYTES;
+    memcpy(target, base, base_size);
+    target[base_size] = 0U;
     if (invalid[i].offset != NO_OFFSET) {
-      mutated[invalid[i].offset] = invalid[i].value;
+      target[invalid[i].offset] = invalid[i].value;
     }
     if (invalid[i].second_offset != NO_OFFSET) {
-      mutated[invalid[i].second_offset] = invalid[i].second_value;
+      target[invalid[i].second_offset] = invalid[i].second_value;
     }
+    bad.data = target;
     bad.size = invalid[i].size;
     CHECK(cartridge_refuses(&bad, invalid[i].error), invalid[i].error);
     (void)snprintf(messages[i], sizeof(messages[i]), "%s", last_core_error);
-    if (invalid[i].offset != NO_OFFSET) {
-      mutated[invalid[i].offset] = cartridge[invalid[i].offset];
-    }
-    if (invalid[i].second_offset != NO_OFFSET) {
-      mutated[invalid[i].second_offset] = cartridge[invalid[i].second_offset];
-    }
   }
   {
     int distinct = 1;
@@ -1697,6 +1727,43 @@ static int test_cartridge_16k(const char *core_path, const char *directory,
         "the success O at column 4 is rendered white");
   CHECK(nonzero_audio_samples > before_audio,
         "the authored fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored single-CHIP 16 KiB fixture is the same KERNAL text boot in the
+ * corpus encoding: one 16400-byte CHIP at $8000. It must reach the same
+ * "16K OK" first screen and produce PCM. */
+static int test_cartridge_16k_single(const char *core_path,
+                                     const char *directory,
+                                     const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_SINGLE_BYTES];
+  const struct retro_game_info game = {.path = "normal-16k-single.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored single-CHIP 16 KiB fixture is exactly 16464 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game),
+        "authored single-CHIP 16 KiB normal cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U),
+        "the single-CHIP 16 KiB text boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the single-CHIP fixture produces nonzero PCM through the core");
   CHECK(callback_error == 0, "the core reports no callback error");
   api.unload_game();
   api.deinit();
@@ -2179,6 +2246,12 @@ int main(int argc, char **argv) {
     return run_with_firmware_path(test_cartridge_16k, argv[2], argv[3]) != 0 ? 0
                                                                             : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "cartridge-16k-single") == 0) {
+    return run_with_firmware_path(test_cartridge_16k_single, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -2206,6 +2279,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test lifecycle CORE ROM_DIR\n"
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
                   "       libretro_abi_test cartridge-16k CORE CRT\n"
+                  "       libretro_abi_test cartridge-16k-single CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
