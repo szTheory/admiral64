@@ -1765,6 +1765,13 @@ case_doc_runbook() {
     esac
     grep -qF "\`$key\`" "$RUNBOOK" || die "the runbook does not name $key"
   done
+  # The runbook's carry list and the gate's CARRY_PATHS must agree, so read the
+  # multi-line list out of the gate and require every path in the runbook.
+  carry=$(sed -n "/^CARRY_PATHS='/,/'/p" "$GATE" | tr '\n' ' ' |
+    sed "s/^CARRY_PATHS='//; s/'//g")
+  for path in $carry; do
+    grep -qF -- "$path" "$RUNBOOK" || die "the runbook does not name the carry path $path"
+  done
   grep -qF rom_390852_01_u4_sha1 "$RUNBOOK" || die 'the runbook does not name the stock ROM key'
   confirm=$(line_of '## 2. Confirm the entry' "$RUNBOOK")
   install=$(line_of '## 3. Install' "$RUNBOOK")
@@ -2224,9 +2231,9 @@ check 'replay leaves no pass without a ROM' \
 check 'replay keeps a file that is not a replay receipt' case_replay_keeps_other_file
 check 'replay waits for a line the harness prints' case_replay_line
 
-check 'gate carries a physical receipt past a machine change' case_carry_accepts src/machine.c
+check 'gate carries a physical receipt past a docs change' case_carry_accepts docs/c64gs-play.md
 check 'gate takes an exact Deck receipt beside a replay' case_carry_exact
-for path in src/sid.c src/machine_internal.h \
+for path in src/sid.c src/machine_internal.h src/machine.c src/cpu6510.c \
     integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
     tools/release/install.sh tools/release/rollback.sh tools/release/members.txt \
     tools/libretro-builder/Dockerfile games/beacon/build.py; do

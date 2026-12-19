@@ -171,7 +171,8 @@ tools/check-promotion.sh dist/admiral64-v0.3.0-linux-x86_64.tar.gz \
 
 The gate names the physical receipt it carried forward. It refuses when any of
 these differs between that receipt's `source_revision` and the candidate's, or
-when Git cannot compare them: `integrations/libretro/`,
+when Git cannot compare them: `integrations/libretro/`, `src/sid.c`,
+`src/machine_internal.h`, `src/machine.c`, `src/cpu6510.c`,
 `tools/release/install.sh`, `tools/release/rollback.sh`,
 `tools/release/members.txt`, `tools/libretro-builder/` and `games/beacon/`.
 Then run the physical session again. Run it again too after a change the gate
