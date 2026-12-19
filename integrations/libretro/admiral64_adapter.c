@@ -223,6 +223,8 @@ static const char *a64_firmware_issue_name(a64_firmware_issue issue) {
     return "malformed cartridge ROM";
   case A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT:
     return "cartridge cold-start entry timed out";
+  case A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR:
+    return "Ultimax reset vector is outside cartridge ROM";
   case A64_FIRMWARE_ISSUE_NONE:
   default:
     return "unknown";

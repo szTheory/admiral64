@@ -89,6 +89,34 @@ static int traced_ultimax_entry(const a64_machine *machine) {
   return 0;
 }
 
+/* The first opcode fetch after the ROMH reset-vector pair, and its value. */
+static int traced_vector_fetch(const a64_machine *machine,
+                               uint16_t expected_address,
+                               uint8_t expected_value) {
+  unsigned vector_reads = 0U;
+  for (size_t index = 0U; index < a64_machine_test_trace_count(machine);
+       ++index) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, index, &event) ||
+        event.owner != A64_BUS_OWNER_CPU) {
+      continue;
+    }
+    if (event.requested_phase == A64_CPU_PHASE_RESET_VECTOR &&
+        event.address == 0xFFFCU) {
+      vector_reads = 1U;
+    } else if (vector_reads == 1U &&
+               event.requested_phase == A64_CPU_PHASE_RESET_VECTOR &&
+               event.address == 0xFFFDU) {
+      vector_reads = 2U;
+    } else if (vector_reads == 2U &&
+               event.requested_phase == A64_CPU_PHASE_OPCODE_FETCH) {
+      return event.address == expected_address &&
+             event.value == expected_value;
+    }
+  }
+  return 0;
+}
+
 static int check_banking(a64_machine *machine) {
   a64_bus_write_cpu(machine, 0x8009U, 0xA5U);
   for (unsigned port = 0U; port < 8U; ++port) {
@@ -518,6 +546,7 @@ static int test_image(void) {
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   uint8_t roml[A64_ROML_ROM_BYTES];
   uint8_t romh[A64_ROMH_ROM_BYTES];
+  uint8_t ultimax_romh[A64_ROMH_ROM_BYTES];
   uint8_t bank_bytes[3][A64_ROML_ROM_BYTES];
   a64_rom_view banks[3];
   a64_rom_view over_cap_banks[A64_CARTRIDGE_MAX_BANKS + 1U];
@@ -665,6 +694,35 @@ static int test_image(void) {
   if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
                             A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
                             "an Ultimax image without ROMH is refused")) {
+    goto done;
+  }
+  /* A ROMH reset vector that cannot be served by cartridge ROM is refused by
+   * name before a candidate exists. The three classes are RAM ($0400), open
+   * bus ($A000) and I/O ($C000). A local ROMH copy keeps the shared array
+   * untouched for the later cases. */
+  memset(ultimax_romh, 0, sizeof(ultimax_romh));
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){ultimax_romh, sizeof(ultimax_romh)}, NULL, 0U);
+  ultimax_romh[0x1FFCU] = 0x00U;
+  ultimax_romh[0x1FFDU] = 0x04U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR,
+                            "an Ultimax vector into RAM is refused")) {
+    goto done;
+  }
+  ultimax_romh[0x1FFCU] = 0x00U;
+  ultimax_romh[0x1FFDU] = 0xA0U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR,
+                            "an Ultimax vector into open bus is refused")) {
+    goto done;
+  }
+  ultimax_romh[0x1FFCU] = 0x00U;
+  ultimax_romh[0x1FFDU] = 0xC0U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR,
+                            "an Ultimax vector into I/O is refused")) {
     goto done;
   }
   malformed = a64_cartridge_image_initialize(
@@ -1109,6 +1167,31 @@ static int test_ultimax(const char *crt_path) {
     for (size_t sample = 0U; sample < result.audio_samples_produced;
          ++sample) {
       heard |= audio[sample] != 0;
+    }
+  }
+  {
+    /* A ROML reset vector boots too, and its first fetch is ROM-served. The
+     * second boot replaces the machine, so every assertion above must already
+     * have run. */
+    uint8_t roml_copy[A64_ROML_ROM_BYTES];
+    uint8_t romh_copy[A64_ROMH_ROM_BYTES];
+    memcpy(roml_copy, container + 80U, sizeof(roml_copy));
+    memcpy(romh_copy, container + 8288U, sizeof(romh_copy));
+    roml_copy[9U] = 0x4CU; /* JMP $8009 */
+    roml_copy[10U] = 0x09U;
+    roml_copy[11U] = 0x80U;
+    romh_copy[0x1FFCU] = 0x09U;
+    romh_copy[0x1FFDU] = 0x80U;
+    image = a64_cartridge_image_initialize(
+        A64_CARTRIDGE_LAYOUT_ULTIMAX,
+        (a64_rom_view){roml_copy, sizeof(roml_copy)},
+        (a64_rom_view){romh_copy, sizeof(romh_copy)}, NULL, 0U);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "an Ultimax ROML reset vector boots") ||
+        !require(traced_vector_fetch(machine, 0x8009U, roml_copy[9U]),
+                 "the first fetch at $8009 is served by the owned ROML byte")) {
+      goto done;
     }
   }
   passed = require(heard, "the Ultimax fixture produces nonzero PCM");

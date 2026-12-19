@@ -1220,22 +1220,26 @@ a64_status a64_machine_boot_cartridge_image(
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
   }
+  if (ultimax) {
+    /* The shape arm above guarantees a non-NULL, 8192-byte ROMH view, so this
+     * read is in bounds. A vector into RAM, open bus or I/O can never be
+     * served by the owned ROM, so refuse it by name before a candidate
+     * exists. is_cartridge_entry() is not reused here: its window starts at
+     * $8009 and never reaches $E000. */
+    cold_entry = read_le16(image->romh.data + 0x1FFCU);
+    if (!((cold_entry >= UINT16_C(0x8000) &&
+           cold_entry < UINT16_C(0xA000)) ||
+          cold_entry >= UINT16_C(0xE000))) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR);
+    }
+  }
   status = create_boot_candidate(owned_machine, firmware, image, &candidate,
                                  out_diagnostic);
   if (status != A64_OK) {
     return status;
   }
-  if (ultimax) {
-    cold_entry = read_le16(candidate->bus.romh + 0x1FFCU);
-    if (!((cold_entry >= UINT16_C(0x8000) &&
-           cold_entry < UINT16_C(0xA000)) ||
-          cold_entry >= UINT16_C(0xE000))) {
-      a64_machine_destroy(&candidate);
-      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
-                              A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
-      return A64_NOT_LOADED;
-    }
-  } else {
+  if (!ultimax) {
     if (read_le16(candidate->bus.kernal_rom + 0x1FFCU) < UINT16_C(0xE000)) {
       a64_machine_destroy(&candidate);
       set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);

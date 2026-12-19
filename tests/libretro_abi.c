@@ -1766,6 +1766,18 @@ static int test_crt_layout(const char *core_path, const char *directory) {
                           "Ultimax ROM CHIP packet must contain exactly 8192 bytes"),
         "the fixed check order names the low packet-size fault before the "
         "high load");
+  /* A ROMH reset vector into RAM ($0400) is refused by name at the adapter
+   * boundary, so the new issue never logs as "unknown". This row stays
+   * outside messages[] because its reason is not one of the malformed-shape
+   * strings the distinctness check compares. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[SECOND_CHIP_OFFSET + 16U + 0x1FFCU] = 0x00U;
+  ultimax_mutated[SECOND_CHIP_OFFSET + 16U + 0x1FFDU] = 0x04U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Ultimax reset vector is outside cartridge ROM"),
+        "the adapter names an out-of-range Ultimax reset vector");
   CHECK(run_frames(1U) && frame_hash() == live,
         "the refused loads leave the 16 KiB session playable");
   api.unload_game();

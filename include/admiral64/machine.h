@@ -73,7 +73,10 @@ typedef enum a64_firmware_issue {
   A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE,
   A64_FIRMWARE_ISSUE_READY_TIMEOUT,
   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
-  A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT
+  A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT,
+  /* The ROMH reset vector of an Ultimax image is outside cartridge ROM:
+   * neither ROML ($8000-$9FFF) nor ROMH ($E000-$FFFF). */
+  A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR
 } a64_firmware_issue;
 
 typedef struct a64_firmware_diagnostic {
