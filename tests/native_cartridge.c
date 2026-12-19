@@ -304,6 +304,11 @@ static const char *const decode_ultimax_d020_witness[8] = {
     "DECODE_ULTIMAX_D020_PORT_2", "DECODE_ULTIMAX_D020_PORT_3",
     "DECODE_ULTIMAX_D020_PORT_4", "DECODE_ULTIMAX_D020_PORT_5",
     "DECODE_ULTIMAX_D020_PORT_6", "DECODE_ULTIMAX_D020_PORT_7"};
+static const char *const decode_ultimax_d400_witness[8] = {
+    "DECODE_ULTIMAX_D400_PORT_0", "DECODE_ULTIMAX_D400_PORT_1",
+    "DECODE_ULTIMAX_D400_PORT_2", "DECODE_ULTIMAX_D400_PORT_3",
+    "DECODE_ULTIMAX_D400_PORT_4", "DECODE_ULTIMAX_D400_PORT_5",
+    "DECODE_ULTIMAX_D400_PORT_6", "DECODE_ULTIMAX_D400_PORT_7"};
 static const char *const decode_ultimax_d800_witness[8] = {
     "DECODE_ULTIMAX_D800_PORT_0", "DECODE_ULTIMAX_D800_PORT_1",
     "DECODE_ULTIMAX_D800_PORT_2", "DECODE_ULTIMAX_D800_PORT_3",
@@ -349,6 +354,8 @@ static int decode_sweep_ultimax(a64_machine *machine, const uint8_t table[64]) {
         !require((a64_bus_read_cpu(machine, 0xD020U) & 0x0FU) == 0x0AU &&
                      a64_bus_read_cpu(machine, 0xD020U) != 0x7CU,
                  decode_ultimax_d020_witness[port]) ||
+        !require(a64_bus_read_cpu(machine, 0xD400U) == 0xAAU,
+                 decode_ultimax_d400_witness[port]) ||
         !require((a64_bus_read_cpu(machine, 0xD800U) & 0x0FU) == 0x0AU,
                  decode_ultimax_d800_witness[port]) ||
         !require(a64_bus_read_cpu(machine, 0xDFFFU) == 0xFFU,
