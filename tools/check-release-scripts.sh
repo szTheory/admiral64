@@ -1803,6 +1803,24 @@ case_version() {
   refuses 1 "$3" "$PROJECT_ROOT/tools/check-version.sh" "$tree"
 }
 
+# A scratch tree of the gate constant, the checker and the checklist, then one
+# disagreement between the quoted floor and the gate's floor.
+case_speed_floor() {
+  tree=$CASE/tree
+  mkdir -p "$tree/tools" "$tree/docs"
+  for path in tools/check-speed.sh tools/check-speed-floor.sh \
+      docs/release-checklist.md; do
+    cp "$PROJECT_ROOT/$path" "$tree/$path"
+  done
+  "$PROJECT_ROOT/tools/check-speed-floor.sh" "$tree" > /dev/null ||
+    die 'the unchanged pair is refused'
+  edit "$tree/docs/release-checklist.md" \
+    's/rt_floor_percent=[0-9][0-9]*/rt_floor_percent=80/'
+  PROFILE=$tree
+  refuses 1 'rt_floor_percent=80 but the gate uses' \
+    "$PROJECT_ROOT/tools/check-speed-floor.sh" "$tree"
+}
+
 case_doc_runbook() {
   [ -s "$RUNBOOK" ] || die 'docs/deck-qualification.md is missing'
   for needle in --core-dir --content-dir --core-info-dir install.sh rollback.sh \
@@ -2337,6 +2355,7 @@ check 'the version check refuses a rights review without its title' \
 check 'the version check refuses a literal core version' \
   case_version integrations/libretro/admiral64_adapter.c \
     "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
+check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
 check 'the maintainer workflow documents the fast check, --case and the Docker cache' \

@@ -56,7 +56,7 @@ it names creates a tag, a release or an upload.
    ```
 
    Each ends with a `result=pass` line naming its thresholds:
-   `check-speed: baseline_revision=38c78d7e48bac74c71dd72760b69787d46f26ee5 ... rt_floor_percent=80 ipf_tolerance_percent=10 result=pass`
+   `check-speed: baseline_revision=38c78d7e48bac74c71dd72760b69787d46f26ee5 ... rt_floor_percent=60 ipf_tolerance_percent=10 result=pass`
    and `check-speed-mutant: ... witness=rt-floor result=pass`. The speed gate
    records a same-host real-time ratio and a deterministic instructions-per-frame
    value against the committed baseline; it does not claim absolute performance
