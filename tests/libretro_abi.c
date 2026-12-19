@@ -1589,6 +1589,35 @@ static void build_magic_desk_cartridge(uint8_t cartridge[CRT_MAGIC_DESK_BYTES]) 
   cartridge[bank_2 + 16U + 0x200U] = 0x36U;
 }
 
+/* A contiguous Magic Desk image whose packets declare banks 0..bank_count-1.
+ * Bank 0 carries the normal 16 KiB ROML payload so a 64-bank image is bootable;
+ * the other banks are zero. Heap-allocated because the boundary images are far
+ * too large for the stack. */
+static uint8_t *build_banked_magic_desk(size_t bank_count, size_t *out_size) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  const size_t packet = 16U + A64_ROML_ROM_BYTES;
+  const size_t size = 64U + bank_count * packet;
+  uint8_t *image = (uint8_t *)malloc(size);
+  size_t bank;
+  if (image == NULL) {
+    return NULL;
+  }
+  memset(image, 0, size);
+  memcpy(image, normal_16k_header, sizeof(normal_16k_header));
+  image[0x17U] = 0x13U;
+  for (bank = 0U; bank < bank_count; ++bank) {
+    const size_t offset = 64U + bank * packet;
+    memcpy(image + offset, chip, sizeof(chip));
+    image[offset + 10U] = (uint8_t)((bank >> 8U) & 0xFFU);
+    image[offset + 11U] = (uint8_t)(bank & 0xFFU);
+  }
+  memcpy(image + 64U + 16U, normal_16k_roml, sizeof(normal_16k_roml));
+  *out_size = size;
+  return image;
+}
+
 static int fire_until_halt(unsigned expected_messages) {
   unsigned frame;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
@@ -1655,7 +1684,8 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   /* One single- or double-field mutation per unsupported layout, each named
    * by its own refusal. The legacy mode string stays reachable for its real
    * cause. `base` selects the image each row mutates: 0 the 16 KiB two-CHIP
-   * form, 1 the 16 KiB single-CHIP form, 2 the Ultimax two-CHIP form.
+   * form, 1 the 16 KiB single-CHIP form, 2 the Ultimax two-CHIP form, 3 the
+   * three-bank Magic Desk form.
    */
   static const struct {
     int base;
@@ -1676,8 +1706,8 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
       {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax high ROM CHIP packet must load at $E000"},
-      {0, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
-       "Magic Desk ROM CHIP bank appears more than once"},
+      {0, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "bank-switched cartridge hardware types are not supported"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
       {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
@@ -1714,6 +1744,32 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "expected two Ultimax ROM CHIP packets and no trailing data"},
       {2, 64U + 6U, 0x40U, 64U + 7U, 0x10U, CRT_16K_BYTES,
        "Ultimax requires two 8 KiB ROM CHIP packets, not one 16 KiB CHIP"},
+      /* Magic Desk rows: base 3 declares banks 1, 0, 2 out of packet order, so
+       * the second CHIP is bank 0 and the third is bank 2. Every refusal string
+       * appears exactly once inside this table. */
+      {3, 0x1AU, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk reserved header bytes must be zero"},
+      {3, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U,
+       "Magic Desk cartridge is truncated"},
+      {3, 64U, 'X', NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet is missing"},
+      {3, 64U + 7U, 0x11U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must declare 8192 bytes"},
+      {3, 64U + 9U, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must use ROM type"},
+      {3, 64U + 11U, 64U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP bank must be below 64"},
+      {3, 64U + 15U, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must hold 8192 bytes"},
+      {3, 64U + 16U + A64_ROML_ROM_BYTES + 11U, 1U, NO_OFFSET, 0U,
+       CRT_MAGIC_DESK_BYTES, "Magic Desk ROM CHIP bank appears more than once"},
+      {3, 64U + 2U * (16U + A64_ROML_ROM_BYTES) + 11U, 3U, NO_OFFSET, 0U,
+       CRT_MAGIC_DESK_BYTES, "Magic Desk ROM CHIP bank sequence has a gap"},
+      {3, 64U + 11U, 0U, NO_OFFSET, 0U,
+       64U + 16U + A64_ROML_ROM_BYTES,
+       "Magic Desk requires at least two ROM CHIP banks"},
+      {3, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES + 1U,
+       "expected Magic Desk ROM CHIP packets and no trailing data"},
   };
   const size_t case_count = sizeof(invalid) / sizeof(invalid[0]);
   uint8_t cartridge[CRT_16K_BYTES];
@@ -1722,6 +1778,8 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   uint8_t single_mutated[CRT_16K_SINGLE_BYTES + 1U];
   uint8_t ultimax_cartridge[CRT_16K_BYTES];
   uint8_t ultimax_mutated[CRT_16K_BYTES + 1U];
+  uint8_t magic_cartridge[CRT_MAGIC_DESK_BYTES];
+  uint8_t magic_mutated[CRT_MAGIC_DESK_BYTES + 1U];
   char messages[sizeof(invalid) / sizeof(invalid[0])][256];
   struct retro_game_info bad = {
       .path = "layout.crt", .data = mutated, .size = CRT_16K_BYTES};
@@ -1732,6 +1790,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   build_normal_16k_cartridge(cartridge);
   build_normal_16k_single_cartridge(single_cartridge);
   build_ultimax_cartridge(ultimax_cartridge);
+  build_magic_desk_cartridge(magic_cartridge);
   CHECK(load_api(core_path) && initialize_frontend(directory),
         "frontend initializes the core");
   CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
@@ -1742,12 +1801,16 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   for (size_t i = 0U; i < case_count; ++i) {
     uint8_t *const base = invalid[i].base == 1   ? single_cartridge
                           : invalid[i].base == 2 ? ultimax_cartridge
+                          : invalid[i].base == 3 ? magic_cartridge
                                                  : cartridge;
     uint8_t *const target = invalid[i].base == 1   ? single_mutated
                             : invalid[i].base == 2 ? ultimax_mutated
+                            : invalid[i].base == 3 ? magic_mutated
                                                    : mutated;
     const size_t base_size =
-        invalid[i].base == 1 ? CRT_16K_SINGLE_BYTES : CRT_16K_BYTES;
+        invalid[i].base == 1 ? CRT_16K_SINGLE_BYTES
+        : invalid[i].base == 3 ? CRT_MAGIC_DESK_BYTES
+                               : CRT_16K_BYTES;
     memcpy(target, base, base_size);
     target[base_size] = 0U;
     if (invalid[i].offset != NO_OFFSET) {
@@ -1775,6 +1838,39 @@ static int test_crt_layout(const char *core_path, const char *directory) {
     }
     CHECK(distinct, "every refusal names a distinct, non-empty cause");
   }
+  /* The 16 KiB pair routes to Magic Desk once its hardware type is 19. Its two
+   * CHIPs both declare bank 0, so the type-19 dispatch is witnessed outside the
+   * table without sharing a row with the base-3 duplicate. */
+  memcpy(mutated, cartridge, CRT_16K_BYTES);
+  mutated[0x17U] = 19U;
+  bad.data = mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad, "Magic Desk ROM CHIP bank appears more than once"),
+        "a type-19 16 KiB image routes to the Magic Desk duplicate-bank refusal");
+  /* Two faults at once on the Magic Desk base: the fixed check order names the
+   * first CHIP's packet size before the second CHIP's type. */
+  memcpy(magic_mutated, magic_cartridge, CRT_MAGIC_DESK_BYTES);
+  magic_mutated[64U + 7U] = 0x11U;
+  magic_mutated[64U + 16U + A64_ROML_ROM_BYTES + 9U] = 1U;
+  bad.data = magic_mutated;
+  bad.size = CRT_MAGIC_DESK_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Magic Desk ROM CHIP packet must declare 8192 bytes"),
+        "the fixed check order names the packet size before the next CHIP's "
+        "type");
+  /* A zero-byte game is refused by the core's bounded-data guard, not by a
+   * layout parser. */
+  bad.data = magic_mutated;
+  bad.size = 0U;
+  CHECK(cartridge_refuses(&bad, "bounded game data is required"),
+        "a zero-byte game is refused by the bounded-data guard");
+  /* One byte short of three full packets: the third payload cannot fit. */
+  memcpy(magic_mutated, magic_cartridge, CRT_MAGIC_DESK_BYTES);
+  bad.data = magic_mutated;
+  bad.size = CRT_MAGIC_DESK_BYTES - 1U;
+  CHECK(cartridge_refuses(&bad,
+                          "Magic Desk ROM CHIP packet must hold 8192 bytes"),
+        "a one-byte-short Magic Desk image names the payload size");
   /* The high bank shares the low bank's reason, so it is proven outside the
    * table where the distinctness check cannot see a duplicate. */
   memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
@@ -1806,8 +1902,38 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   CHECK(cartridge_refuses(&bad,
                           "Ultimax reset vector is outside cartridge ROM"),
         "the adapter names an out-of-range Ultimax reset vector");
+  /* The 64-bank cap is proven on both sides. The 65th CHIP declares bank 64,
+   * which the adapter refuses before indexing the fixed arrays. */
+  {
+    size_t sixty_five_size = 0U;
+    uint8_t *const sixty_five = build_banked_magic_desk(65U, &sixty_five_size);
+    CHECK(sixty_five != NULL, "the 65-bank image is allocated");
+    if (sixty_five != NULL) {
+      bad.data = sixty_five;
+      bad.size = sixty_five_size;
+      CHECK(cartridge_refuses(&bad,
+                              "Magic Desk ROM CHIP bank must be below 64"),
+            "a 65-bank image is refused by the below-64 reason");
+      free(sixty_five);
+    }
+  }
   CHECK(run_frames(1U) && frame_hash() == live,
         "the refused loads leave the 16 KiB session playable");
+  /* An accepted load replaces the live machine, so the 64-bank image is loaded
+   * only after the 16 KiB frame-hash assertion above. */
+  {
+    size_t sixty_four_size = 0U;
+    uint8_t *const sixty_four = build_banked_magic_desk(64U, &sixty_four_size);
+    const struct retro_game_info wide = {.path = "wide-magic-desk.crt",
+                                         .data = sixty_four,
+                                         .size = sixty_four_size};
+    CHECK(sixty_four != NULL, "the 64-bank image is allocated");
+    if (sixty_four != NULL) {
+      CHECK(api.load_game(&wide),
+            "a 64-bank Magic Desk image is accepted and boots");
+      free(sixty_four);
+    }
+  }
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
@@ -1949,6 +2075,37 @@ static int test_cartridge_magic_desk(const char *core_path,
   CHECK(nonzero_audio_samples > before_audio,
         "the authored Magic Desk fixture produces nonzero PCM through the core");
   CHECK(callback_error == 0, "the core reports no callback error");
+  /* Packet order is irrelevant: reorder the same three packets into declared
+   * order 0, 1, 2 while each keeps its declared bank byte, and require the same
+   * first screen. The authored fixture declares 1, 0, 2, so this proves the
+   * independence rather than assuming it. */
+  api.unload_game();
+  {
+    const size_t packet = 16U + A64_ROML_ROM_BYTES;
+    const size_t bank_1 = 64U;
+    const size_t bank_0 = bank_1 + packet;
+    const size_t bank_2 = bank_0 + packet;
+    uint8_t reordered[CRT_MAGIC_DESK_BYTES];
+    const struct retro_game_info ordered = {.path = "ordered-magic-desk.crt",
+                                            .data = reordered,
+                                            .size = sizeof(reordered)};
+    memcpy(reordered, cartridge, 64U);
+    memcpy(reordered + 64U, cartridge + bank_0, packet);
+    memcpy(reordered + 64U + packet, cartridge + bank_1, packet);
+    memcpy(reordered + 64U + 2U * packet, cartridge + bank_2, packet);
+    before_audio = nonzero_audio_samples;
+    CHECK(api.load_game(&ordered),
+          "the declared-order Magic Desk image boots");
+    CHECK(run_frames(6U), "the declared-order boot advances six PAL frames");
+    CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+          "the declared-order image paints bank 0's 0x31 at column 0");
+    CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+          "the declared-order image paints bank 1's 0x20 at column 1");
+    CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+          "the declared-order image paints bank 2's 0x36 at column 2");
+    CHECK(nonzero_audio_samples > before_audio,
+          "the declared-order image produces nonzero PCM through the core");
+  }
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
