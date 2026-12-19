@@ -937,6 +937,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   char fixture_again_files[FIXTURE_CASES][PATH_BYTES];
   char planted[PATH_BYTES];
   char planted_ultimax[PATH_BYTES];
+  char planted_magic[PATH_BYTES];
   char again[PATH_BYTES];
   char first_results[PATH_BYTES + 16U];
   char second_results[PATH_BYTES + 16U];
@@ -1003,6 +1004,50 @@ static int self_test_cases(const char *core_path, const char *directory) {
                          "image stays bank-switched");
     free(copy);
     free(ultimax);
+  }
+  /* The magic-desk tag comes from the exact shape, not the hardware type. A
+   * broken CHIP signature, a repeated declared bank and a two-CHIP image are
+   * each refused, all proven directly rather than through a child process. */
+  {
+    size_t magic_size = 0U;
+    uint8_t *magic = read_cartridge(fixture_files[3], &magic_size);
+    uint8_t *copy = magic == NULL ? NULL : malloc(magic_size);
+    const size_t two_chip =
+        64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok =
+        magic != NULL && copy != NULL && magic_size == CRT_MAGIC_DESK_BYTES;
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[64] = 'X';
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-malformed.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-malformed.crt", copy, magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[16480U + 11U] = 1U;
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-duplicate-bank.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-duplicate-bank.crt", copy,
+                      magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    if (ok) {
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-two-chip.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-two-chip.crt", magic, two_chip);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    passed &= expect(ok, "a broken CHIP signature, a repeated declared bank "
+                         "and a two-CHIP type-19 image are refused");
+    free(copy);
+    free(magic);
   }
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
@@ -1114,6 +1159,23 @@ static int self_test_cases(const char *core_path, const char *directory) {
   planted_layout = NULL;
   options.out_directory = again;
 
+  /* The same proof for the Magic Desk fixture: the tag must be computed from
+   * the exact shape rather than assumed from the hardware type. */
+  planted_layout_name = "normal-magic-desk.crt";
+  planted_layout = "refused-chip";
+  (void)snprintf(planted_magic, sizeof(planted_magic), "%s/planted-magic-desk",
+                 directory);
+  options.out_directory = planted_magic;
+  passed &= expect(
+      mkdir(planted_magic, 0700) == 0 && sweep(&options) == 0 &&
+          row_has_layout(planted_magic, "normal-magic-desk.crt",
+                         "refused-chip") &&
+          !row_has_layout(planted_magic, "normal-magic-desk.crt", "magic-desk"),
+      "a planted wrong Magic Desk layout is visible and fails the assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
   /* The cross-tab groups by (layout, fault), not by layout alone, and keeps
    * first-seen order. A four-row synthetic set spans two layouts and two
    * faults, with one pair repeated so a counting or grouping regression fails. */
@@ -1203,6 +1265,9 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-ultimax.crt",
                                         "fixtures/ultimax-malformed.crt",
                                         "fixtures/ultimax-type19.crt",
+                                        "fixtures/magic-desk-malformed.crt",
+                                        "fixtures/magic-desk-duplicate-bank.crt",
+                                        "fixtures/magic-desk-two-chip.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",
@@ -1214,6 +1279,8 @@ static int self_test(const char *core_path) {
                                         "planted",
                                         "planted-ultimax/results.tsv",
                                         "planted-ultimax",
+                                        "planted-magic-desk/results.tsv",
+                                        "planted-magic-desk",
                                         "again/results.tsv",
                                         "again",
                                         "results.tsv"};
