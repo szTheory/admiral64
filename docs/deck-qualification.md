@@ -26,9 +26,9 @@ Commands below run on the Deck unless a step says the maintainer machine.
 Copy the archive and its `.sha256` file to the Deck, then check and extract it.
 
 ```sh
-sha256sum -c admiral64-v0.3.0-linux-x86_64.tar.gz.sha256
-tar -xzf admiral64-v0.3.0-linux-x86_64.tar.gz
-cd admiral64-v0.3.0-linux-x86_64
+sha256sum -c admiral64-v0.4.0-linux-x86_64.tar.gz.sha256
+tar -xzf admiral64-v0.4.0-linux-x86_64.tar.gz
+cd admiral64-v0.4.0-linux-x86_64
 sha256sum -c SHA256SUMS
 ```
 
@@ -155,7 +155,7 @@ and run:
 
 ```sh
 ./deck-replay.sh ./libretro_abi_test \
-  admiral64-v0.3.0-linux-x86_64/candidate SYSTEM_DIR replay.txt
+  admiral64-v0.4.0-linux-x86_64/candidate SYSTEM_DIR replay.txt
 ```
 
 `SYSTEM_DIR` is the frontend system directory from step 4. The script installs
@@ -166,7 +166,7 @@ file back to `.local/receipts/replay-MANIFEST.txt` and pass it with `--replay`
 beside the earlier physical receipt:
 
 ```sh
-tools/check-promotion.sh dist/admiral64-v0.3.0-linux-x86_64.tar.gz \
+tools/check-promotion.sh dist/admiral64-v0.4.0-linux-x86_64.tar.gz \
   --stock .local/receipts/c64gs-stock-MANIFEST.txt \
   --deck .local/receipts/deck-EARLIER_MANIFEST.txt \
   --replay .local/receipts/replay-MANIFEST.txt \

@@ -1,4 +1,4 @@
-# admiral64 v0.3.0 (experimental prerelease)
+# admiral64 v0.4.0 (experimental prerelease)
 
 This file records no stock-firmware, frontend or Steam Deck acceptance.
 Qualification evidence is listed with the release.
@@ -49,14 +49,14 @@ Run this beside the downloaded archive and its `.sha256` file, before you
 extract or run anything:
 
 ```sh
-sha256sum -c admiral64-v0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c admiral64-v0.4.0-linux-x86_64.tar.gz.sha256
 ```
 
 Then extract and check the files:
 
 ```sh
-tar -xzf admiral64-v0.3.0-linux-x86_64.tar.gz
-cd admiral64-v0.3.0-linux-x86_64
+tar -xzf admiral64-v0.4.0-linux-x86_64.tar.gz
+cd admiral64-v0.4.0-linux-x86_64
 sha256sum -c SHA256SUMS
 ```
 
