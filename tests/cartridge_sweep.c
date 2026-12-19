@@ -890,6 +890,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   char fixture_files[FIXTURE_CASES][PATH_BYTES];
   char fixture_again_files[FIXTURE_CASES][PATH_BYTES];
   char planted[PATH_BYTES];
+  char planted_ultimax[PATH_BYTES];
   char again[PATH_BYTES];
   char first_results[PATH_BYTES + 16U];
   char second_results[PATH_BYTES + 16U];
@@ -1044,6 +1045,25 @@ static int self_test_cases(const char *core_path, const char *directory) {
   planted_layout = NULL;
   options.out_directory = again;
 
+  /* The same proof for the Ultimax fixture: a planted wrong label must appear
+   * in the row and make the true-layout assertion false, so the ultimax tag is
+   * computed from the shape rather than assumed from the EXROM/GAME pair. */
+  planted_layout_name = "normal-ultimax.crt";
+  planted_layout = "refused-chip";
+  (void)snprintf(planted_ultimax, sizeof(planted_ultimax), "%s/planted-ultimax",
+                 directory);
+  options.out_directory = planted_ultimax;
+  passed &= expect(mkdir(planted_ultimax, 0700) == 0 && sweep(&options) == 0 &&
+                       row_has_layout(planted_ultimax, "normal-ultimax.crt",
+                                      "refused-chip") &&
+                       !row_has_layout(planted_ultimax, "normal-ultimax.crt",
+                                       "ultimax"),
+                   "a planted wrong Ultimax layout is visible and fails the "
+                   "assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
   /* The cross-tab groups by (layout, fault), not by layout alone, and keeps
    * first-seen order. A four-row synthetic set spans two layouts and two
    * faults, with one pair repeated so a counting or grouping regression fails. */
@@ -1140,6 +1160,8 @@ static int self_test(const char *core_path) {
                                         "fixtures-again",
                                         "planted/results.tsv",
                                         "planted",
+                                        "planted-ultimax/results.tsv",
+                                        "planted-ultimax",
                                         "again/results.tsv",
                                         "again",
                                         "results.tsv"};
