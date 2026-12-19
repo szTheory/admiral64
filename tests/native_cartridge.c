@@ -1,11 +1,16 @@
 #include <admiral64/machine.h>
 
 #include "fixtures/cartridge_decode.h"
+#include "fixtures/cartridge_decode_ultimax.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 
 #ifndef A64_CARTRIDGE_DECODE_PRESENT
 #error "capture the pinned VICE 3.9 $01 decode table: tests/fixtures/cartridge_decode.h lacks A64_CARTRIDGE_DECODE_PRESENT"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_ULTIMAX_PRESENT
+#error "capture the pinned VICE 3.9 Ultimax decode table: tests/fixtures/cartridge_decode_ultimax.h lacks A64_CARTRIDGE_DECODE_ULTIMAX_PRESENT; re-derive it with tools/capture-cartridge-decode-ultimax.sh"
 #endif
 
 #include <stdio.h>
@@ -228,6 +233,113 @@ static int decode_sweep(a64_machine *machine, const uint8_t table[16],
   return 1;
 }
 
+/* Stable per-port witnesses for the Ultimax sweep: the mutant gate greps one
+ * literal per rule. The TABLE_* names cover the committed capture's own column
+ * invariants, so a re-capture with a different fact fails by name. */
+static const char *const decode_ultimax_table_8000_witness[8] = {
+    "DECODE_ULTIMAX_TABLE_8000_PORT_0", "DECODE_ULTIMAX_TABLE_8000_PORT_1",
+    "DECODE_ULTIMAX_TABLE_8000_PORT_2", "DECODE_ULTIMAX_TABLE_8000_PORT_3",
+    "DECODE_ULTIMAX_TABLE_8000_PORT_4", "DECODE_ULTIMAX_TABLE_8000_PORT_5",
+    "DECODE_ULTIMAX_TABLE_8000_PORT_6", "DECODE_ULTIMAX_TABLE_8000_PORT_7"};
+static const char *const decode_ultimax_table_e000_witness[8] = {
+    "DECODE_ULTIMAX_TABLE_E000_PORT_0", "DECODE_ULTIMAX_TABLE_E000_PORT_1",
+    "DECODE_ULTIMAX_TABLE_E000_PORT_2", "DECODE_ULTIMAX_TABLE_E000_PORT_3",
+    "DECODE_ULTIMAX_TABLE_E000_PORT_4", "DECODE_ULTIMAX_TABLE_E000_PORT_5",
+    "DECODE_ULTIMAX_TABLE_E000_PORT_6", "DECODE_ULTIMAX_TABLE_E000_PORT_7"};
+static const char *const decode_ultimax_table_a000_witness[8] = {
+    "DECODE_ULTIMAX_TABLE_A000_PORT_0", "DECODE_ULTIMAX_TABLE_A000_PORT_1",
+    "DECODE_ULTIMAX_TABLE_A000_PORT_2", "DECODE_ULTIMAX_TABLE_A000_PORT_3",
+    "DECODE_ULTIMAX_TABLE_A000_PORT_4", "DECODE_ULTIMAX_TABLE_A000_PORT_5",
+    "DECODE_ULTIMAX_TABLE_A000_PORT_6", "DECODE_ULTIMAX_TABLE_A000_PORT_7"};
+static const char *const decode_ultimax_table_d020_witness[8] = {
+    "DECODE_ULTIMAX_TABLE_D020_PORT_0", "DECODE_ULTIMAX_TABLE_D020_PORT_1",
+    "DECODE_ULTIMAX_TABLE_D020_PORT_2", "DECODE_ULTIMAX_TABLE_D020_PORT_3",
+    "DECODE_ULTIMAX_TABLE_D020_PORT_4", "DECODE_ULTIMAX_TABLE_D020_PORT_5",
+    "DECODE_ULTIMAX_TABLE_D020_PORT_6", "DECODE_ULTIMAX_TABLE_D020_PORT_7"};
+static const char *const decode_ultimax_8000_witness[8] = {
+    "DECODE_ULTIMAX_8000_PORT_0", "DECODE_ULTIMAX_8000_PORT_1",
+    "DECODE_ULTIMAX_8000_PORT_2", "DECODE_ULTIMAX_8000_PORT_3",
+    "DECODE_ULTIMAX_8000_PORT_4", "DECODE_ULTIMAX_8000_PORT_5",
+    "DECODE_ULTIMAX_8000_PORT_6", "DECODE_ULTIMAX_8000_PORT_7"};
+static const char *const decode_ultimax_a000_witness[8] = {
+    "DECODE_ULTIMAX_A000_PORT_0", "DECODE_ULTIMAX_A000_PORT_1",
+    "DECODE_ULTIMAX_A000_PORT_2", "DECODE_ULTIMAX_A000_PORT_3",
+    "DECODE_ULTIMAX_A000_PORT_4", "DECODE_ULTIMAX_A000_PORT_5",
+    "DECODE_ULTIMAX_A000_PORT_6", "DECODE_ULTIMAX_A000_PORT_7"};
+static const char *const decode_ultimax_e000_witness[8] = {
+    "DECODE_ULTIMAX_E000_PORT_0", "DECODE_ULTIMAX_E000_PORT_1",
+    "DECODE_ULTIMAX_E000_PORT_2", "DECODE_ULTIMAX_E000_PORT_3",
+    "DECODE_ULTIMAX_E000_PORT_4", "DECODE_ULTIMAX_E000_PORT_5",
+    "DECODE_ULTIMAX_E000_PORT_6", "DECODE_ULTIMAX_E000_PORT_7"};
+static const char *const decode_ultimax_d020_witness[8] = {
+    "DECODE_ULTIMAX_D020_PORT_0", "DECODE_ULTIMAX_D020_PORT_1",
+    "DECODE_ULTIMAX_D020_PORT_2", "DECODE_ULTIMAX_D020_PORT_3",
+    "DECODE_ULTIMAX_D020_PORT_4", "DECODE_ULTIMAX_D020_PORT_5",
+    "DECODE_ULTIMAX_D020_PORT_6", "DECODE_ULTIMAX_D020_PORT_7"};
+static const char *const decode_ultimax_d800_witness[8] = {
+    "DECODE_ULTIMAX_D800_PORT_0", "DECODE_ULTIMAX_D800_PORT_1",
+    "DECODE_ULTIMAX_D800_PORT_2", "DECODE_ULTIMAX_D800_PORT_3",
+    "DECODE_ULTIMAX_D800_PORT_4", "DECODE_ULTIMAX_D800_PORT_5",
+    "DECODE_ULTIMAX_D800_PORT_6", "DECODE_ULTIMAX_D800_PORT_7"};
+static const char *const decode_ultimax_dfff_witness[8] = {
+    "DECODE_ULTIMAX_DFFF_PORT_0", "DECODE_ULTIMAX_DFFF_PORT_1",
+    "DECODE_ULTIMAX_DFFF_PORT_2", "DECODE_ULTIMAX_DFFF_PORT_3",
+    "DECODE_ULTIMAX_DFFF_PORT_4", "DECODE_ULTIMAX_DFFF_PORT_5",
+    "DECODE_ULTIMAX_DFFF_PORT_6", "DECODE_ULTIMAX_DFFF_PORT_7"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine for every $01. The probe writes
+ * $AA to the I/O witnesses and $BB to the $A000 sentinel, exactly as the
+ * capture did, so the open-bus and CHAREN witnesses are comparable. */
+static int decode_sweep_ultimax(a64_machine *machine, const uint8_t table[64]) {
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x00U);
+  a64_bus_write_cpu(machine, 0xD020U, 0xAAU);
+  a64_bus_write_cpu(machine, 0xD400U, 0xAAU);
+  a64_bus_write_cpu(machine, 0xD800U, 0xAAU);
+  a64_bus_write_cpu(machine, 0xA000U, 0xBBU);
+  for (unsigned port = 0U; port < 8U; ++port) {
+    const uint8_t *const row = table + port * 8U;
+    if (!require(row[0U] == 0x09U,
+                 decode_ultimax_table_8000_witness[port]) ||
+        !require(row[2U] == 0x78U,
+                 decode_ultimax_table_e000_witness[port]) ||
+        !require(row[1U] != 0x78U,
+                 decode_ultimax_table_a000_witness[port]) ||
+        !require((row[4U] & 0x0FU) == 0x0AU && row[4U] != 0x7CU,
+                 decode_ultimax_table_d020_witness[port])) {
+      return 0;
+    }
+    a64_bus_write_cpu(machine, 0x0001U, (uint8_t)port);
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 decode_ultimax_8000_witness[port]) ||
+        !require(a64_bus_read_cpu(machine, 0xA000U) == 0xBBU &&
+                     a64_bus_read_cpu(machine, 0xA000U) != 0x78U,
+                 decode_ultimax_a000_witness[port]) ||
+        !require(a64_bus_read_cpu(machine, 0xE000U) == 0x78U,
+                 decode_ultimax_e000_witness[port]) ||
+        !require((a64_bus_read_cpu(machine, 0xD020U) & 0x0FU) == 0x0AU &&
+                     a64_bus_read_cpu(machine, 0xD020U) != 0x7CU,
+                 decode_ultimax_d020_witness[port]) ||
+        !require((a64_bus_read_cpu(machine, 0xD800U) & 0x0FU) == 0x0AU,
+                 decode_ultimax_d800_witness[port]) ||
+        !require(a64_bus_read_cpu(machine, 0xDFFFU) == 0xFFU,
+                 decode_ultimax_dfff_witness[port])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x00U);
+  return require(a64_bus_read_cpu(machine, 0x9FFFU) ==
+                     machine->bus.roml[0x1FFFU],
+                 "DECODE_ULTIMAX_9FFF") &&
+         require(a64_bus_read_cpu(machine, 0xA000U) == 0xBBU,
+                 "DECODE_ULTIMAX_A000_BOUNDARY") &&
+         require(a64_bus_read_cpu(machine, 0xDFFFU) == 0xFFU,
+                 "DECODE_ULTIMAX_DFFF") &&
+         require(a64_bus_read_cpu(machine, 0xE000U) == 0x78U,
+                 "DECODE_ULTIMAX_E000_BOUNDARY");
+}
+
 static int test_decode(void) {
   uint8_t system[16384];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
@@ -268,6 +380,23 @@ static int test_decode(void) {
                "the 16 KiB image boots for the decode sweep") ||
       !decode_sweep(machine, a64_cartridge_decode_16k, decode_16k_8000_witness,
                     decode_16k_a000_witness)) {
+    goto done;
+  }
+
+  memset(romh, 0, sizeof(romh));
+  romh[0U] = 0x78U; /* SEI */
+  romh[1U] = 0x4CU; /* JMP $E000 */
+  romh[2U] = 0x00U;
+  romh[3U] = 0xE0U;
+  romh[0x1FFCU] = 0x00U;
+  romh[0x1FFDU] = 0xE0U;
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){romh, sizeof(romh)}, NULL, 0U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the Ultimax image boots for the decode sweep") ||
+      !decode_sweep_ultimax(machine, a64_cartridge_decode_ultimax)) {
     goto done;
   }
   passed = 1;
