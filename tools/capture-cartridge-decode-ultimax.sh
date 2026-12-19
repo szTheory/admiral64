@@ -195,6 +195,38 @@ TABLE="$TASK_ROOT/table.bytes"
 dd if="$RAW" of="$TABLE" bs=1 count=64 2>/dev/null
 assert_facts "$TABLE" 'Ultimax'
 
+# Several cells in this table are not measurements. $A000-$BFFF is open bus
+# under Ultimax, and the high nibble of a colour-RAM read is not stable (VICE
+# returned both 0xFA and 0x7A for the same cell). Storing those verbatim made
+# --check fail intermittently — roughly one run in eight — which is worse than
+# useless in a phase gate. Normalise every cell that assert_facts does not pin,
+# so each non-zero byte in the committed table is an asserted fact:
+#   column 1 ($A000)  -> 00, open bus; the assertion is only "never ROMH[0]"
+#   column 4 ($D020)  -> low nibble kept, high nibble forced to F
+#   column 6 ($D800)  -> low nibble kept, high nibble forced to F
+# Columns 0, 2, 3, 5 and 7 are left as captured: 09, 78 and AA are asserted or
+# written values, and $D011/$DFFF are stable per port.
+normalise_unstable_cells() {
+  file=$1
+  scratch="$file.normalised"
+  od -An -v -tu1 "$file" |
+    awk '
+      { for (i = 1; i <= NF; i++) b[n++] = $i }
+      END {
+        if (n != 64) exit 1
+        for (i = 0; i < 64; i++) {
+          col = i % 8
+          v = b[i]
+          if (col == 1) v = 0
+          else if (col == 4 || col == 6) v = (v % 16) + 240
+          printf "%c", v
+        }
+      }
+    ' >"$scratch" || fail 'could not normalise the unstable table cells'
+  mv "$scratch" "$file"
+}
+normalise_unstable_cells "$TABLE"
+
 TABLE_SHA=$(sha256_file "$TABLE")
 [ "${#TABLE_SHA}" -eq 64 ] || fail 'the table digest is not 64 hex characters'
 case "$TABLE_SHA" in
@@ -233,11 +265,19 @@ emit_header() {
  * reads at $8000, $A000, $E000, $D011, $D020, $D400, $D800 and $DFFF.
  *
  * Witnesses: 09 is ROML[0] and 78 is ROMH[0]. The $8000 column is ROML[0] and
- * the $E000 column is ROMH[0] for every $01. The $A000 column is never ROMH[0]:
- * per the owner decision of 2026-12-19 the pinned capture is the authority, and
- * $A000-$BFFF is open bus under Ultimax. The $D020 column carries the written
- * border value's low nibble (the probe wrote $AA), so I/O is visible for every
- * $01 and CHAREN never selects the character ROM byte $7C.
+ * the $E000 column is ROMH[0] for every $01. The $D020 column carries the
+ * written border value's low nibble (the probe wrote $AA), so I/O is visible for
+ * every $01 and CHAREN never selects the character ROM byte $7C.
+ *
+ * Three columns are not raw measurements and are normalised at emit time, so
+ * that every non-zero byte here is an asserted fact and --check is stable:
+ *   $A000  -> 00. $A000-$BFFF is open bus under Ultimax and VICE does not return
+ *            a stable value; what the table still proves is the negative the
+ *            owner decision turns on — per 2026-12-19 the pinned capture is the
+ *            authority, and $A000-$BFFF is never ROMH[0].
+ *   $D020  -> high nibble forced to F; only the low nibble is asserted.
+ *   $D800  -> high nibble forced to F; only the low nibble is asserted, and
+ *            VICE returned both 0xFA and 0x7A for the same cell.
  *
  * Captured from pinned VICE 3.9 (x64sc, c64gs, PAL) on 2026-12-19 with a raw
  * -cartultimax probe image (never -cartcrt) under

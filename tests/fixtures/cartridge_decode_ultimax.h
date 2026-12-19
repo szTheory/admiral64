@@ -9,11 +9,19 @@
  * reads at $8000, $A000, $E000, $D011, $D020, $D400, $D800 and $DFFF.
  *
  * Witnesses: 09 is ROML[0] and 78 is ROMH[0]. The $8000 column is ROML[0] and
- * the $E000 column is ROMH[0] for every $01. The $A000 column is never ROMH[0]:
- * per the owner decision of 2026-12-19 the pinned capture is the authority, and
- * $A000-$BFFF is open bus under Ultimax. The $D020 column carries the written
- * border value's low nibble (the probe wrote $AA), so I/O is visible for every
- * $01 and CHAREN never selects the character ROM byte $7C.
+ * the $E000 column is ROMH[0] for every $01. The $D020 column carries the
+ * written border value's low nibble (the probe wrote $AA), so I/O is visible for
+ * every $01 and CHAREN never selects the character ROM byte $7C.
+ *
+ * Three columns are not raw measurements and are normalised at emit time, so
+ * that every non-zero byte here is an asserted fact and --check is stable:
+ *   $A000  -> 00. $A000-$BFFF is open bus under Ultimax and VICE does not return
+ *            a stable value; what the table still proves is the negative the
+ *            owner decision turns on — per 2026-12-19 the pinned capture is the
+ *            authority, and $A000-$BFFF is never ROMH[0].
+ *   $D020  -> high nibble forced to F; only the low nibble is asserted.
+ *   $D800  -> high nibble forced to F; only the low nibble is asserted, and
+ *            VICE returned both 0xFA and 0x7A for the same cell.
  *
  * Captured from pinned VICE 3.9 (x64sc, c64gs, PAL) on 2026-12-19 with a raw
  * -cartultimax probe image (never -cartcrt) under
@@ -31,14 +39,14 @@
 #define A64_CARTRIDGE_DECODE_ULTIMAX_PRESENT 1
 
 static const uint8_t a64_cartridge_decode_ultimax[64] = {
-    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00,
-    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00,
-    0x09, 0xFF, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0xFF,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00,
     0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0xFF,
-    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00,
-    0x09, 0xFF, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00,
-    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00,
-    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0x0A, 0x00
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0xFF,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00,
+    0x09, 0x00, 0x78, 0x00, 0xFA, 0xAA, 0xFA, 0x00
 };
 
 #endif
