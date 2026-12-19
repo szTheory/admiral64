@@ -14,6 +14,32 @@ visibility and playback are later work. Ultimax cartridges, bank-switched
 hardware types and other CRT versions are refused with a named reason. The
 8 KiB Beacon route is unchanged.
 
+## Cartridge sweep
+
+The private 36-cartridge sweep was re-run at 1800 frames on the core built at
+this revision. It reports counts only: no title, byte or owner path is
+recorded here.
+
+```text
+cartridges: 36
+rung refused: 16
+rung admitted: 0
+rung video: 0
+rung non-uniform: 10
+rung audio: 3
+rung input: 7
+```
+
+| layout | first fault | count |
+|--------|-------------|-------|
+| bank-switched | refused: only normal hardware type 0 is supported | 9 |
+| ultimax | refused: Ultimax cartridges are not supported | 2 |
+| bank-switched | refused: bank-switched cartridge hardware types are not supported | 1 |
+| roml-8k | none | 9 |
+| roml-romh-16k | refused: machine rejected ROML vector or autostart signature | 1 |
+| roml-romh-16k | none | 11 |
+| refused-chip | refused: 16 KiB mode requires exactly two ROM CHIP packets | 3 |
+
 ## Check Beacon with authored firmware
 
 From a committed, clean checkout, run:
