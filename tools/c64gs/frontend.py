@@ -275,6 +275,32 @@ def exercise_authored16():
     quit_to_es_de(1)
 
 
+def exercise_ultimax():
+    """Launch the authored Ultimax fixture and require its first screen and PCM.
+
+    The fixture boots from its ROMH reset vector and paints the same authored
+    "16K OK" screen as the 16 KiB fixture, because the authored text firmware
+    defines only those glyphs. Columns 0 and 4 are authored glyphs and column 3
+    is a blank space; the failure line "16K NO" leaves column 4 blank, so the
+    three cells together prove the success path.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 3, 3, 2) != (255, 255, 255)
+            and pixel(image, 0, 4, 3, 2) == (255, 255, 255),
+            "ES-DE launches the Ultimax fixture to its 16K OK first screen")
+    wait_for("RetroArch Ultimax audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the Ultimax launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
 def exercise_halt():
     """Launch the halting cartridge and require its notice in the core log."""
     launch(from_system_view=True)
@@ -316,6 +342,8 @@ def main():
                 exercise_halt()
             elif mode == "authored16":
                 exercise_authored16()
+            elif mode == "ultimax":
+                exercise_ultimax()
             else:
                 exercise()
         finally:

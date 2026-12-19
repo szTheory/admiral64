@@ -125,9 +125,10 @@ if [ "$mode" = halt ]; then
   printf 'check-c64gs: halt ABI and isolated ES-DE → RetroArch smoke passed\n'
   exit 0
 fi
-# The 16 KiB CRT is generated inside the container, so its digest comes from
-# the captured run log. Record only a parsed, validated value.
+# The 16 KiB and Ultimax CRTs are generated inside the container, so their
+# digests come from the captured run log. Record only a parsed, validated value.
 authored16=
+authored_ultimax=
 if [ "$mode" = authored ]; then
   authored16=$(sed -n 's/^authored16_crt_sha256=//p' "$work/run.log" | tail -n 1)
   case "$authored16" in
@@ -135,6 +136,12 @@ if [ "$mode" = authored ]; then
   esac
   [ "${#authored16}" -eq 64 ] ||
     fail 'authored 16 KiB digest must be 64 hex characters'
+  authored_ultimax=$(sed -n 's/^authored_ultimax_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_ultimax" in
+    ''|*[!0-9a-f]*) fail 'authored Ultimax digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_ultimax}" -eq 64 ] ||
+    fail 'authored Ultimax digest must be 64 hex characters'
 fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
@@ -151,6 +158,7 @@ receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
     "$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")"
   if [ "$mode" = authored ]; then
     printf 'authored16_crt_sha256=%s\n' "$authored16"
+    printf 'authored_ultimax_crt_sha256=%s\n' "$authored_ultimax"
   fi
   printf 'source_revision=%s\n' "$revision"
   printf 'candidate_manifest=%s\n' "$manifest"
