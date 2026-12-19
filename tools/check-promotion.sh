@@ -173,6 +173,12 @@ check_carried_deck_receipt() {
   for key in core_sha256 beacon_crt_sha256; do
     is_hex "$(value "$key" "$1")" 64 || fail "deck receipt $key is not a digest"
   done
+  # A carried receipt is reused only for the bytes it was made on: its core and
+  # cartridge digests must equal the archive's, not merely look like digests.
+  [ "$(value core_sha256 "$1")" = "$core_digest" ] ||
+    fail 'carried deck receipt core_sha256 differs from the archive core'
+  [ "$(value beacon_crt_sha256 "$1")" = "$crt_digest" ] ||
+    fail 'carried deck receipt beacon_crt_sha256 differs from the archive cartridge'
   check_deck_observations "$1"
   repository="$SCRIPT_DIR/.."
   git -C "$repository" cat-file -e "$old_revision^{commit}" 2>/dev/null ||

@@ -1563,11 +1563,11 @@ changed_revision() {
 }
 
 # A release whose Deck receipt is from an earlier candidate at revision $1, with
-# a passing replay receipt for this one.
+# a passing replay receipt for this one. The core and cartridge digests are left
+# as write_receipt wrote them, so the accept case proves digest equality.
 new_carried() {
   edit "$DECK" "s/^source_revision=.*/source_revision=$1/"
   edit "$DECK" "s/^candidate_manifest=.*/candidate_manifest=$HEX64/"
-  edit "$DECK" "s/^core_sha256=.*/core_sha256=$HEX64/"
   REPLAY="$PROFILE/replay.txt"
   write_replay "$REPLAY"
 }
@@ -1612,7 +1612,7 @@ case_carry_path() {
 case_carry_without_replay() {
   new_release
   new_carried "$HEAD_REVISION"
-  refuses 1 'deck receipt core_sha256 differs' promote
+  refuses 1 'candidate_manifest differs from the archive PROVENANCE.txt' promote
 }
 
 # $1 is replay or deck, $2 a sed expression, $3 the expected message.
@@ -2263,6 +2263,12 @@ check 'gate refuses to carry from a revision git does not know' \
 check 'gate refuses to carry from a malformed revision' \
   case_carry_receipt deck 's/^source_revision=.*/source_revision=HEAD/' \
   'deck receipt source_revision is not a commit ID'
+check 'gate refuses a carried receipt with a foreign core digest' \
+  case_carry_receipt deck "s/^core_sha256=.*/core_sha256=$HEX64/" \
+  'carried deck receipt core_sha256 differs from the archive core'
+check 'gate refuses a carried receipt with a foreign cartridge digest' \
+  case_carry_receipt deck "s/^beacon_crt_sha256=.*/beacon_crt_sha256=$HEX64/" \
+  'carried deck receipt beacon_crt_sha256 differs from the archive cartridge'
 check 'gate refuses to carry when git fails' case_carry_git_fails
 
 OTHER_VERSION=9.9.9

@@ -140,7 +140,9 @@ receipts even when the bytes are equal. A rewrap of the same candidate does
 not. The gate compares exact digests, revision and manifest, and the
 [release checklist](release-checklist.md) runs it again on the final archive.
 The one exception is the earlier physical Deck receipt that step 11 carries
-forward. The stock receipt is never carried; write it again for each candidate.
+forward: it is reused only when its core and cartridge digests equal the
+archive's, so any source change that alters those bytes forces a fresh
+session. The stock receipt is never carried; write it again for each candidate.
 
 ## 11. Replay a later candidate
 
@@ -175,9 +177,12 @@ when Git cannot compare them: `integrations/libretro/`, `src/sid.c`,
 `src/machine_internal.h`, `src/machine.c`, `src/cpu6510.c`,
 `tools/release/install.sh`, `tools/release/rollback.sh`,
 `tools/release/members.txt`, `tools/libretro-builder/` and `games/beacon/`.
-Then run the physical session again. Run it again too after a change the gate
-cannot see, such as a new controller, audio device, ES-DE entry or RetroArch
-setup.
+It also refuses when the carried receipt's `core_sha256` or
+`beacon_crt_sha256` differs from the archive's: a carried receipt is reused
+only for the bytes it was made on, so any source change that alters those
+bytes forces a fresh session. Then run the physical session again. Run it
+again too after a change the gate cannot see, such as a new controller, audio
+device, ES-DE entry or RetroArch setup.
 
 The replay has a limit. Its PCM is what the core hands to a frontend, and its
 controller is a script. It does not prove that the speakers are audible, that a
