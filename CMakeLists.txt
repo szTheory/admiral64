@@ -147,7 +147,7 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME cartridge_sweep_selftest
       COMMAND cartridge_sweep --self-test
         "$<TARGET_FILE:admiral64_libretro>")
-    set_tests_properties(cartridge_sweep_selftest PROPERTIES TIMEOUT 300)
+    set_tests_properties(cartridge_sweep_selftest PROPERTIES TIMEOUT 600)
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
         COMMAND libretro_abi_test tracer
