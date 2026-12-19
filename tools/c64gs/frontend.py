@@ -301,6 +301,31 @@ def exercise_ultimax():
     quit_to_es_de(1)
 
 
+def exercise_magic_desk():
+    """Launch the authored Magic Desk fixture and require its bank cells and PCM.
+
+    The fixture selects banks 0, 1 and 2 through the write-only $DE00 latch and
+    copies each bank's $8200 screen code into $0400-$0402. Bank 0 is $31 and
+    bank 2 is $36 (both glyphs), while bank 1 is $20 (a blank space), so the
+    three cells together prove the latch selected each bank in turn.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 1, 3, 2) != (255, 255, 255)
+            and pixel(image, 0, 2, 3, 2) == (255, 255, 255),
+            "ES-DE launches the Magic Desk fixture to its three bank cells")
+    wait_for("RetroArch Magic Desk audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the Magic Desk launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
 def exercise_halt():
     """Launch the halting cartridge and require its notice in the core log."""
     launch(from_system_view=True)
@@ -344,6 +369,8 @@ def main():
                 exercise_authored16()
             elif mode == "ultimax":
                 exercise_ultimax()
+            elif mode == "magic-desk":
+                exercise_magic_desk()
             else:
                 exercise()
         finally:
