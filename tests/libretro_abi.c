@@ -1720,7 +1720,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "16 KiB single ROM CHIP packet is truncated"},
       {1, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES + 1U,
        "expected one 16 KiB ROM CHIP packet and no trailing data"},
-      {2, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {2, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax mode requires hardware type 0"},
       {2, 0x1AU, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax reserved header bytes must be zero"},
@@ -2105,6 +2105,31 @@ static int test_cartridge_magic_desk(const char *core_path,
           "the declared-order image paints bank 2's 0x36 at column 2");
     CHECK(nonzero_audio_samples > before_audio,
           "the declared-order image produces nonzero PCM through the core");
+  }
+  api.unload_game();
+  /* Retail Magic Desk images declare EXROM low / GAME high. Hardware type 19
+   * selects the layout before the pair, so the same three banks must paint the
+   * same first screen rather than being refused as an 8 KiB image. */
+  {
+    uint8_t game_high[CRT_MAGIC_DESK_BYTES];
+    const struct retro_game_info pair = {.path = "magic-desk-game-high.crt",
+                                         .data = game_high,
+                                         .size = sizeof(game_high)};
+    memcpy(game_high, cartridge, sizeof(game_high));
+    game_high[0x19U] = 1U;
+    before_audio = nonzero_audio_samples;
+    CHECK(api.load_game(&pair),
+          "the EXROM-low GAME-high type-19 image boots");
+    CHECK(run_frames(6U),
+          "the EXROM-low GAME-high boot advances six PAL frames");
+    CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+          "the EXROM-low GAME-high image paints bank 0's 0x31 at column 0");
+    CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+          "the EXROM-low GAME-high image paints bank 1's 0x20 at column 1");
+    CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+          "the EXROM-low GAME-high image paints bank 2's 0x36 at column 2");
+    CHECK(nonzero_audio_samples > before_audio,
+          "the EXROM-low GAME-high image produces nonzero PCM through the core");
   }
   api.unload_game();
   api.deinit();

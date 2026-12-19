@@ -550,9 +550,9 @@ static const char *a64_parse_crt_16k_single(const uint8_t *data, size_t size,
   return NULL;
 }
 
-/* Magic Desk: EXROM low / GAME low with hardware type 19. The ROM CHIP packets
- * are assembled into an ordered bank array indexed by the declared bank
- * number, never by packet order. Every bound is checked before the fixed
+/* Magic Desk: hardware type 19 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The ROM CHIP packets are assembled into an ordered
+ * bank array indexed by the declared bank number, never by packet order. Every bound is checked before the fixed
  * banks[] and seen[] arrays are touched: the machine's 64-bank cap runs only
  * after the image exists, so this parser's own check is the load-bearing one.
  * A declared bank of 63 is the highest accepted; 64 and above are refused. */
@@ -645,12 +645,6 @@ static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                            A64_ROML_ROM_BYTES;
   const char *const two_packets =
       "16 KiB mode requires exactly two ROM CHIP packets";
-  /* Hardware type 19 shares the (0,0) pair with the 16 KiB route; the type,
-   * not the pair, distinguishes Magic Desk. Every other non-zero type keeps
-   * the legacy bank-switched refusal below. */
-  if (a64_read_be16(data + 0x16U) == 19U) {
-    return a64_parse_crt_magic_desk(data, size, out);
-  }
   if (a64_read_be16(data + 0x16U) != 0U) {
     return "bank-switched cartridge hardware types are not supported";
   }
@@ -782,8 +776,9 @@ static const char *a64_parse_crt_ultimax(const uint8_t *data, size_t size,
   return NULL;
 }
 
-/* Every refusal names its own cause; the EXROM/GAME pair selects the branch
- * and the order keeps each existing 8 KiB string reachable. */
+/* Every refusal names its own cause; hardware type 19 is resolved before the
+ * EXROM/GAME pair, and the remaining pair order keeps each existing 8 KiB
+ * string reachable. */
 static const char *a64_parse_crt(const uint8_t *data, size_t size,
                                  a64_crt_spans *out) {
   static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
@@ -803,6 +798,11 @@ static const char *a64_parse_crt(const uint8_t *data, size_t size,
   }
   if (a64_read_be16(data + 0x14U) != UINT16_C(0x0100)) {
     return "only CRT version 1.0 is supported";
+  }
+  /* Retail Magic Desk images declare (0,1), and VICE ignores the pair for
+   * hardware type 19, so the type must select the layout before the pair. */
+  if (a64_read_be16(data + 0x16U) == 19U) {
+    return a64_parse_crt_magic_desk(data, size, out);
   }
   exrom = data[0x18U];
   game = data[0x19U];

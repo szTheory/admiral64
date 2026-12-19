@@ -340,13 +340,13 @@ static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
          chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
 }
 
-/* Mirror the decoder's acceptance: a type-19 image with EXROM and GAME low,
- * zero reserved header bytes, and a contiguous run of distinct 8208-byte ROM
- * CHIP packets declaring banks 0..N-1 for 2 <= N <= 64, in any packet order
- * and at any load address. Keeping this in step with
- * a64_parse_crt_magic_desk is what lets the sweep name the layout the core
- * actually plays; an exact-shape-only match would report a playable 2-bank or
- * 4-bank cartridge as `refused-chip`. */
+/* Mirror the decoder's acceptance: hardware type 19 selects Magic Desk and the
+ * EXROM/GAME pair is ignored, matching VICE. Zero reserved header bytes and a
+ * contiguous run of distinct 8208-byte ROM CHIP packets declaring banks 0..N-1
+ * for 2 <= N <= 64, in any packet order and at any load address, are required.
+ * Keeping this in step with a64_parse_crt_magic_desk is what lets the sweep
+ * name the layout the core actually plays; an exact-shape-only match would
+ * report a playable 2-bank or 4-bank cartridge as `refused-chip`. */
 static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
   static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
   const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
@@ -354,8 +354,8 @@ static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
   size_t offset = 64U;
   size_t highest = 0U;
   unsigned count = 0U;
-  if (read_be16(bytes + 0x16U) != UINT16_C(19) || bytes[0x18U] != 0U ||
-      bytes[0x19U] != 0U || !bytes_are_zero(bytes + 0x1AU, 6U)) {
+  if (read_be16(bytes + 0x16U) != UINT16_C(19) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
     return 0;
   }
   memset(seen, 0, sizeof(seen));
@@ -403,6 +403,9 @@ static void classify_file(const char *path, char *out, size_t capacity) {
     const uint8_t game = bytes[0x19U];
     if (read_be16(bytes + 0x14U) != UINT16_C(0x0100)) {
       tag = "refused-version";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(19)) {
+      tag = magic_desk_shape_matches(bytes, size) ? "magic-desk"
+                                                  : "refused-chip";
     } else if (exrom == 1U && game == 0U) {
       if (read_be16(bytes + 0x16U) != 0U) {
         tag = "bank-switched";
@@ -414,24 +417,21 @@ static void classify_file(const char *path, char *out, size_t capacity) {
       }
     } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
       tag = "refused-mode";
-    } else if (exrom == 0U && game == 0U &&
-               read_be16(bytes + 0x16U) == UINT16_C(19)) {
-      tag = magic_desk_shape_matches(bytes, size) ? "magic-desk"
-                                                  : "refused-chip";
     } else if (read_be16(bytes + 0x16U) != 0U) {
       tag = "bank-switched";
     } else if (exrom == 0U && game == 1U) {
-      tag = size == CRT_BYTES &&
+      tag = size == CRT_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
                     chip_matches(bytes, size, 64U, UINT16_C(0x8000))
                 ? "roml-8k"
                 : "refused-chip";
     } else {
-      tag = (size == CRT_16K_BYTES &&
-                 chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
-                 chip_matches(bytes, size, SECOND_CHIP_OFFSET,
-                              UINT16_C(0xA000))) ||
-                    (size == CRT_16K_SINGLE_BYTES &&
-                     chip_matches_16k_single(bytes, size))
+      tag = bytes_are_zero(bytes + 0x1AU, 6U) &&
+                    ((size == CRT_16K_BYTES &&
+                      chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+                      chip_matches(bytes, size, SECOND_CHIP_OFFSET,
+                                   UINT16_C(0xA000))) ||
+                     (size == CRT_16K_SINGLE_BYTES &&
+                      chip_matches_16k_single(bytes, size)))
                 ? "roml-romh-16k"
                 : "refused-chip";
     }
@@ -981,8 +981,9 @@ static int self_test_cases(const char *core_path, const char *directory) {
                      "two runs of the fixture script are byte-identical");
   }
   /* The classifier must accept only the exact two-CHIP shape. A broken CHIP
-   * signature is refused, and a non-zero hardware type stays bank-switched,
-   * both proven directly rather than through a child process. */
+   * signature is refused, and a type-19 image whose packets both declare bank
+   * 0 is refused as Magic Desk rather than tagged bank-switched, both proven
+   * directly rather than through a child process. */
   {
     size_t ultimax_size = 0U;
     uint8_t *ultimax =
@@ -1005,12 +1006,33 @@ static int self_test_cases(const char *core_path, const char *directory) {
       (void)snprintf(path, sizeof(path), "%s/ultimax-type19.crt", fixtures);
       ok = write_file(fixtures, "ultimax-type19.crt", copy, ultimax_size);
       classify_file(path, tag, sizeof(tag));
-      ok = ok && strcmp(tag, "bank-switched") == 0;
+      ok = ok && strcmp(tag, "refused-chip") == 0;
     }
     passed &= expect(ok, "a malformed Ultimax shape is refused and a type-19 "
-                         "image stays bank-switched");
+                         "image with two bank-0 packets is refused-chip");
     free(copy);
     free(ultimax);
+  }
+  /* The legacy bank-switched string must stay reachable: a genuine type-5
+   * image is still tagged bank-switched, not routed to a layout parser. */
+  {
+    size_t eight_size = 0U;
+    uint8_t *eight = read_cartridge(fixture_files[0], &eight_size);
+    uint8_t *copy = eight == NULL ? NULL : malloc(eight_size);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = eight != NULL && copy != NULL;
+    if (ok) {
+      memcpy(copy, eight, eight_size);
+      copy[0x17U] = 5U;
+      (void)snprintf(path, sizeof(path), "%s/normal-type5.crt", fixtures);
+      ok = write_file(fixtures, "normal-type5.crt", copy, eight_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "bank-switched") == 0;
+    }
+    passed &= expect(ok, "a genuine type-5 image stays bank-switched");
+    free(copy);
+    free(eight);
   }
   /* The magic-desk tag follows the decoder's acceptance, not the authored
    * shape: a broken CHIP signature, a repeated declared bank and a bank gap
@@ -1069,9 +1091,21 @@ static int self_test_cases(const char *core_path, const char *directory) {
       classify_file(path, tag, sizeof(tag));
       ok = ok && strcmp(tag, "refused-chip") == 0;
     }
+    /* Retail Magic Desk images declare EXROM 0 / GAME 1. Hardware type 19
+     * selects the layout and the pair is ignored, so the same packets must
+     * still classify as magic-desk rather than as an 8 KiB refusal. */
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[0x19U] = 1U;
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-game-high.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-game-high.crt", copy, magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "magic-desk") == 0;
+    }
     passed &= expect(ok, "a broken CHIP signature, a repeated declared bank "
-                         "and a bank gap are refused, and a contiguous "
-                         "two-bank type-19 image is admitted");
+                         "and a bank gap are refused, and contiguous type-19 "
+                         "images with either EXROM/GAME pair are admitted");
     free(copy);
     free(magic);
   }
@@ -1291,10 +1325,12 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-ultimax.crt",
                                         "fixtures/ultimax-malformed.crt",
                                         "fixtures/ultimax-type19.crt",
+                                        "fixtures/normal-type5.crt",
                                         "fixtures/magic-desk-malformed.crt",
                                         "fixtures/magic-desk-duplicate-bank.crt",
                                         "fixtures/magic-desk-two-bank.crt",
                                         "fixtures/magic-desk-bank-gap.crt",
+                                        "fixtures/magic-desk-game-high.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",
