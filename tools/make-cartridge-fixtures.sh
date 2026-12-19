@@ -149,10 +149,58 @@ build_ultimax() {
   pad_to "$out" 16480
 }
 
+# Magic Desk: hardware type 19, EXROM/GAME low, and three 8 KiB CHIP packets at
+# $8000 declaring banks 1, 0 and 2 in that order. Bank 0 carries CBM80, a cold
+# vector to $8009 and a copy loop that runs a routine from RAM at $C000; the
+# routine selects banks through $DE00 and copies each bank's $8200 screen code
+# into $0400-$0402. Each bank's $8200 byte is distinct.
+build_magic_desk() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\023\000\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  # Declared bank 1, painted screen code $20 at $8200.
+  printf 'CHIP\000\000\040\020\000\000\000\001\200\000\040\000' >> "$out"
+  pad_to "$out" 592
+  printf '\040' >> "$out"
+  pad_to "$out" 8272
+  # Declared bank 0: cold/warm vectors, CBM80 and the copy loop at $8009.
+  printf 'CHIP\000\000\040\020\000\000\000\000\200\000\040\000' >> "$out"
+  printf '\011\200\011\200\303\302\315\070\060' >> "$out"
+  printf '\242\000\275\000\201\235\000\300\350\320\367\114\000\300' >> "$out"
+  pad_to "$out" 8544
+  # The RAM routine at $8100 (copied to $C000): screen and SID setup, clear,
+  # $DE00=0 -> $8200 to $0400, $DE00=1 -> $0401, $DE00=2 -> $0402,
+  # $DE00=0 again, a gated voice, then spin at $C09C.
+  printf '\170\251\057\205\000\251\067\205\001\251\033\215\021\320' >> "$out"
+  printf '\251\010\215\026\320\251\024\215\030\320\251\002\215\040\320' >> "$out"
+  printf '\251\000\215\041\320' >> "$out"
+  printf '\251\040\242\000\235\000\004\235\000\005\235\000\006\350\320\364' >> "$out"
+  printf '\242\000\235\000\007\350\340\350\320\370' >> "$out"
+  printf '\251\001\242\000\235\000\330\235\000\331\235\000\332\350\320\364' >> "$out"
+  printf '\242\000\235\000\333\350\340\350\320\370' >> "$out"
+  printf '\251\000\215\000\336\255\000\202\215\000\004' >> "$out"
+  printf '\251\001\215\000\336\255\000\202\215\001\004' >> "$out"
+  printf '\251\002\215\000\336\255\000\202\215\002\004' >> "$out"
+  printf '\251\000\215\000\336' >> "$out"
+  printf '\251\000\215\000\324\251\040\215\001\324\251\000\215\005\324' >> "$out"
+  printf '\251\360\215\006\324\251\021\215\004\324\251\017\215\030\324' >> "$out"
+  printf '\114\232\300' >> "$out"
+  pad_to "$out" 8800
+  printf '\061' >> "$out"
+  pad_to "$out" 16480
+  # Declared bank 2, painted screen code $36 at $8200.
+  printf 'CHIP\000\000\040\020\000\000\000\002\200\000\040\000' >> "$out"
+  pad_to "$out" 17008
+  printf '\066' >> "$out"
+  pad_to "$out" 24688
+}
+
 build_8k "$work/normal-8k.crt"
 build_16k "$work/normal-16k.crt"
 build_16k_single "$work/normal-16k-single.crt"
 build_ultimax "$work/normal-ultimax.crt"
+build_magic_desk "$work/normal-magic-desk.crt"
 
 [ "$(wc -c < "$work/normal-8k.crt" | tr -d ' ')" -eq 8272 ] ||
   fail 'normal-8k.crt is not 8272 bytes'
@@ -162,8 +210,11 @@ build_ultimax "$work/normal-ultimax.crt"
   fail 'normal-16k-single.crt is not 16464 bytes'
 [ "$(wc -c < "$work/normal-ultimax.crt" | tr -d ' ')" -eq 16480 ] ||
   fail 'normal-ultimax.crt is not 16480 bytes'
+[ "$(wc -c < "$work/normal-magic-desk.crt" | tr -d ' ')" -eq 24688 ] ||
+  fail 'normal-magic-desk.crt is not 24688 bytes'
 
 mv -f "$work/normal-8k.crt" "$directory/normal-8k.crt"
 mv -f "$work/normal-16k.crt" "$directory/normal-16k.crt"
 mv -f "$work/normal-16k-single.crt" "$directory/normal-16k-single.crt"
 mv -f "$work/normal-ultimax.crt" "$directory/normal-ultimax.crt"
+mv -f "$work/normal-magic-desk.crt" "$directory/normal-magic-desk.crt"

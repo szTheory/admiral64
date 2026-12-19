@@ -310,6 +310,24 @@ static uint8_t read_io_region(a64_machine *machine, uint16_t address) {
   return UINT8_C(0xFF);
 }
 
+/* VICE's bank mask: the largest all-ones value below the next power of two.
+ * 3 banks give 3 (so a write of 3 selects index 3, not bank 0), 2 give 1,
+ * 5 give 7 and 64 give 63. A modulo would wrap a write of 3 back to bank 0. */
+static size_t cartridge_bank_mask(size_t count) {
+  size_t mask = 0U;
+  while (mask + 1U < count) {
+    mask = mask * 2U + 1U;
+  }
+  return mask;
+}
+
+const uint8_t *a64_bus_cartridge_last_bank(const a64_bus *bus) {
+  if (bus == NULL || bus->cartridge_bank_count == 0U) {
+    return NULL;
+  }
+  return bus->cartridge_banks + (bus->cartridge_bank_count - 1U) * A64_ROML_ROM_BYTES;
+}
+
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   const uint8_t port = cpu_port_pins(&machine->bus);
   const uint8_t loram = (uint8_t)(port & 1U);
@@ -338,6 +356,21 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
       return read_io_region(machine, address);
     }
     return machine->bus.ram[address];
+  }
+  if (machine->bus.cartridge_present != 0U &&
+      machine->bus.cartridge_layout == A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
+    /* Magic Desk maps only $8000-$9FFF: the selected bank answers there and
+     * $A000-$BFFF stays BASIC, as the pinned capture shows. The latch is
+     * write-only, so $DE00-$DFFF falls through to the I/O open bus. */
+    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000)) {
+      const size_t selected = machine->bus.cartridge_bank_selected;
+      if (selected < machine->bus.cartridge_bank_count) {
+        return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +
+                                            (size_t)(address -
+                                                     UINT16_C(0x8000))];
+      }
+      return UINT8_C(0xFF);
+    }
   }
   if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
       loram != 0U && hiram != 0U && machine->bus.roml != NULL) {
@@ -400,6 +433,10 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
     } else if (address < UINT16_C(0xDE00)) {
       cia_write(machine, &machine->cia2,
                 (uint8_t)(address & UINT16_C(0x000F)), value, 1);
+    } else if (machine->bus.cartridge_present != 0U &&
+               machine->bus.cartridge_layout ==
+                   A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
+      machine->bus.cartridge_bank_selected = (size_t)value & cartridge_bank_mask(machine->bus.cartridge_bank_count);
     }
     return;
   }
@@ -1524,6 +1561,7 @@ a64_status a64_machine_reset(a64_machine *machine) {
   a64_sid_reset(&machine->sid);
   machine->bus.cpu_port_ddr = UINT8_C(0x2F);
   machine->bus.cpu_port_data = UINT8_C(0x37);
+  machine->bus.cartridge_bank_selected = 0U;
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->cia1.registers[0U] = UINT8_C(0xFF);
   machine->cia1.registers[1U] = UINT8_C(0xFF);

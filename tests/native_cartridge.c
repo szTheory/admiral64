@@ -1208,6 +1208,105 @@ done:
   return passed;
 }
 
+/* The authored Magic Desk fixture: three CHIPs at $8000 declaring banks 1, 0
+ * and 2. Bank 0's routine selects each bank through $DE00 and copies its
+ * $8200 screen code into $0400-$0402. */
+static int test_magic_desk(const char *crt_path) {
+  static const size_t chip_offsets[3] = {64U, 8272U, 16480U};
+  static const uint8_t screen_codes[3] = {0x31U, 0x20U, 0x36U};
+  uint8_t container[24688U];
+  uint8_t bank_bytes[3][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[3];
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "Magic Desk fixture opens")) {
+    return 0;
+  }
+  const size_t size = fread(container, 1U, sizeof(container), file);
+  const int eof = fgetc(file);
+  const int good_read = !ferror(file);
+  const int closed = fclose(file);
+  if (!require(size == sizeof(container) && eof == EOF && good_read &&
+                   closed == 0,
+               "Magic Desk fixture is exactly 24688 bytes plus EOF")) {
+    return 0;
+  }
+  for (unsigned index = 0U; index < 3U; ++index) {
+    const size_t offset = chip_offsets[index];
+    const unsigned declared = ((unsigned)container[offset + 10U] << 8U) |
+                              (unsigned)container[offset + 11U];
+    if (!require(declared < 3U,
+                 "the Magic Desk fixture declares a known bank")) {
+      return 0;
+    }
+    memcpy(bank_bytes[declared], container + offset + 16U,
+           A64_ROML_ROM_BYTES);
+    banks[declared] =
+        (a64_rom_view){bank_bytes[declared], A64_ROML_ROM_BYTES};
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK,
+      (a64_rom_view){banks[0].data, A64_ROML_ROM_BYTES},
+      (a64_rom_view){NULL, 0U}, banks, 3U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the Magic Desk fixture boots through the authored text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 3U &&
+                   machine->bus.cartridge_banks[0U] == 0x09U,
+               "the machine owns three ordered Magic Desk banks")) {
+    goto done;
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "reset selects Magic Desk bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "the Magic Desk fixture advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced;
+         ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  for (unsigned index = 0U; index < 3U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "the Magic Desk first screen holds each bank's code")) {
+      goto done;
+    }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0x00U &&
+                   a64_bus_read_cpu(machine, 0xA000U) != screen_codes[0],
+               "Magic Desk $A000 stays BASIC, never a cartridge bank")) {
+    goto done;
+  }
+  passed = require(heard, "the Magic Desk fixture produces nonzero PCM");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
   return left->halted == right->halted && left->opcode == right->opcode &&
          left->address == right->address &&
@@ -1334,6 +1433,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--ultimax") == 0) {
     return test_ultimax(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--magic-desk") == 0) {
+    return test_magic_desk(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

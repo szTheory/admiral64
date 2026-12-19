@@ -196,6 +196,7 @@ typedef struct a64_bus {
   uint8_t *romh;
   uint8_t *cartridge_banks; /* one contiguous bank_count * 8192 block */
   size_t cartridge_bank_count;
+  size_t cartridge_bank_selected;
   a64_cartridge_layout cartridge_layout;
   uint8_t cartridge_present;
   uint8_t ram[65536];
@@ -253,6 +254,7 @@ struct a64_machine {
 
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address);
 void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value);
+const uint8_t *a64_bus_cartridge_last_bank(const a64_bus *bus);
 uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address);
 void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                        uint8_t aec_low);

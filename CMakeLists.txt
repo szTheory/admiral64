@@ -27,6 +27,7 @@ if(BUILD_TESTING)
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt"
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt"
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ultimax.crt"
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt"
     VERBATIM)
   add_custom_target(cartridge_fixtures
     DEPENDS "${A64_CARTRIDGE_FIXTURES_STAMP}")
@@ -213,6 +214,10 @@ if(BUILD_TESTING)
     COMMAND native_cartridge_test --ultimax
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ultimax.crt")
   set_tests_properties(native_cartridge_ultimax PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_magic_desk
+    COMMAND native_cartridge_test --magic-desk
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
+  set_tests_properties(native_cartridge_magic_desk PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
