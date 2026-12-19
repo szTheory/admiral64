@@ -47,6 +47,8 @@
   (64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 #define CRT_16K_SINGLE_BYTES \
   (64U + CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
+#define CRT_MAGIC_DESK_BYTES \
+  (64U + 3U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 #define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
 
 #define PAD(id) (1U << RETRO_DEVICE_ID_JOYPAD_##id)
@@ -338,6 +340,46 @@ static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
          chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
 }
 
+/* One CHIP packet header at OFFSET matches the authored shape, loads at LOAD
+ * and declares BANK. Magic Desk uses the declared bank as its array index. */
+static int chip_matches_bank(const uint8_t *bytes, size_t size, size_t offset,
+                             uint16_t load, uint16_t bank) {
+  const uint8_t *chip;
+  if (size < offset + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + offset;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == bank &&
+         read_be16(chip + 12U) == load &&
+         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
+}
+
+/* The exact accepted Magic Desk shape: a 24688-byte type-19 image with EXROM
+ * and GAME low, zero reserved header bytes, and three CHIPs at $8000 that
+ * declare exactly the banks 0, 1 and 2, in any packet order. */
+static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
+  unsigned found = 0U;
+  if (size != CRT_MAGIC_DESK_BYTES ||
+      read_be16(bytes + 0x16U) != UINT16_C(19) || bytes[0x18U] != 0U ||
+      bytes[0x19U] != 0U || !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  for (uint16_t bank = 0U; bank < 3U; ++bank) {
+    int declared = 0;
+    for (size_t packet = 0U; packet < 3U; ++packet) {
+      const size_t offset =
+          64U + packet * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES);
+      declared |=
+          chip_matches_bank(bytes, size, offset, UINT16_C(0x8000), bank);
+    }
+    found += (unsigned)declared;
+  }
+  return found == 3U;
+}
+
 /* Classify a cartridge from its raw header in the parent, never from the core
  * log or the child, so a killed child cannot erase or forge the layout. The
  * order matches the decoder's precedence. */
@@ -365,6 +407,10 @@ static void classify_file(const char *path, char *out, size_t capacity) {
       }
     } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
       tag = "refused-mode";
+    } else if (exrom == 0U && game == 0U &&
+               read_be16(bytes + 0x16U) == UINT16_C(19)) {
+      tag = magic_desk_shape_matches(bytes, size) ? "magic-desk"
+                                                  : "refused-chip";
     } else if (read_be16(bytes + 0x16U) != 0U) {
       tag = "bank-switched";
     } else if (exrom == 0U && game == 1U) {
@@ -796,7 +842,7 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 4
+  FIXTURE_CASES = 5
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -882,7 +928,7 @@ static int run_fixture_script(const char *script, const char *directory) {
 static int self_test_cases(const char *core_path, const char *directory) {
   static const char *const fixture_names[FIXTURE_CASES] = {
       "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
-      "normal-ultimax.crt"};
+      "normal-magic-desk.crt", "normal-ultimax.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -909,7 +955,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes all four cartridges twice")) {
+              "the fixture script writes all five cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -993,6 +1039,10 @@ static int self_test_cases(const char *core_path, const char *directory) {
   passed &= expect(row_has_layout(directory, "normal-ultimax.crt", "ultimax") &&
                        row_is_not_refused(directory, "normal-ultimax.crt"),
                    "the Ultimax fixture is admitted as ultimax");
+  passed &= expect(
+      row_has_layout(directory, "normal-magic-desk.crt", "magic-desk") &&
+          row_is_not_refused(directory, "normal-magic-desk.crt"),
+      "the Magic Desk fixture is admitted as magic-desk");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
@@ -1149,12 +1199,14 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-8k.crt",
                                         "fixtures/normal-16k.crt",
                                         "fixtures/normal-16k-single.crt",
+                                        "fixtures/normal-magic-desk.crt",
                                         "fixtures/normal-ultimax.crt",
                                         "fixtures/ultimax-malformed.crt",
                                         "fixtures/ultimax-type19.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",
+                                        "fixtures-again/normal-magic-desk.crt",
                                         "fixtures-again/normal-ultimax.crt",
                                         "fixtures",
                                         "fixtures-again",
