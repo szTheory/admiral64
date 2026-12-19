@@ -1624,7 +1624,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
       {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax cartridges are not supported"},
-      {0, 0x17U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+      {0, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "bank-switched cartridge hardware types are not supported"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
