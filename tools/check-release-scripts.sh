@@ -1127,7 +1127,7 @@ case_ci_required_block_list() {
 # scripts, and pal-native last so a job appended after it is caught.
 case_ci_needs_order() {
   workflow="$PROJECT_ROOT/.github/workflows/public-history.yml"
-  need='    needs: [private-paths, beacon-authored, libfuturo, speed, pal-native]'
+  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]'
   grep -qxF -- "$need" "$workflow" ||
     die 'the ci-required needs list is not the expected order'
   last_job=$(grep -E '^  [A-Za-z_][A-Za-z0-9_-]*:$' "$workflow" |

@@ -20,7 +20,7 @@ jobs:
   # anything but success fails it.
   ci-required:
     name: ci-required
-    needs: [private-paths, beacon-authored, libfuturo, speed, pal-native]
+    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -111,6 +111,47 @@ jobs:
         run: tools/check-speed.sh
       - name: Prove the gate fails a planted slowdown
         run: tools/check-speed-mutant.sh
+
+  cartridge-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up BuildKit for a layer cache
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Restore evidence image layers
+        id: layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docker-layers
+          key: vice-evidence-layers-${{ hashFiles('tools/vice-research/Dockerfile') }}
+      - name: Build the pinned VICE 3.9 evidence image
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker-layers"
+          cache_args="--load --cache-from type=local,src=$RUNNER_TEMP/docker-layers/vice-research --cache-to type=local,dest=$RUNNER_TEMP/docker-layers/vice-research,mode=max"
+          docker build $cache_args --platform linux/amd64 \
+            -t admiral64-p10-vice:research tools/vice-research
+      - name: Stage the pinned open-roms inputs
+        shell: bash
+        run: |
+          tools/check-open-inputs.sh --stage "$RUNNER_TEMP/open-roms"
+          printf 'A64_OPEN_ROMS_DIR=%s\n' "$RUNNER_TEMP/open-roms" >> "$GITHUB_ENV"
+      - name: Re-derive the three decode tables
+        shell: bash
+        run: |
+          tools/capture-cartridge-decode.sh --check
+          tools/capture-cartridge-decode-ultimax.sh --check
+          tools/capture-cartridge-decode-magic-desk.sh --check
+      - name: Prove a perturbed committed table fails its capture check
+        run: tools/check-capture-mutant.sh
+      - name: Prove the cartridge decode gate catches planted mutations
+        shell: bash
+        run: |
+          A64_TEST_ROM_DIR="$A64_OPEN_ROMS_DIR" tools/check-cartridge-mutant.sh
 
   pal-native:
     runs-on: ubuntu-latest
