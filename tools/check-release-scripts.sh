@@ -1855,7 +1855,8 @@ case_doc_checklist() {
   [ -s "$CHECKLIST" ] || die 'docs/release-checklist.md is missing'
   for needle in 'tools/check-public-tree.sh --history' tools/check-release-scripts.sh \
       tools/prepare-release.sh check-receipt 'tools/check-promotion.sh dist/' \
-      tar.gz.sha256 'diff -r' admiral64_libretro.info; do
+      tar.gz.sha256 'diff -r' admiral64_libretro.info tools/check-speed-floor.sh \
+      'check-speed-floor: ok 60'; do
     grep -qF -- "$needle" "$CHECKLIST" || die "the checklist lacks $needle"
   done
   [ "$(grep '^#' "$CHECKLIST" | tail -n 1)" = '## Authorize publication' ] ||

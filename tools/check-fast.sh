@@ -48,6 +48,7 @@ step version tools/check-version.sh
 step shellcheck shellcheck -S warning tools/*.sh
 step cpu-vectors python3 -I tools/extract-65x02-vectors.py --self-test
 step pal tools/check-pal.sh
+step speed-floor tools/check-speed-floor.sh
 step timing-mutant tools/check-timing-mutant.sh
 step cpu-mutant tools/check-cpu-mutant.sh
 step sid-mutant tools/check-sid-mutant.sh

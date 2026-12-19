@@ -53,6 +53,7 @@ it names creates a tag, a release or an upload.
    ```sh
    tools/check-speed.sh
    tools/check-speed-mutant.sh
+   tools/check-speed-floor.sh
    ```
 
    Each ends with a `result=pass` line naming its thresholds:
@@ -60,7 +61,8 @@ it names creates a tag, a release or an upload.
    and `check-speed-mutant: ... witness=rt-floor result=pass`. The speed gate
    records a same-host real-time ratio and a deterministic instructions-per-frame
    value against the committed baseline; it does not claim absolute performance
-   on every host.
+   on every host. The floor check prints `check-speed-floor: ok 60` and fails
+   when the value quoted here diverges from the gate's `RT_FLOOR_PERCENT`.
 
 5. **Candidate and archive.** Build the candidate and archive, then read the
    identities from the archive.
