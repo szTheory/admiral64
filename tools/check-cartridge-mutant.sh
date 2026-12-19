@@ -114,6 +114,43 @@ mutant() {
   grep -F 'FAIL: DECODE_A000_PORT_2' "$log"
 }
 
+# mutant_witness NAME ORIGINAL SED_SCRIPT EXPECTED_WITNESS: apply one line and
+# require the named native_cartridge_decode failure. The guard, the failure
+# message and the trailing grep all use EXPECTED_WITNESS, so a rule cannot pass
+# by grepping another rule's witness.
+mutant_witness() {
+  name=$1
+  original=$2
+  script=$3
+  expected_witness=$4
+
+  [ "$(grep -Fc -- "$original" "$TRUSTED_MACHINE")" -eq 1 ] ||
+    fail "$name: the line to mutate is missing or ambiguous"
+  stage "$name"
+  mutated="$TASK_ROOT/$name-source/src/machine.c"
+  sed "$script" "$TRUSTED_MACHINE" >"$mutated"
+  changed=$(diff "$TRUSTED_MACHINE" "$mutated" |
+    awk '/^</ { old += 1 } /^>/ { new += 1 } END { print old + 0, new + 0 }')
+  [ "$changed" = '1 1' ] || fail "$name: the mutant did not change one line"
+
+  if run_decode "$name"; then
+    fail "$name: mutant unexpectedly passed native_cartridge_decode"
+  fi
+  log="$TASK_ROOT/$name.log"
+  if grep -E '(^|\*\*\*)Timeout|\*\*\*Exception|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|Segmentation fault|Abort trap|Subprocess aborted' \
+    "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant run timed out or aborted"
+  fi
+  if ! grep -F "FAIL: $expected_witness" "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant failed without the $expected_witness witness"
+  fi
+  printf 'check-cartridge-mutant: changed_rule=%s baseline=pass mutant=expected-failure\n' \
+    "$name"
+  grep -F "FAIL: $expected_witness" "$log"
+}
+
 # mutant_open_firmware NAME ORIGINAL SED_SCRIPT: apply one line and require the
 # named first-screen failure. The baseline for this rule is checked by the
 # caller before the mutation.
@@ -190,3 +227,20 @@ fi
 mutant_open_firmware prechange-decode \
   'machine->bus.romh != NULL && hiram != 0U' \
   's/machine->bus.romh != NULL && hiram != 0U/0/'
+
+# A write of 1 must select bank 1. Parenthesizing the masked value before the
+# increment makes the same write select bank 2, so the bank-1 witness fails.
+# Without the parentheses, `&` binds looser than `+`, so the mutant would
+# select bank 0 and the bank-1 witness would still pass.
+mutant_witness magic-desk-bank-off-by-one \
+  '(size_t)value & cartridge_bank_mask(machine->bus.cartridge_bank_count)' \
+  's/(size_t)value & cartridge_bank_mask(machine->bus.cartridge_bank_count)/((size_t)value \& cartridge_bank_mask(machine->bus.cartridge_bank_count)) + 1U/' \
+  DECODE_MAGIC_DESK_BANK_1
+
+# The last bank accessor must resolve to the ordered array's last entry. Bank 0
+# is selected instead, whose byte at 0x100 is 0x10, so the last-bank witness
+# fails without reading past the 24,576-byte bank block.
+mutant_witness magic-desk-last-bank \
+  '(bus->cartridge_bank_count - 1U)' \
+  's/(bus->cartridge_bank_count - 1U)/0U/' \
+  DECODE_MAGIC_DESK_LAST_BANK
