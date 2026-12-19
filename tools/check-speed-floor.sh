@@ -26,9 +26,14 @@ gate_count=$(printf '%s\n' "$gate_value" | grep -c . || :)
 [ "$gate_count" = 1 ] ||
   bad "tools/check-speed.sh must assign a numeric RT_FLOOR_PERCENT exactly once"
 
-# The first rt_floor_percent= token the checklist quotes, digits only.
-quoted=$(grep -oE 'rt_floor_percent=[^[:space:]]*' "$checklist" |
-  sed -n '1s/^rt_floor_percent=//p')
+# The checklist must quote rt_floor_percent exactly once, digits only: a second
+# contradictory quote is the stale-value failure this check exists to catch.
+quoted_values=$(grep -oE 'rt_floor_percent=[^[:space:]]*' "$checklist" |
+  sed 's/^rt_floor_percent=//' || :)
+quoted_count=$(printf '%s\n' "$quoted_values" | grep -c . || :)
+[ "$quoted_count" = 1 ] ||
+  bad "docs/release-checklist.md must quote rt_floor_percent exactly once"
+quoted=$(printf '%s\n' "$quoted_values" | sed -n '1p')
 case "$quoted" in
   '' | *[!0-9]*) bad 'docs/release-checklist.md does not quote a numeric rt_floor_percent' ;;
 esac

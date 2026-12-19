@@ -45,10 +45,11 @@ entry in ES-DE and write down:
 - the content directory (ROM directory) of the system
 - the content file the Beacon entry points at, expected `Beacon.crt`
 
-The two directories are the `DIR` values for the next step. Record `entry` as
-the system, the game and the content file, for example
-`Commodore 64 Games System -> Beacon (Beacon.crt)`. If the file differs or
-either directory cannot be determined, stop and record a failure (step 8). The
+The core directory and the content directory are two of the three `DIR` values
+for the next step; the third is the frontend's core-info directory. Record
+`entry` as the system, the game and the content file, for example
+`Commodore 64 Games System -> Beacon (Beacon.crt)`. If the file differs or any
+directory cannot be determined, stop and record a failure (step 8). The
 [entry definition](c64gs-play.md#launch-through-es-de) shows what the entry
 looks like.
 
