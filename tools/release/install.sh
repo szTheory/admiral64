@@ -5,15 +5,18 @@ set -eu
 
 CORE=admiral64_libretro.so
 CRT=Beacon.crt
+INFO=admiral64_libretro.info
 BACKUP=.a64-previous
 NEWLINE='
 '
 lock_held=
 core_temp=
 crt_temp=
+info_temp=
 state_temp=
 core_backup_made=
 crt_backup_made=
+info_backup_made=
 state=
 
 fail() {
@@ -22,7 +25,7 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: install.sh --core-dir DIR --content-dir DIR' >&2
+  printf '%s\n' 'Usage: install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' >&2
   exit 2
 }
 
@@ -32,10 +35,12 @@ cleanup() {
   trap '' HUP INT TERM PIPE
   [ -z "$core_temp" ] || rm -f -- "$core_temp" || :
   [ -z "$crt_temp" ] || rm -f -- "$crt_temp" || :
+  [ -z "$info_temp" ] || rm -f -- "$info_temp" || :
   [ -z "$state_temp" ] || rm -f -- "$state_temp" || :
   if [ -n "$state" ] && [ ! -e "$state" ] && [ ! -L "$state" ]; then
     [ -z "$core_backup_made" ] || rm -f -- "$core_backup_made" || :
     [ -z "$crt_backup_made" ] || rm -f -- "$crt_backup_made" || :
+    [ -z "$info_backup_made" ] || rm -f -- "$info_backup_made" || :
   fi
   [ -z "$lock_held" ] || rmdir -- "$lock_held" || :
 }
@@ -145,11 +150,13 @@ recorded() {
   sed -n "s/^$1=//p" "$state"
 }
 
-[ "$#" -eq 4 ] || usage
+[ "$#" -eq 6 ] || usage
 core_argument=
 content_argument=
+info_argument=
 have_core=
 have_content=
+have_info=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --core-dir)
@@ -162,11 +169,16 @@ while [ "$#" -gt 0 ]; do
       have_content=1
       content_argument=$2
       ;;
+    --core-info-dir)
+      [ -z "$have_info" ] || usage
+      have_info=1
+      info_argument=$2
+      ;;
     *) usage ;;
   esac
   shift 2
 done
-[ -n "$core_argument" ] && [ -n "$content_argument" ] || usage
+[ -n "$core_argument" ] && [ -n "$content_argument" ] && [ -n "$info_argument" ] || usage
 
 command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
   fail 'sha256sum or shasum is required'
@@ -174,13 +186,17 @@ resolve_directory core "$core_argument"
 core_dir=$resolved_dir
 resolve_directory content "$content_argument"
 content_dir=$resolved_dir
+resolve_directory 'core info' "$info_argument"
+info_dir=$resolved_dir
 bundle=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 verify_bundle
 core_new=$(sha256_file "$bundle/candidate/$CORE")
 crt_new=$(sha256_file "$bundle/candidate/beacon.crt")
+info_new=$(sha256_file "$bundle/candidate/$INFO")
 
 core_target="$core_dir/$CORE"
 crt_target="$content_dir/$CRT"
+info_target="$info_dir/$INFO"
 lock="$core_dir/admiral64-install.lock"
 
 trap cleanup EXIT
@@ -195,6 +211,7 @@ arm_signals
 
 check_target "$core_target"
 check_target "$crt_target"
+check_target "$info_target"
 state="$core_dir/admiral64-install.state"
 if [ -L "$state" ] || { [ -e "$state" ] && [ ! -f "$state" ]; }; then
   fail "state record path is not a regular file: $state"
@@ -202,9 +219,12 @@ fi
 if [ -f "$state" ]; then
   if [ "$(recorded core_installed)" = "$core_new" ] &&
      [ "$(recorded crt_installed)" = "$crt_new" ] &&
-     [ "$(recorded content_dir)" = "$content_dir" ]; then
+     [ "$(recorded info_installed)" = "$info_new" ] &&
+     [ "$(recorded content_dir)" = "$content_dir" ] &&
+     [ "$(recorded info_dir)" = "$info_dir" ]; then
     if [ "$(current_digest "$core_target")" = "$core_new" ] &&
-       [ "$(current_digest "$crt_target")" = "$crt_new" ]; then
+       [ "$(current_digest "$crt_target")" = "$crt_new" ] &&
+       [ "$(current_digest "$info_target")" = "$info_new" ]; then
       printf '%s\n' 'install: already installed; nothing changed'
       exit 0
     fi
@@ -214,9 +234,11 @@ if [ -f "$state" ]; then
 fi
 check_no_backup "$core_target"
 check_no_backup "$crt_target"
+check_no_backup "$info_target"
 
 core_previous=absent
 crt_previous=absent
+info_previous=absent
 if [ -f "$core_target" ]; then
   core_backup_made="$core_target$BACKUP"
   cp -p -- "$core_target" "$core_backup_made"
@@ -229,6 +251,12 @@ if [ -f "$crt_target" ]; then
   cmp -s -- "$crt_target" "$crt_backup_made" || fail "backup differs from $crt_target"
   crt_previous=$(sha256_file "$crt_backup_made")
 fi
+if [ -f "$info_target" ]; then
+  info_backup_made="$info_target$BACKUP"
+  cp -p -- "$info_target" "$info_backup_made"
+  cmp -s -- "$info_target" "$info_backup_made" || fail "backup differs from $info_target"
+  info_previous=$(sha256_file "$info_backup_made")
+fi
 
 # The record is complete before the first target changes.
 trap '' HUP INT TERM PIPE
@@ -239,7 +267,10 @@ arm_signals
   printf 'core_installed=%s\n' "$core_new"
   printf 'crt_previous=%s\n' "$crt_previous"
   printf 'crt_installed=%s\n' "$crt_new"
+  printf 'info_previous=%s\n' "$info_previous"
+  printf 'info_installed=%s\n' "$info_new"
   printf 'content_dir=%s\n' "$content_dir"
+  printf 'info_dir=%s\n' "$info_dir"
 } > "$state_temp"
 chmod 644 "$state_temp"
 mv -f -- "$state_temp" "$state"
@@ -248,17 +279,23 @@ state_temp=
 trap '' HUP INT TERM PIPE
 core_temp=$(mktemp "$core_dir/.admiral64-new.XXXXXX")
 crt_temp=$(mktemp "$content_dir/.admiral64-new.XXXXXX")
+info_temp=$(mktemp "$info_dir/.admiral64-new.XXXXXX")
 arm_signals
 cp -- "$bundle/candidate/$CORE" "$core_temp"
 cp -- "$bundle/candidate/beacon.crt" "$crt_temp"
+cp -- "$bundle/candidate/$INFO" "$info_temp"
 [ "$(sha256_file "$core_temp")" = "$core_new" ] || fail "copy differs for $core_target"
 [ "$(sha256_file "$crt_temp")" = "$crt_new" ] || fail "copy differs for $crt_target"
-chmod 644 "$core_temp" "$crt_temp"
+[ "$(sha256_file "$info_temp")" = "$info_new" ] || fail "copy differs for $info_target"
+chmod 644 "$core_temp" "$crt_temp" "$info_temp"
 mv -f -- "$core_temp" "$core_target"
 core_temp=
 mv -f -- "$crt_temp" "$crt_target"
 crt_temp=
+mv -f -- "$info_temp" "$info_target"
+info_temp=
 
 printf 'install: installed %s\n' "$core_target"
 printf 'install: installed %s\n' "$crt_target"
+printf 'install: installed %s\n' "$info_target"
 printf '%s\n' 'install: undo with rollback.sh and the same directories'

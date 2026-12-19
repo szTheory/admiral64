@@ -113,16 +113,22 @@ exercise() {
   profile=$1
   core_dir="/tmp/$profile/core dir"
   content_dir="/tmp/$profile/content dir"
-  mkdir -p "$core_dir" "$content_dir"
+  info_dir="/tmp/$profile/core info dir"
+  mkdir -p "$core_dir" "$content_dir" "$info_dir"
   if [ "$profile" = previous-present ]; then
     printf 'previous core\n' > "$core_dir/admiral64_libretro.so"
     printf 'previous cartridge\n' > "$content_dir/Beacon.crt"
+    printf 'previous info\n' > "$info_dir/admiral64_libretro.info"
   fi
   (cd "/tmp/$profile" && find . -mindepth 1 | sort) > "/tmp/$profile.before"
-  "$bundle/install.sh" --core-dir "$core_dir" --content-dir "$content_dir"
+  "$bundle/install.sh" --core-dir "$core_dir" --content-dir "$content_dir" \
+    --core-info-dir "$info_dir"
+  cmp "/candidate/admiral64_libretro.info" "$info_dir/admiral64_libretro.info" ||
+    fail 'the installed .info differs from the candidate'
   timeout 45s "$abi" cartridge "$core_dir/admiral64_libretro.so" /tmp/system \
     "$content_dir/Beacon.crt"
-  "$bundle/rollback.sh" --core-dir "$core_dir" --content-dir "$content_dir"
+  "$bundle/rollback.sh" --core-dir "$core_dir" --content-dir "$content_dir" \
+    --core-info-dir "$info_dir"
   (cd "/tmp/$profile" && find . -mindepth 1 | sort) > "/tmp/$profile.after"
   diff "/tmp/$profile.before" "/tmp/$profile.after" ||
     fail "rollback left the $profile profile with different entries"
@@ -131,6 +137,11 @@ exercise() {
       fail 'rollback did not restore the previous core'
     printf 'previous cartridge\n' | cmp - "$content_dir/Beacon.crt" ||
       fail 'rollback did not restore the previous cartridge'
+    printf 'previous info\n' | cmp - "$info_dir/admiral64_libretro.info" ||
+      fail 'rollback did not restore the previous .info'
+  else
+    [ ! -e "$info_dir/admiral64_libretro.info" ] ||
+      fail 'rollback did not remove the installed .info'
   fi
   printf 'prepare-release: exercise profile=%s result=restored\n' "$profile"
 }

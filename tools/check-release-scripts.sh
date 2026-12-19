@@ -375,25 +375,31 @@ new_profile() {
   PROFILE="$CASE/profile"
   CORE_DIR="$PROFILE/core dir"
   CONTENT_DIR="$PROFILE/content dir"
-  mkdir -p "$CORE_DIR" "$CONTENT_DIR"
+  CORE_INFO_DIR="$PROFILE/core info dir"
+  mkdir -p "$CORE_DIR" "$CONTENT_DIR" "$CORE_INFO_DIR"
 }
 
 previous_files() {
   printf 'previous core\n' > "$CORE_DIR/$CORE"
   printf 'previous cartridge\n' > "$CONTENT_DIR/Beacon.crt"
+  printf 'previous info\n' > "$CORE_INFO_DIR/admiral64_libretro.info"
 }
 
 install_bundle() {
-  "$BUNDLE/install.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+  "$BUNDLE/install.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 rollback_bundle() {
-  "$BUNDLE/rollback.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+  "$BUNDLE/rollback.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 is_installed() {
   cmp "$BUNDLE/candidate/$CORE" "$CORE_DIR/$CORE" || die 'core not installed'
   cmp "$BUNDLE/candidate/beacon.crt" "$CONTENT_DIR/Beacon.crt" || die 'cartridge not installed'
+  cmp "$BUNDLE/candidate/admiral64_libretro.info" \
+    "$CORE_INFO_DIR/admiral64_libretro.info" || die '.info not installed'
 }
 
 # Replaces one command for the script under test: $1 is cp or mv, $2 matches
@@ -486,14 +492,18 @@ case_round_trip_symlinked() {
   previous_files
   ln -s 'core dir' "$PROFILE/core link"
   ln -s 'content dir' "$PROFILE/content link"
+  ln -s 'core info dir' "$PROFILE/core info link"
   snapshot "$PROFILE" > "$CASE/start"
   succeeds "$BUNDLE/install.sh" --core-dir "$PROFILE/core link" \
-    --content-dir "$PROFILE/content link"
+    --content-dir "$PROFILE/content link" --core-info-dir "$PROFILE/core info link"
   is_installed
   grep -qx "content_dir=$CONTENT_DIR" "$CORE_DIR/admiral64-install.state" ||
     die 'the record does not hold the resolved content directory'
+  grep -qx "info_dir=$CORE_INFO_DIR" "$CORE_DIR/admiral64-install.state" ||
+    die 'the record does not hold the resolved core info directory'
   cd "$PROFILE"
-  succeeds "$BUNDLE/rollback.sh" --content-dir 'content dir' --core-dir 'core link'
+  succeeds "$BUNDLE/rollback.sh" --content-dir 'content dir' --core-dir 'core link' \
+    --core-info-dir 'core info link'
   same_as "$CASE/start"
 }
 
@@ -507,6 +517,18 @@ case_reinstall() {
   same_as "$CASE/installed"
 }
 
+case_reinstall_info() {
+  new_profile
+  previous_files
+  succeeds install_bundle
+  rm "$CORE_INFO_DIR/admiral64_libretro.info"
+  refuses 1 'an install of this bundle is incomplete or its files changed' install_bundle
+  "$REAL_CP" "$BUNDLE/candidate/admiral64_libretro.info" \
+    "$CORE_INFO_DIR/admiral64_libretro.info"
+  flip_byte "$CORE_INFO_DIR/admiral64_libretro.info"
+  refuses 1 'an install of this bundle is incomplete or its files changed' install_bundle
+}
+
 case_usage() {
   new_profile
   previous_files
@@ -515,6 +537,7 @@ case_usage() {
   refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --other "$CONTENT_DIR"
   refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --core-dir "$CONTENT_DIR"
   refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir ''
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
   refuses 2 'Usage:' "$script"
 }
 
@@ -522,9 +545,14 @@ case_missing_directory() {
   new_profile
   previous_files
   refuses 1 'core directory does not exist' "$BUNDLE/$1" \
-    --core-dir "$PROFILE/absent" --content-dir "$CONTENT_DIR"
+    --core-dir "$PROFILE/absent" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'content directory does not exist' "$BUNDLE/$1" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/absent"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/absent" \
+    --core-info-dir "$CORE_INFO_DIR"
+  refuses 1 'core info directory does not exist' "$BUNDLE/$1" \
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$PROFILE/absent"
 }
 
 case_unwritable_directory() {
@@ -549,6 +577,7 @@ case_bundle() {
   previous_files
   case "$1" in
     missing) rm "$BUNDLE/candidate/beacon.crt" ;;
+    info-missing) rm "$BUNDLE/candidate/admiral64_libretro.info" ;;
     empty) : > "$BUNDLE/candidate/beacon.crt" ;;
     symlink)
       "$REAL_MV" "$BUNDLE/candidate/beacon.crt" "$CASE/elsewhere.crt"
@@ -596,6 +625,10 @@ case_stray_backup() {
   rm "$CORE_DIR/$CORE.a64-previous"
   ln -s "$PROFILE/nowhere" "$CONTENT_DIR/Beacon.crt.a64-previous"
   refuses 1 "stray backup exists: $CONTENT_DIR/Beacon.crt.a64-previous" install_bundle
+  rm "$CONTENT_DIR/Beacon.crt.a64-previous"
+  printf 'stray\n' > "$CORE_INFO_DIR/admiral64_libretro.info.a64-previous"
+  refuses 1 "stray backup exists: $CORE_INFO_DIR/admiral64_libretro.info.a64-previous" \
+    install_bundle
 }
 
 case_other_record() {
@@ -604,7 +637,8 @@ case_other_record() {
   succeeds install_bundle
   mkdir "$PROFILE/other"
   refuses 1 'a record of a different install exists' "$BUNDLE/install.sh" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/other"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/other" \
+    --core-info-dir "$CORE_INFO_DIR"
   grep -F 'rollback.sh' "$CASE/out" || die 'does not name rollback.sh'
 }
 
@@ -621,7 +655,8 @@ case_held_lock() {
   [ "$1" = install.sh ] || succeeds install_bundle
   mkdir "$CORE_DIR/admiral64-install.lock"
   refuses 1 'cannot take the lock' "$BUNDLE/$1" \
-    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   [ -d "$CORE_DIR/admiral64-install.lock" ] || die 'removed a lock it did not take'
 }
 
@@ -632,14 +667,18 @@ case_newline() {
   script="$BUNDLE/$1"
   mkdir "$PROFILE/bad${NEWLINE}name" "$CORE_DIR$NEWLINE" "$CONTENT_DIR$NEWLINE"
   refuses 1 'core directory path contains a newline' "$script" \
-    --core-dir "$PROFILE/bad${NEWLINE}name" --content-dir "$CONTENT_DIR"
+    --core-dir "$PROFILE/bad${NEWLINE}name" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'core directory path contains a newline' "$script" \
-    --core-dir "$CORE_DIR$NEWLINE" --content-dir "$CONTENT_DIR"
+    --core-dir "$CORE_DIR$NEWLINE" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'content directory path contains a newline' "$script" \
-    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR$NEWLINE"
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR$NEWLINE" \
+    --core-info-dir "$CORE_INFO_DIR"
   ln -s "content dir$NEWLINE" "$PROFILE/innocent"
   refuses 1 'content directory resolves to a path with a newline' "$script" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/innocent"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/innocent" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 case_failure_before_record() {
@@ -1975,6 +2014,7 @@ check 'round trip from empty directories' case_round_trip_absent
 check 'round trip with only a previous core' case_round_trip_core_only
 check 'round trip through symlinked and relative directories' case_round_trip_symlinked
 check 'reinstall changes nothing' case_reinstall
+check 'reinstall refuses a missing or altered installed .info' case_reinstall_info
 
 for script in install.sh rollback.sh; do
   check "$script refuses bad arguments" case_usage "$script"
@@ -1990,6 +2030,8 @@ fi
 
 check 'install refuses a missing bundle file' \
   case_bundle missing 'bundle file is missing: candidate/beacon.crt'
+check 'install refuses a missing core info file' \
+  case_bundle info-missing 'bundle file is missing: candidate/admiral64_libretro.info'
 check 'install refuses an empty bundle file' \
   case_bundle empty 'bundle file is empty: candidate/beacon.crt'
 check 'install refuses a symlinked bundle file' \
