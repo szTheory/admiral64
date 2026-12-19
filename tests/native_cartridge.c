@@ -677,32 +677,56 @@ static const uint64_t beacon_boot_hashes[3] = {
 /* FNV-1a 64 of the 8192-byte authored ROML at capture time. */
 static const uint64_t beacon_roml_fnv = UINT64_C(14087077975627116433);
 
-static int expect_beacon_boot_frames(a64_machine *machine) {
+/* Captured from the detached v0.4.0 source a1d4e55 (the pre-Phase-17 baseline)
+ * with the authored normal-16k.crt fixture, sha256
+ * af6af1a5c2b21d520dbd3c545b46bc14b654f20227c3ce8b69aa76b6c059a95e, booted
+ * through the authored text KERNAL. The fixture paints a static screen, so all
+ * three boot frames hash identically. */
+static const uint64_t fixture_16k_boot_hashes[3] = {
+    UINT64_C(4986787799295245774),
+    UINT64_C(4986787799295245774),
+    UINT64_C(4986787799295245774),
+};
+/* FNV-1a 64 of the 8192-byte ROML and ROMH spans at capture time; a fixture
+ * with different bytes skips the golden comparison instead of failing. */
+static const uint64_t fixture_16k_roml_fnv = UINT64_C(2245109821304276707);
+static const uint64_t fixture_16k_romh_fnv = UINT64_C(1600155958363652993);
+
+static int expect_boot_frames(a64_machine *machine, const uint64_t hashes[3],
+                              const char *label) {
   const size_t frame_bytes =
       (size_t)A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U;
   uint8_t frame[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
   int16_t audio[4096];
+  char message[128];
   unsigned frame_index;
   for (frame_index = 0U; frame_index < 3U; ++frame_index) {
     a64_advance_result result;
     uint64_t actual;
+    (void)snprintf(message, sizeof(message),
+                   "%s boot frame advances completely", label);
     if (!require(a64_machine_advance_av(
                      machine, A64_PAL_CYCLES_PER_FRAME, audio,
                      sizeof(audio) / sizeof(audio[0]), &result) == A64_OK &&
                      result.frame_valid != 0U,
-                 "a boot frame advances completely") ||
-        !require(a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
+                 message)) {
+      return 0;
+    }
+    (void)snprintf(message, sizeof(message), "%s boot frame copies as RGB24",
+                   label);
+    if (!require(a64_machine_copy_frame_rgb24(machine, frame, sizeof(frame),
                                               A64_FRAME_WIDTH * 3U) == A64_OK,
-                 "a boot frame copies as RGB24")) {
+                 message)) {
       return 0;
     }
     actual = hash_rgb24(frame, frame_bytes);
-    if (!require(actual == beacon_boot_hashes[frame_index],
-                 "the boot frame matches the merge-base capture")) {
+    (void)snprintf(message, sizeof(message),
+                   "%s boot frame matches the captured hashes", label);
+    if (!require(actual == hashes[frame_index], message)) {
       (void)fprintf(stderr,
-                    "FAIL: boot frame %u hash %llu, expected %llu\n",
-                    frame_index, (unsigned long long)actual,
-                    (unsigned long long)beacon_boot_hashes[frame_index]);
+                    "FAIL: boot frame %u (%s) hash %llu, expected %llu\n",
+                    frame_index, label, (unsigned long long)actual,
+                    (unsigned long long)hashes[frame_index]);
       return 0;
     }
   }
@@ -749,7 +773,7 @@ static int test_beacon(const char *crt_path) {  uint8_t black[3];
     goto done;
   }
   if (hash_rgb24(container + 80U, A64_ROML_ROM_BYTES) == beacon_roml_fnv) {
-    if (!expect_beacon_boot_frames(machine)) {
+    if (!expect_boot_frames(machine, beacon_boot_hashes, "Beacon")) {
       goto done;
     }
   } else {
@@ -790,6 +814,61 @@ static int test_beacon(const char *crt_path) {  uint8_t black[3];
                        play_frames(machine, 0U, &heard) &&
                        cell_color(machine, 2U, 17U, 2U, 0U, yellow) && !heard,
                    "reset restores the quiet title");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+static int test_16k(const char *crt_path) {
+  uint8_t container[16480U];
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int passed = 0;
+  FILE *file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "16 KiB fixture opens")) {
+    return 0;
+  }
+  const size_t size = fread(container, 1U, sizeof(container), file);
+  const int eof = fgetc(file);
+  const int good_read = !ferror(file);
+  const int closed = fclose(file);
+  if (!require(size == sizeof(container) && eof == EOF && good_read &&
+                   closed == 0,
+               "16 KiB fixture is exactly 16480 bytes plus EOF")) {
+    return 0;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+      (a64_rom_view){container + 80U, A64_ROML_ROM_BYTES},
+      (a64_rom_view){container + 8288U, A64_ROMH_ROM_BYTES}, NULL, 0U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the 16 KiB fixture boots through the authored text KERNAL")) {
+    goto done;
+  }
+  if (hash_rgb24(container + 80U, A64_ROML_ROM_BYTES) == fixture_16k_roml_fnv &&
+      hash_rgb24(container + 8288U, A64_ROMH_ROM_BYTES) ==
+          fixture_16k_romh_fnv) {
+    if (!expect_boot_frames(machine, fixture_16k_boot_hashes,
+                            "16 KiB fixture")) {
+      goto done;
+    }
+  } else {
+    (void)printf(
+        "NOTE: 16 KiB golden comparison skipped: input ROML or ROMH differs "
+        "from the capture\n");
+  }
+  passed = 1;
 
 done:
   a64_machine_destroy(&machine);
@@ -916,6 +995,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--decode") == 0) {
     return test_decode() ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--16k") == 0) {
+    return test_16k(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

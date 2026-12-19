@@ -198,6 +198,11 @@ if(BUILD_TESTING)
   set_tests_properties(native_cartridge_image PROPERTIES TIMEOUT 10)
   add_test(NAME native_cartridge_decode COMMAND native_cartridge_test --decode)
   set_tests_properties(native_cartridge_decode PROPERTIES TIMEOUT 10)
+  add_dependencies(native_cartridge_test cartridge_fixtures)
+  add_test(NAME native_cartridge_16k
+    COMMAND native_cartridge_test --16k
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+  set_tests_properties(native_cartridge_16k PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
