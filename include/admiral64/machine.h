@@ -24,6 +24,7 @@ extern "C" {
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
 #define A64_ROML_ROM_BYTES ((size_t)8192U)
 #define A64_ROMH_ROM_BYTES ((size_t)8192U)
+#define A64_CARTRIDGE_MAX_BANKS ((size_t)64U)
 #define A64_BASIC_PRG_LOAD_ADDRESS UINT16_C(0x0801)
 #define A64_BASIC_PRG_RAM_END UINT16_C(0xA000)
 /* Maximum guest work for qualified boot, measured in complete PAL frames. */
@@ -197,7 +198,11 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
  * own copy of both ROML and ROMH across resets. Both spans must be exactly
  * A64_ROML_ROM_BYTES and A64_ROMH_ROM_BYTES, and the 8 KiB layout must carry
  * an empty ROMH view; any other shape is refused as a bad cartridge before a
- * candidate is created. Success replaces the machine. Failure leaves the
+ * candidate is created. A Magic Desk image carries an ordered banks array of
+ * bank_count 8 KiB views; bank_count is between 1 and A64_CARTRIDGE_MAX_BANKS,
+ * every bank view must be non-NULL and exactly A64_ROML_ROM_BYTES, and a
+ * banked image keeps its banks across reset. The stored EXROM/GAME pair must
+ * match the layout. Success replaces the machine. Failure leaves the
  * previously owned machine and its state intact. */
 a64_status a64_machine_boot_cartridge_image(
     a64_machine **owned_machine, const a64_firmware_set *firmware,

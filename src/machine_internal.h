@@ -194,6 +194,10 @@ typedef struct a64_bus {
   uint8_t *character_rom;
   uint8_t *roml;
   uint8_t *romh;
+  uint8_t *cartridge_banks; /* one contiguous bank_count * 8192 block */
+  size_t cartridge_bank_count;
+  a64_cartridge_layout cartridge_layout;
+  uint8_t cartridge_present;
   uint8_t ram[65536];
   uint8_t color_ram[1024];
   uint8_t cpu_port_ddr;

@@ -325,7 +325,8 @@ static int expect_image_refusal(a64_machine **machine,
 }
 
 static int test_image_allocator_balanced(const a64_firmware_set *firmware,
-                                         const a64_cartridge_image *image) {
+                                         const a64_cartridge_image *image,
+                                         const char *description) {
   counting_allocator state = {0};
   const a64_allocator allocator = {
       .allocate = counting_allocate,
@@ -339,7 +340,7 @@ static int test_image_allocator_balanced(const a64_firmware_set *firmware,
                "the counting allocator creates a machine") ||
       !require(a64_machine_boot_cartridge_image(&machine, firmware, image,
                                                 NULL) == A64_OK,
-               "the counting allocator boots a 16 KiB image")) {
+               "the counting allocator boots the image")) {
     a64_machine_destroy(&machine);
     return 0;
   }
@@ -349,7 +350,7 @@ static int test_image_allocator_balanced(const a64_firmware_set *firmware,
                   state.allocations == state.deallocations &&
                   state.live_count == 0U && state.outstanding_bytes == 0U &&
                   state.unmatched_free == 0,
-              "destroy frees ROML and ROMH with nothing outstanding");
+              description);
   return passed;
 }
 
@@ -358,6 +359,9 @@ static int test_image(void) {
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   uint8_t roml[A64_ROML_ROM_BYTES];
   uint8_t romh[A64_ROMH_ROM_BYTES];
+  uint8_t bank_bytes[3][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[3];
+  a64_rom_view over_cap_banks[A64_CARTRIDGE_MAX_BANKS + 1U];
   const a64_firmware_set firmware = {
       .basic = {system, A64_BASIC_ROM_BYTES},
       .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
@@ -365,6 +369,7 @@ static int test_image(void) {
   };
   a64_cartridge_image image;
   a64_cartridge_image malformed;
+  a64_cartridge_image magic_desk_image;
   a64_firmware_diagnostic diagnostic;
   a64_media_diagnostic media_diagnostic = {A64_MEDIA_ISSUE_NONE};
   a64_machine *machine = NULL;
@@ -377,6 +382,17 @@ static int test_image(void) {
   image_roml_initialize(roml);
   memset(romh, 0, sizeof(romh));
   romh[0U] = 0x02U;
+  for (unsigned bank = 0U; bank < 3U; ++bank) {
+    memset(bank_bytes[bank], 0, sizeof(bank_bytes[bank]));
+  }
+  image_roml_initialize(bank_bytes[0]);
+  for (unsigned bank = 0U; bank < 3U; ++bank) {
+    bank_bytes[bank][0x100U] = (uint8_t)(0x10U + bank);
+    banks[bank] = (a64_rom_view){bank_bytes[bank], A64_ROML_ROM_BYTES};
+  }
+  for (size_t bank = 0U; bank < A64_CARTRIDGE_MAX_BANKS + 1U; ++bank) {
+    over_cap_banks[bank] = (a64_rom_view){bank_bytes[0], A64_ROML_ROM_BYTES};
+  }
   malformed = a64_cartridge_image_initialize(
       A64_CARTRIDGE_LAYOUT_ROML_8K, (a64_rom_view){roml, sizeof(roml)},
       (a64_rom_view){NULL, 0U}, NULL, 0U);
@@ -492,15 +508,98 @@ static int test_image(void) {
                             "an Ultimax image is refused at this boundary")) {
     goto done;
   }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, banks[0], (a64_rom_view){NULL, 0U},
+      over_cap_banks, A64_CARTRIDGE_MAX_BANKS + 1U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an over-cap bank count is refused")) {
+    goto done;
+  }
+  banks[1].data = NULL;
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, banks[0], (a64_rom_view){NULL, 0U},
+      banks, 3U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a Magic Desk image with a NULL bank view is "
+                            "refused")) {
+    goto done;
+  }
+  banks[1] = (a64_rom_view){bank_bytes[1], A64_ROML_ROM_BYTES};
+  banks[1].size_bytes = A64_ROML_ROM_BYTES - 1U;
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, banks[0], (a64_rom_view){NULL, 0U},
+      banks, 3U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a Magic Desk image with a short bank view is "
+                            "refused")) {
+    goto done;
+  }
+  banks[1] = (a64_rom_view){bank_bytes[1], A64_ROML_ROM_BYTES};
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, banks[0], (a64_rom_view){NULL, 0U},
+      NULL, 0U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a Magic Desk image with no banks is refused")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_8K, banks[0], (a64_rom_view){NULL, 0U},
+      banks, 3U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an 8 KiB image carrying banks is refused")) {
+    goto done;
+  }
   if (!require(a64_machine_reset(machine) == A64_OK &&
                    machine->bus.romh != NULL &&
                    memcmp(machine->bus.romh, romh, sizeof(romh)) == 0,
-               "reset preserves the owned ROMH bytes") ||
-      !require(a64_machine_boot_cartridge(&machine, &firmware, roml,
+               "reset preserves the owned ROMH bytes")) {
+    goto done;
+  }
+  magic_desk_image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, banks[0], (a64_rom_view){NULL, 0U},
+      banks, 3U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware,
+                                                &magic_desk_image,
+                                                &diagnostic) == A64_OK,
+               "a Magic Desk image boots through the same cold vector") ||
+      !require(machine->bus.cartridge_present == 1U &&
+                   machine->bus.cartridge_layout ==
+                       A64_CARTRIDGE_LAYOUT_MAGIC_DESK &&
+                   machine->bus.cartridge_bank_count == 3U &&
+                   machine->bus.cartridge_banks[0x100U] == 0x10U &&
+                   machine->bus.cartridge_banks[A64_ROML_ROM_BYTES + 0x100U] ==
+                       0x11U &&
+                   machine->bus.cartridge_banks[2U * A64_ROML_ROM_BYTES +
+                                                0x100U] == 0x12U,
+               "the machine owns the ordered bank array") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_present == 1U &&
+                   machine->bus.cartridge_layout ==
+                       A64_CARTRIDGE_LAYOUT_MAGIC_DESK &&
+                   machine->bus.cartridge_bank_count == 3U &&
+                   machine->bus.cartridge_banks[0x100U] == 0x10U &&
+                   machine->bus.cartridge_banks[A64_ROML_ROM_BYTES + 0x100U] ==
+                       0x11U &&
+                   machine->bus.cartridge_banks[2U * A64_ROML_ROM_BYTES +
+                                                0x100U] == 0x12U,
+               "reset preserves the ordered bank array")) {
+    goto done;
+  }
+  if (!require(a64_machine_boot_cartridge(&machine, &firmware, roml,
                                           sizeof(roml), &diagnostic) == A64_OK &&
                    machine->bus.roml != NULL && machine->bus.romh == NULL,
                "the 8 KiB wrapper forwards an image with no ROMH") ||
-      !test_image_allocator_balanced(&firmware, &image)) {
+      !test_image_allocator_balanced(
+          &firmware, &image,
+          "destroy frees ROML and ROMH with nothing outstanding") ||
+      !test_image_allocator_balanced(
+          &firmware, &magic_desk_image,
+          "destroy frees the bank block with nothing outstanding")) {
     goto done;
   }
   passed = 1;

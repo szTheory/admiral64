@@ -827,6 +827,10 @@ void a64_machine_destroy(a64_machine **owned_machine) {
   if (machine->bus.romh != NULL) {
     machine->deallocate(machine->allocator_context, machine->bus.romh);
   }
+  if (machine->bus.cartridge_banks != NULL) {
+    machine->deallocate(machine->allocator_context,
+                        machine->bus.cartridge_banks);
+  }
   machine->deallocate(machine->allocator_context, machine);
   *owned_machine = NULL;
 }
@@ -921,6 +925,25 @@ static a64_status create_boot_candidate(
         return A64_RESOURCE_EXHAUSTED;
       }
       memcpy(candidate->bus.romh, image->romh.data, A64_ROMH_ROM_BYTES);
+    }
+    candidate->bus.cartridge_present = 1U;
+    candidate->bus.cartridge_layout = image->layout;
+    if (image->bank_count != 0U) {
+      size_t bank;
+      candidate->bus.cartridge_banks = candidate->allocate(
+          candidate->allocator_context,
+          image->bank_count * A64_ROML_ROM_BYTES);
+      if (candidate->bus.cartridge_banks == NULL) {
+        set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                                A64_FIRMWARE_ISSUE_ALLOCATION);
+        a64_machine_destroy(&candidate);
+        return A64_RESOURCE_EXHAUSTED;
+      }
+      for (bank = 0U; bank < image->bank_count; ++bank) {
+        memcpy(candidate->bus.cartridge_banks + bank * A64_ROML_ROM_BYTES,
+               image->banks[bank].data, A64_ROML_ROM_BYTES);
+      }
+      candidate->bus.cartridge_bank_count = image->bank_count;
     }
   }
   status = load_firmware_internal(candidate, firmware, &failed_role);
@@ -1098,8 +1121,22 @@ a64_status a64_machine_boot_cartridge_image(
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
+    if (image->banks != NULL || image->bank_count != 0U) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
   } else if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_8K) {
     if (image->romh.data != NULL || image->romh.size_bytes != 0U) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
+    if (image->banks != NULL || image->bank_count != 0U) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
+  } else if (image->layout == A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
+    if (image->romh.data != NULL || image->romh.size_bytes != 0U ||
+        image->banks == NULL || image->bank_count < 1U) {
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
@@ -1107,13 +1144,23 @@ a64_status a64_machine_boot_cartridge_image(
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
-  if (image->banks != NULL || image->bank_count != 0U) {
-    return refuse_cartridge_image(out_diagnostic,
-                                  A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
-  }
   if (!cartridge_header_is_plausible(&image->roml)) {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+  }
+  if (image->layout == A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
+    size_t bank;
+    if (image->bank_count > A64_CARTRIDGE_MAX_BANKS) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
+    for (bank = 0U; bank < image->bank_count; ++bank) {
+      if (image->banks[bank].data == NULL ||
+          image->banks[bank].size_bytes != A64_ROML_ROM_BYTES) {
+        return refuse_cartridge_image(out_diagnostic,
+                                      A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+      }
+    }
   }
   {
     uint8_t expected_exrom;
@@ -1214,6 +1261,7 @@ static int machine_is_fresh_basic_session(a64_machine *machine) {
        * the ROML clause alone refuses it; keep the ROMH disjunct for a future
        * layout that owns ROMH without ROML. */
       machine->bus.romh != NULL ||
+      machine->bus.cartridge_present != 0U ||
       machine->cpu.halted != 0U || machine->prg_loaded != 0U ||
       machine->input_event_count != 0U ||
       machine->next_input_event != 0U ||
