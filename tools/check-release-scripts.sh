@@ -1929,6 +1929,23 @@ case_doc_claims() {
   fi
 }
 
+# The play doc states both encodings of the plain 16 KiB layout and every
+# remaining limit, so the public claim cannot silently widen or drift back to
+# the two-layout paragraph. It names no private corpus path.
+case_doc_play() {
+  doc="$PROJECT_ROOT/docs/c64gs-play.md"
+  [ -s "$doc" ] || die 'docs/c64gs-play.md is missing'
+  for needle in 'one 16384-byte ROM CHIP at' \
+      'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
+      '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
+      'unclassified'; do
+    grep -qF -- "$needle" "$doc" || die "the play doc lacks $needle"
+  done
+  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$doc"; then
+    die 'the play doc names a private corpus path'
+  fi
+}
+
 # ---- The c64gs halt smoke wiring ----
 
 # The halt smoke is only evidence if every link in its chain stays wired: the
@@ -2364,6 +2381,7 @@ check 'the maintainer workflow documents the fast check, --case and the Docker c
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
 check 'release notes state the claim and limits' case_doc_claims
+check 'c64gs play doc states the 16 KiB layout and its limits' case_doc_play
 check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
   case_c64gs_halt_mode
 

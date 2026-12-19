@@ -7,12 +7,22 @@ cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourc
 
 The decoder accepts two layouts: that 8 KiB layout, whose header has EXROM low
 and GAME high, and the plain 16 KiB normal layout, a version 1.0 type 0 CRT
-with EXROM low and GAME low and two 8 KiB ROM CHIP packets in bank 0 at
-`$8000` and `$A000`. A 16 KiB image is accepted and booted at the load
-boundary; its `$A000` ROMH contents are retained but not yet decoded, so ROMH
-visibility and playback are later work. Ultimax cartridges, bank-switched
+with EXROM low and GAME low. The plain 16 KiB layout arrives in two encodings:
+two 8 KiB ROM CHIP packets in bank 0 at `$8000` and `$A000`, or one 16384-byte ROM CHIP at `$8000`
+whose 16384 bytes are split into ROML and ROMH, the form the retail corpus
+uses. Under the 16 KiB layout, ROMH at `$A000`
+replaces BASIC across `$A000-$BFFF`, selected by the EXROM and GAME inputs and
+the `$01` LORAM, HIRAM and CHAREN decode. Ultimax cartridges, bank-switched
 hardware types and other CRT versions are refused with a named reason. The
 8 KiB Beacon route is unchanged.
+
+The remaining limits are named as counts only. Ultimax cartridges (2) and the
+bank-switched mappers (10) are refused with a named reason. The `$DE00` I/O
+latch is not modelled: `$DE00-$DFFF` reads `$FF` and writes are dropped. The
+sweep left these first-fault groups unclassified: three 8 KiB images that also
+carry GAME low stay in the refused-chip group, and one 16 KiB image was
+rejected on its ROML vector or autostart signature. Those groups stay
+unresolved until a later compatibility milestone.
 
 ## Cartridge sweep
 
