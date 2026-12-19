@@ -1034,6 +1034,34 @@ static int self_test_cases(const char *core_path, const char *directory) {
     free(copy);
     free(eight);
   }
+  /* W-1: the decoder refuses a non-zero reserved header byte on every plain
+   * arm, so the classifier must not tag such an image as a layout. */
+  {
+    static const char *const reserved_names[] = {
+        "reserved-8k.crt", "reserved-16k.crt", "reserved-16k-single.crt"};
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = 1;
+    for (size_t i = 0U; i < ARRAY_LENGTH(reserved_names); ++i) {
+      size_t size = 0U;
+      uint8_t *image = read_cartridge(fixture_files[i], &size);
+      uint8_t *copy = image == NULL ? NULL : malloc(size);
+      ok = ok && image != NULL && copy != NULL;
+      if (ok) {
+        memcpy(copy, image, size);
+        copy[0x1AU] = 1U;
+        (void)snprintf(path, sizeof(path), "%s/%s", fixtures,
+                       reserved_names[i]);
+        ok = write_file(fixtures, reserved_names[i], copy, size);
+        classify_file(path, tag, sizeof(tag));
+        ok = ok && strcmp(tag, "refused-chip") == 0;
+      }
+      free(copy);
+      free(image);
+    }
+    passed &= expect(ok, "a non-zero reserved header byte is refused on the "
+                         "8 KiB, 16 KiB and single-CHIP 16 KiB arms");
+  }
   /* The magic-desk tag follows the decoder's acceptance, not the authored
    * shape: a broken CHIP signature, a repeated declared bank and a bank gap
    * are each refused, while a contiguous two-bank image is admitted. All are
@@ -1331,6 +1359,9 @@ static int self_test(const char *core_path) {
                                         "fixtures/magic-desk-two-bank.crt",
                                         "fixtures/magic-desk-bank-gap.crt",
                                         "fixtures/magic-desk-game-high.crt",
+                                        "fixtures/reserved-8k.crt",
+                                        "fixtures/reserved-16k.crt",
+                                        "fixtures/reserved-16k-single.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",
