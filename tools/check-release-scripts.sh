@@ -1325,6 +1325,8 @@ case "$1" in
       if [ "$previous" = /smoke/run.sh ] && [ "$argument" = authored ]; then
         printf 'authored16_crt_sha256=%s\n' \
           0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_ultimax_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         break
       fi
       previous=$argument
