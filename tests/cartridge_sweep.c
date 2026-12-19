@@ -340,44 +340,51 @@ static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
          chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
 }
 
-/* One CHIP packet header at OFFSET matches the authored shape, loads at LOAD
- * and declares BANK. Magic Desk uses the declared bank as its array index. */
-static int chip_matches_bank(const uint8_t *bytes, size_t size, size_t offset,
-                             uint16_t load, uint16_t bank) {
-  const uint8_t *chip;
-  if (size < offset + CRT_CHIP_HEADER_BYTES) {
-    return 0;
-  }
-  chip = bytes + offset;
-  return memcmp(chip, "CHIP", 4U) == 0 &&
-         read_be32(chip + 4U) ==
-             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
-         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == bank &&
-         read_be16(chip + 12U) == load &&
-         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
-}
-
-/* The exact accepted Magic Desk shape: a 24688-byte type-19 image with EXROM
- * and GAME low, zero reserved header bytes, and three CHIPs at $8000 that
- * declare exactly the banks 0, 1 and 2, in any packet order. */
+/* Mirror the decoder's acceptance: a type-19 image with EXROM and GAME low,
+ * zero reserved header bytes, and a contiguous run of distinct 8208-byte ROM
+ * CHIP packets declaring banks 0..N-1 for 2 <= N <= 64, in any packet order
+ * and at any load address. Keeping this in step with
+ * a64_parse_crt_magic_desk is what lets the sweep name the layout the core
+ * actually plays; an exact-shape-only match would report a playable 2-bank or
+ * 4-bank cartridge as `refused-chip`. */
 static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
-  unsigned found = 0U;
-  if (size != CRT_MAGIC_DESK_BYTES ||
-      read_be16(bytes + 0x16U) != UINT16_C(19) || bytes[0x18U] != 0U ||
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset = 64U;
+  size_t highest = 0U;
+  unsigned count = 0U;
+  if (read_be16(bytes + 0x16U) != UINT16_C(19) || bytes[0x18U] != 0U ||
       bytes[0x19U] != 0U || !bytes_are_zero(bytes + 0x1AU, 6U)) {
     return 0;
   }
-  for (uint16_t bank = 0U; bank < 3U; ++bank) {
-    int declared = 0;
-    for (size_t packet = 0U; packet < 3U; ++packet) {
-      const size_t offset =
-          64U + packet * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES);
-      declared |=
-          chip_matches_bank(bytes, size, offset, UINT16_C(0x8000), bank);
+  memset(seen, 0, sizeof(seen));
+  while (offset + chip <= size) {
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if (memcmp(bytes + offset, chip_signature, sizeof(chip_signature)) != 0 ||
+        read_be32(bytes + offset + 4U) !=
+            (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) ||
+        read_be16(bytes + offset + 8U) != 0U ||
+        (size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
+        read_be16(bytes + offset + 14U) != (uint16_t)A64_ROML_ROM_BYTES) {
+      return 0;
     }
-    found += (unsigned)declared;
+    seen[bank] = 1U;
+    count += 1U;
+    if ((size_t)bank > highest) {
+      highest = (size_t)bank;
+    }
+    offset += chip;
   }
-  return found == 3U;
+  if (offset != size || count < 2U) {
+    return 0;
+  }
+  for (size_t index = 0U; index <= highest; ++index) {
+    if (seen[index] == 0U) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 /* Classify a cartridge from its raw header in the parent, never from the core
@@ -1005,15 +1012,15 @@ static int self_test_cases(const char *core_path, const char *directory) {
     free(copy);
     free(ultimax);
   }
-  /* The magic-desk tag comes from the exact shape, not the hardware type. A
-   * broken CHIP signature, a repeated declared bank and a two-CHIP image are
-   * each refused, all proven directly rather than through a child process. */
+  /* The magic-desk tag follows the decoder's acceptance, not the authored
+   * shape: a broken CHIP signature, a repeated declared bank and a bank gap
+   * are each refused, while a contiguous two-bank image is admitted. All are
+   * proven directly rather than through a child process. */
   {
+    const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
     size_t magic_size = 0U;
     uint8_t *magic = read_cartridge(fixture_files[3], &magic_size);
     uint8_t *copy = magic == NULL ? NULL : malloc(magic_size);
-    const size_t two_chip =
-        64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES);
     char tag[24];
     char path[PATH_BYTES];
     int ok =
@@ -1037,15 +1044,34 @@ static int self_test_cases(const char *core_path, const char *directory) {
       classify_file(path, tag, sizeof(tag));
       ok = ok && strcmp(tag, "refused-chip") == 0;
     }
+    /* The authored fixture declares banks 1, 0, 2. Keeping its first two
+     * packets leaves banks 0 and 1, which is a valid two-bank cartridge, so
+     * the classifier must admit it — an exact-shape-only match would wrongly
+     * report it as refused. */
     if (ok) {
-      (void)snprintf(path, sizeof(path), "%s/magic-desk-two-chip.crt",
+      memcpy(copy, magic, 64U);
+      memcpy(copy + 64U, magic + 64U, 2U * chip);
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-two-bank.crt",
                      fixtures);
-      ok = write_file(fixtures, "magic-desk-two-chip.crt", magic, two_chip);
+      ok = write_file(fixtures, "magic-desk-two-bank.crt", copy, 64U + 2U * chip);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "magic-desk") == 0;
+    }
+    /* Dropping the middle packet leaves banks 0 and 2: a gap the decoder
+     * refuses, so the classifier must refuse it too. */
+    if (ok) {
+      memcpy(copy, magic, 64U);
+      memcpy(copy + 64U, magic + 64U + chip, chip);
+      memcpy(copy + 64U + chip, magic + 64U + 2U * chip, chip);
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-bank-gap.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-bank-gap.crt", copy, 64U + 2U * chip);
       classify_file(path, tag, sizeof(tag));
       ok = ok && strcmp(tag, "refused-chip") == 0;
     }
     passed &= expect(ok, "a broken CHIP signature, a repeated declared bank "
-                         "and a two-CHIP type-19 image are refused");
+                         "and a bank gap are refused, and a contiguous "
+                         "two-bank type-19 image is admitted");
     free(copy);
     free(magic);
   }
@@ -1267,7 +1293,8 @@ static int self_test(const char *core_path) {
                                         "fixtures/ultimax-type19.crt",
                                         "fixtures/magic-desk-malformed.crt",
                                         "fixtures/magic-desk-duplicate-bank.crt",
-                                        "fixtures/magic-desk-two-chip.crt",
+                                        "fixtures/magic-desk-two-bank.crt",
+                                        "fixtures/magic-desk-bank-gap.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",

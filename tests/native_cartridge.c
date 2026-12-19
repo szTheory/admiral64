@@ -454,11 +454,24 @@ static int decode_sweep_magic_desk(a64_machine *machine,
   }
   a64_bus_write_cpu(machine, 0x0001U, 0x30U);
   a64_bus_write_cpu(machine, 0xDE00U, 1U);
+  /* With LORAM and HIRAM both low the cartridge is deselected, so $8000 must
+   * expose RAM rather than any bank — the committed 8 KiB and 16 KiB capture
+   * tables show ROML answering only for $01 values 3 and 7. */
+  {
+    const uint8_t deselected = a64_bus_read_cpu(machine, 0x8000U);
+    if (!require(deselected != 0x09U && deselected != 0x11U &&
+                     deselected != 0x12U,
+                 "DECODE_MAGIC_DESK_LATCH_NEEDS_IO")) {
+      return 0;
+    }
+  }
+  /* The latch write above was dropped, so restoring the I/O window leaves
+   * bank 0 selected: a latch that had taken effect would read 0x11 here. */
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
   if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
-               "DECODE_MAGIC_DESK_LATCH_NEEDS_IO")) {
+               "DECODE_MAGIC_DESK_LATCH_NEEDS_IO_RESTORED")) {
     return 0;
   }
-  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
   return 1;
 }
 

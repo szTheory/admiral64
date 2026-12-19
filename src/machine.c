@@ -361,8 +361,13 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
       machine->bus.cartridge_layout == A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
     /* Magic Desk maps only $8000-$9FFF: the selected bank answers there and
      * $A000-$BFFF stays BASIC, as the pinned capture shows. The latch is
-     * write-only, so $DE00-$DFFF falls through to the I/O open bus. */
-    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000)) {
+     * write-only, so $DE00-$DFFF falls through to the I/O open bus. LORAM and
+     * HIRAM still gate the cartridge, exactly as on the normal ROML route: a
+     * $01 write that deselects both exposes RAM at $8000, which the committed
+     * 8 KiB and 16 KiB capture tables show (ROML answers only for $01 values
+     * 3 and 7) and a fresh VICE 3.9 type-19 probe confirms. */
+    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
+        loram != 0U && hiram != 0U) {
       const size_t selected = machine->bus.cartridge_bank_selected;
       if (selected < machine->bus.cartridge_bank_count) {
         return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +

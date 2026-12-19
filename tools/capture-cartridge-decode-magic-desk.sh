@@ -235,6 +235,22 @@ TABLE="$TASK_ROOT/table.bytes"
 dd if="$RAW" of="$TABLE" bs=1 count=16 2>/dev/null
 assert_facts "$TABLE" 'Magic Desk'
 
+# The $DE00 column is not evidence: the latch is write-only, so the probe reads
+# open bus there and VICE does not return a stable value. Recording it verbatim
+# made --check fail intermittently (one run in four), which is worse than
+# useless in a phase gate. Zero the column — at offsets 3, 7, 11 and 15 — so the
+# committed table stays deterministic; assert_facts never reads it, and the
+# header comment states the column carries no measurement.
+normalise_de00_column() {
+  file=$1
+  for offset in 3 7 11 15; do
+    printf '\000' |
+      dd of="$file" bs=1 seek="$offset" count=1 conv=notrunc 2>/dev/null ||
+      fail 'could not normalise the DE00 column'
+  done
+}
+normalise_de00_column "$TABLE"
+
 TABLE_SHA=$(sha256_file "$TABLE")
 [ "${#TABLE_SHA}" -eq 64 ] || fail 'the table digest is not 64 hex characters'
 case "$TABLE_SHA" in
