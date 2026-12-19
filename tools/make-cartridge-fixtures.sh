@@ -112,9 +112,47 @@ build_16k_single() {
   pad_to "$out" 16464
 }
 
+# Ultimax: EXROM high / GAME low, a ROML CHIP at $8000 and a ROMH CHIP at
+# $E000. The ROMH program is self-contained: it sets the port, VIC and SID
+# registers, clears the screen, writes the "16K OK" screen codes, fills color
+# RAM and spins. Its first byte is SEI ($78) and $FFFC points back at it.
+build_ultimax() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\000\001\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  printf 'CHIP\000\000\040\020\000\000\000\000\200\000\040\000' >> "$out"
+  printf '\011A64ULTIMAX' >> "$out"
+  pad_to "$out" 8272
+  printf 'CHIP\000\000\040\020\000\000\000\000\340\000\040\000' >> "$out"
+  # SEI, then port and VIC registers ($00=$2F, $01=$37, D011=$1B, D016=$08,
+  # D018=$14, D020=$02, D021=$00).
+  printf '\170\251\057\205\000\251\067\205\001\251\033\215\021\320' >> "$out"
+  printf '\251\010\215\026\320\251\024\215\030\320\251\002\215\040\320' >> "$out"
+  printf '\251\000\215\041\320' >> "$out"
+  # Clear $0400-$06FF to $20.
+  printf '\251\040\242\000\235\000\004\235\000\005\235\000\006\350\320\364' >> "$out"
+  # Clear $0700-$07E7 to $20.
+  printf '\242\000\235\000\007\350\340\350\320\370' >> "$out"
+  # Screen codes $31,$36,$0B,$20,$0F,$0B at $0400-$0405.
+  printf '\251\061\215\000\004\251\066\215\001\004\251\013\215\002\004' >> "$out"
+  printf '\251\040\215\003\004\251\017\215\004\004\251\013\215\005\004' >> "$out"
+  # Color RAM $D800-$DBE7 to $01.
+  printf '\251\001\242\000\235\000\330\235\000\331\235\000\332\350\320\364' >> "$out"
+  printf '\242\000\235\000\333\350\340\350\320\370' >> "$out"
+  # SID volume and a gated voice 1, then JMP $E092 (self).
+  printf '\251\000\215\000\324\251\040\215\001\324\251\000\215\005\324' >> "$out"
+  printf '\251\360\215\006\324\251\021\215\004\324\251\017\215\030\324' >> "$out"
+  printf '\114\222\340' >> "$out"
+  pad_to "$out" 16476
+  printf '\000\340' >> "$out"
+  pad_to "$out" 16480
+}
+
 build_8k "$work/normal-8k.crt"
 build_16k "$work/normal-16k.crt"
 build_16k_single "$work/normal-16k-single.crt"
+build_ultimax "$work/normal-ultimax.crt"
 
 [ "$(wc -c < "$work/normal-8k.crt" | tr -d ' ')" -eq 8272 ] ||
   fail 'normal-8k.crt is not 8272 bytes'
@@ -122,7 +160,10 @@ build_16k_single "$work/normal-16k-single.crt"
   fail 'normal-16k.crt is not 16480 bytes'
 [ "$(wc -c < "$work/normal-16k-single.crt" | tr -d ' ')" -eq 16464 ] ||
   fail 'normal-16k-single.crt is not 16464 bytes'
+[ "$(wc -c < "$work/normal-ultimax.crt" | tr -d ' ')" -eq 16480 ] ||
+  fail 'normal-ultimax.crt is not 16480 bytes'
 
 mv -f "$work/normal-8k.crt" "$directory/normal-8k.crt"
 mv -f "$work/normal-16k.crt" "$directory/normal-16k.crt"
 mv -f "$work/normal-16k-single.crt" "$directory/normal-16k-single.crt"
+mv -f "$work/normal-ultimax.crt" "$directory/normal-ultimax.crt"

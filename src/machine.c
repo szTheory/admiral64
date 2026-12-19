@@ -285,6 +285,31 @@ static uint8_t cpu_port_pins(const a64_bus *bus) {
   return (uint8_t)(bus->cpu_port_data | (uint8_t)~bus->cpu_port_ddr);
 }
 
+static uint8_t read_io_region(a64_machine *machine, uint16_t address) {
+  if (address < UINT16_C(0xD400)) {
+    return vic_register_read(machine, (uint8_t)(address & 0x3FU));
+  }
+  if (address < UINT16_C(0xD800)) {
+    return a64_sid_read(machine,
+                        (uint8_t)((address - UINT16_C(0xD400)) & 31U));
+  }
+  if (address < UINT16_C(0xDC00)) {
+    return (uint8_t)(machine->bus.color_ram[(size_t)(address -
+                                                    UINT16_C(0xD800)) &
+                                             1023U] |
+                     UINT8_C(0xF0));
+  }
+  if (address < UINT16_C(0xDD00)) {
+    return cia_read(machine, &machine->cia1,
+                    (uint8_t)(address & UINT16_C(0x000F)));
+  }
+  if (address < UINT16_C(0xDE00)) {
+    return cia_read(machine, &machine->cia2,
+                    (uint8_t)(address & UINT16_C(0x000F)));
+  }
+  return UINT8_C(0xFF);
+}
+
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   const uint8_t port = cpu_port_pins(&machine->bus);
   const uint8_t loram = (uint8_t)(port & 1U);
@@ -295,6 +320,24 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   }
   if (address == UINT16_C(0x0001)) {
     return port;
+  }
+  if (machine->bus.cartridge_present != 0U &&
+      machine->bus.cartridge_layout == A64_CARTRIDGE_LAYOUT_ULTIMAX) {
+    /* Ultimax ignores LORAM, HIRAM and CHAREN: ROML owns $8000-$9FFF,
+     * ROMH owns $E000-$FFFF, I/O answers for every $01 value, and
+     * $A000-$BFFF is open bus (never ROMH, never BASIC). */
+    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000)) {
+      if (machine->bus.roml != NULL) {
+        return machine->bus.roml[address - UINT16_C(0x8000)];
+      }
+    } else if (address >= UINT16_C(0xE000)) {
+      if (machine->bus.romh != NULL) {
+        return machine->bus.romh[(size_t)(address - UINT16_C(0xE000))];
+      }
+    } else if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000)) {
+      return read_io_region(machine, address);
+    }
+    return machine->bus.ram[address];
   }
   if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
       loram != 0U && hiram != 0U && machine->bus.roml != NULL) {
@@ -318,28 +361,7 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
       (loram != 0U || hiram != 0U)) {
     if (charen != 0U) {
-      if (address < UINT16_C(0xD400)) {
-        return vic_register_read(machine, (uint8_t)(address & 0x3FU));
-      }
-      if (address < UINT16_C(0xD800)) {
-        return a64_sid_read(machine,
-                            (uint8_t)((address - UINT16_C(0xD400)) & 31U));
-      }
-      if (address < UINT16_C(0xDC00)) {
-        return (uint8_t)(machine->bus.color_ram[(size_t)(address -
-                                                        UINT16_C(0xD800)) &
-                                                 1023U] |
-                         UINT8_C(0xF0));
-      }
-      if (address < UINT16_C(0xDD00)) {
-        return cia_read(machine, &machine->cia1,
-                        (uint8_t)(address & UINT16_C(0x000F)));
-      }
-      if (address < UINT16_C(0xDE00)) {
-        return cia_read(machine, &machine->cia2,
-                        (uint8_t)(address & UINT16_C(0x000F)));
-      }
-      return UINT8_C(0xFF);
+      return read_io_region(machine, address);
     }
     if (machine->bus.character_rom != NULL) {
       return machine->bus.character_rom[(size_t)(address - UINT16_C(0xD000)) %
@@ -351,6 +373,9 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
 
 void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
   const uint8_t port = cpu_port_pins(&machine->bus);
+  const int ultimax =
+      machine->bus.cartridge_present != 0U &&
+      machine->bus.cartridge_layout == A64_CARTRIDGE_LAYOUT_ULTIMAX;
   if (address == UINT16_C(0x0000)) {
     machine->bus.cpu_port_ddr = value;
     return;
@@ -360,7 +385,7 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
     return;
   }
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
-      (port & 3U) != 0U && (port & 4U) != 0U) {
+      (ultimax || ((port & 3U) != 0U && (port & 4U) != 0U))) {
     if (address < UINT16_C(0xD400)) {
       vic_register_write(machine, (uint8_t)(address & 0x3FU), value);
     } else if (address < UINT16_C(0xD800)) {
@@ -925,6 +950,16 @@ static a64_status create_boot_candidate(
         return A64_RESOURCE_EXHAUSTED;
       }
       memcpy(candidate->bus.romh, image->romh.data, A64_ROMH_ROM_BYTES);
+    } else if (image->layout == A64_CARTRIDGE_LAYOUT_ULTIMAX) {
+      candidate->bus.romh = candidate->allocate(candidate->allocator_context,
+                                                A64_ROMH_ROM_BYTES);
+      if (candidate->bus.romh == NULL) {
+        set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                                A64_FIRMWARE_ISSUE_ALLOCATION);
+        a64_machine_destroy(&candidate);
+        return A64_RESOURCE_EXHAUSTED;
+      }
+      memcpy(candidate->bus.romh, image->romh.data, A64_ROMH_ROM_BYTES);
     }
     candidate->bus.cartridge_present = 1U;
     candidate->bus.cartridge_layout = image->layout;
@@ -1115,6 +1150,7 @@ a64_status a64_machine_boot_cartridge_image(
   if (image == NULL) {
     return refuse_cartridge_image(out_diagnostic, A64_FIRMWARE_ISSUE_MISSING);
   }
+  const int ultimax = image->layout == A64_CARTRIDGE_LAYOUT_ULTIMAX;
   if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
     if (image->romh.data == NULL ||
         image->romh.size_bytes != A64_ROMH_ROM_BYTES) {
@@ -1140,11 +1176,23 @@ a64_status a64_machine_boot_cartridge_image(
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
+  } else if (ultimax) {
+    /* An Ultimax image has no CBM80 contract, so this arm is the only check
+     * between a NULL or short ROML/ROMH view and the unconditional copy in
+     * create_boot_candidate(). */
+    if (image->roml.data == NULL ||
+        image->roml.size_bytes != A64_ROML_ROM_BYTES ||
+        image->romh.data == NULL ||
+        image->romh.size_bytes != A64_ROMH_ROM_BYTES ||
+        image->banks != NULL || image->bank_count != 0U) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
   } else {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
-  if (!cartridge_header_is_plausible(&image->roml)) {
+  if (!ultimax && !cartridge_header_is_plausible(&image->roml)) {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
@@ -1177,13 +1225,25 @@ a64_status a64_machine_boot_cartridge_image(
   if (status != A64_OK) {
     return status;
   }
-  if (read_le16(candidate->bus.kernal_rom + 0x1FFCU) < UINT16_C(0xE000)) {
-    a64_machine_destroy(&candidate);
-    set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);
-    return A64_NOT_LOADED;
+  if (ultimax) {
+    cold_entry = read_le16(candidate->bus.romh + 0x1FFCU);
+    if (!((cold_entry >= UINT16_C(0x8000) &&
+           cold_entry < UINT16_C(0xA000)) ||
+          cold_entry >= UINT16_C(0xE000))) {
+      a64_machine_destroy(&candidate);
+      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE,
+                              A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+      return A64_NOT_LOADED;
+    }
+  } else {
+    if (read_le16(candidate->bus.kernal_rom + 0x1FFCU) < UINT16_C(0xE000)) {
+      a64_machine_destroy(&candidate);
+      set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_KERNAL, issue);
+      return A64_NOT_LOADED;
+    }
+    roml = image->roml.data;
+    cold_entry = read_le16(roml);
   }
-  roml = image->roml.data;
-  cold_entry = read_le16(roml);
   while (candidate->guest_cycles < cycle_limit) {
     const a64_trace_event *event = &candidate->current_trace;
     (void)a64_machine_advance_cycles(candidate, 1U);
@@ -1191,11 +1251,22 @@ a64_status a64_machine_boot_cartridge_image(
       issue = A64_FIRMWARE_ISSUE_HALTED;
       break;
     }
-    if (event->owner != A64_BUS_OWNER_CPU ||
-        (cpu_port_pins(&candidate->bus) & 3U) != 3U) {
+    if (event->owner != A64_BUS_OWNER_CPU) {
       continue;
     }
-    if (event->requested_phase == A64_CPU_PHASE_DATA_READ) {
+    if (!ultimax && (cpu_port_pins(&candidate->bus) & 3U) != 3U) {
+      continue;
+    }
+    if (ultimax) {
+      if (event->requested_phase == A64_CPU_PHASE_RESET_VECTOR) {
+        if (event->address == UINT16_C(0xFFFC)) {
+          vector_bytes = 1U;
+        } else if (vector_bytes == 1U &&
+                   event->address == UINT16_C(0xFFFD)) {
+          vector_bytes = 2U;
+        }
+      }
+    } else if (event->requested_phase == A64_CPU_PHASE_DATA_READ) {
       if (event->address == UINT16_C(0x8000)) {
         vector_bytes = 1U;
       } else if (vector_bytes == 1U && event->address == UINT16_C(0x8001)) {
@@ -1203,7 +1274,19 @@ a64_status a64_machine_boot_cartridge_image(
       }
     }
     if (event->requested_phase == A64_CPU_PHASE_OPCODE_FETCH) {
-      if (vector_bytes == 2U && event->address == cold_entry) {
+      int matched = vector_bytes == 2U && event->address == cold_entry;
+      if (matched && ultimax) {
+        /* The first fetch must be served by the owned cartridge ROM, not by
+         * a RAM write that happens to share the vector target. */
+        const uint8_t owned =
+            event->address >= UINT16_C(0xE000)
+                ? candidate->bus.romh[(size_t)(event->address -
+                                               UINT16_C(0xE000))]
+                : candidate->bus.roml[(size_t)(event->address -
+                                               UINT16_C(0x8000))];
+        matched = event->value == owned;
+      }
+      if (matched) {
         /* Frontends advance complete PAL frames. Finish this frame so the
          * next advance leaves a completed raster in the output buffer. */
         if (candidate->frame_cycle != 0U) {

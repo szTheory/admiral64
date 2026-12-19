@@ -54,6 +54,36 @@ static int trace_dispatch(const a64_machine *machine) {
   return 0;
 }
 
+/* The Ultimax boot reads its reset vector from ROMH and then fetches the
+ * first opcode from ROMH[0] ($78, SEI), in that order. */
+static int traced_ultimax_entry(const a64_machine *machine) {
+  static const struct {
+    uint16_t address;
+    uint8_t value;
+    uint8_t phase;
+  } path[] = {
+      {0xFFFCU, 0x00U, A64_CPU_PHASE_RESET_VECTOR},
+      {0xFFFDU, 0xE0U, A64_CPU_PHASE_RESET_VECTOR},
+      {0xE000U, 0x78U, A64_CPU_PHASE_OPCODE_FETCH},
+  };
+  size_t position = 0U;
+  for (size_t index = 0U; index < a64_machine_test_trace_count(machine);
+       ++index) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, index, &event) ||
+        event.owner != A64_BUS_OWNER_CPU) {
+      continue;
+    }
+    if (event.address == path[position].address &&
+        event.value == path[position].value &&
+        event.requested_phase == path[position].phase &&
+        ++position == sizeof(path) / sizeof(path[0])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int check_banking(a64_machine *machine) {
   a64_bus_write_cpu(machine, 0x8009U, 0xA5U);
   for (unsigned port = 0U; port < 8U; ++port) {
@@ -501,11 +531,11 @@ static int test_image(void) {
     goto done;
   }
   malformed = a64_cartridge_image_initialize(
-      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){romh, sizeof(romh)},
-      (a64_rom_view){roml, sizeof(roml)}, NULL, 0U);
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
   if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
                             A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
-                            "an Ultimax image is refused at this boundary")) {
+                            "an Ultimax image without ROMH is refused")) {
     goto done;
   }
   malformed = a64_cartridge_image_initialize(
@@ -875,6 +905,90 @@ done:
   return passed;
 }
 
+/* The authored Ultimax fixture: two ROM CHIPs at $8000 and $E000, a ROMH
+ * program that paints the 16K OK first screen, and a gated SID voice. */
+static int test_ultimax(const char *crt_path) {
+  static const uint8_t screen_codes[6] = {0x31U, 0x36U, 0x0BU,
+                                          0x20U, 0x0FU, 0x0BU};
+  uint8_t container[16480U];
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "Ultimax fixture opens")) {
+    return 0;
+  }
+  const size_t size = fread(container, 1U, sizeof(container), file);
+  const int eof = fgetc(file);
+  const int good_read = !ferror(file);
+  const int closed = fclose(file);
+  if (!require(size == sizeof(container) && eof == EOF && good_read &&
+                   closed == 0,
+               "Ultimax fixture is exactly 16480 bytes plus EOF")) {
+    return 0;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ULTIMAX,
+      (a64_rom_view){container + 80U, A64_ROML_ROM_BYTES},
+      (a64_rom_view){container + 8288U, A64_ROMH_ROM_BYTES}, NULL, 0U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the Ultimax fixture boots from its ROMH vector") ||
+      !require(traced_ultimax_entry(machine),
+               "the reset vector and first fetch come from ROMH")) {
+    goto done;
+  }
+  for (unsigned index = 0U; index < 6U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "the Ultimax first screen holds the 16K OK codes")) {
+      goto done;
+    }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == container[80U],
+               "Ultimax $8000 reads the owned ROML bytes") ||
+      !require(a64_bus_read_cpu(machine, 0xE000U) == container[8288U],
+               "Ultimax $E000 reads the owned ROMH bytes")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xA000U, 0xBBU);
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0xBBU &&
+                   a64_bus_read_cpu(machine, 0xA000U) != container[8288U],
+               "Ultimax $A000 is open bus, never ROMH")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "the Ultimax fixture advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced;
+         ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  passed = require(heard, "the Ultimax fixture produces nonzero PCM");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
   return left->halted == right->halted && left->opcode == right->opcode &&
          left->address == right->address &&
@@ -998,6 +1112,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--16k") == 0) {
     return test_16k(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--ultimax") == 0) {
+    return test_ultimax(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

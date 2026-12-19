@@ -614,6 +614,79 @@ static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* EXROM high / GAME low: two 8 KiB ROM CHIP packets at $8000 (ROML) and
+ * $E000 (ROMH), the shape VICE's -cartultimax writes. A single 16 KiB CHIP
+ * encoding is refused by name. Every read is guarded by the length check that
+ * precedes it, and the total is a fixed constant, never a product of the
+ * file's declared sizes. */
+static const char *a64_parse_crt_ultimax(const uint8_t *data, size_t size,
+                                         a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t low_chip = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t high_chip = A64_LIBRETRO_CRT_HEADER_BYTES +
+                           A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                           A64_ROML_ROM_BYTES;
+  const uint32_t rom_packet =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  if (a64_read_be16(data + 0x16U) != 0U) {
+    return "Ultimax mode requires hardware type 0";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Ultimax reserved header bytes must be zero";
+  }
+  if (size < low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES) {
+    return "Ultimax cartridge is truncated";
+  }
+  if (memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) != 0) {
+    return "Ultimax ROM CHIP packet is missing";
+  }
+  if (a64_read_be32(data + low_chip + 4U) ==
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) {
+    return "Ultimax requires two 8 KiB ROM CHIP packets, not one 16 KiB CHIP";
+  }
+  if (a64_read_be32(data + low_chip + 4U) != rom_packet) {
+    return "Ultimax ROM CHIP packet must contain exactly 8192 bytes";
+  }
+  if (a64_read_be16(data + low_chip + 8U) != 0U) {
+    return "Ultimax ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + low_chip + 10U) != 0U) {
+    return "Ultimax ROM CHIP packets must use bank 0";
+  }
+  if (a64_read_be16(data + low_chip + 12U) != UINT16_C(0x8000)) {
+    return "Ultimax ROM CHIP packet must load at $8000";
+  }
+  if ((size_t)a64_read_be16(data + low_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return "Ultimax ROM CHIP packet must contain exactly 8192 bytes";
+  }
+  if (size < high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES ||
+      memcmp(data + high_chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + high_chip + 4U) != rom_packet) {
+    return "Ultimax high ROM CHIP packet is missing or wrong-sized";
+  }
+  if (a64_read_be16(data + high_chip + 8U) != 0U) {
+    return "Ultimax high ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + high_chip + 10U) != 0U) {
+    return "Ultimax ROM CHIP packets must use bank 0";
+  }
+  if (a64_read_be16(data + high_chip + 12U) != UINT16_C(0xE000)) {
+    return "Ultimax high ROM CHIP packet must load at $E000";
+  }
+  if ((size_t)a64_read_be16(data + high_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return "Ultimax high ROM CHIP packet is missing or wrong-sized";
+  }
+  if (size != A64_LIBRETRO_CRT_HEADER_BYTES +
+                  2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                        A64_ROML_ROM_BYTES)) {
+    return "expected two Ultimax ROM CHIP packets and no trailing data";
+  }
+  out->roml = data + low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh = data + high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->layout = A64_CARTRIDGE_LAYOUT_ULTIMAX;
+  return NULL;
+}
+
 /* Every refusal names its own cause; the EXROM/GAME pair selects the branch
  * and the order keeps each existing 8 KiB string reachable. */
 static const char *a64_parse_crt(const uint8_t *data, size_t size,
@@ -645,7 +718,7 @@ static const char *a64_parse_crt(const uint8_t *data, size_t size,
     return a64_parse_crt_16k(data, size, out);
   }
   if (exrom == 1U && game == 0U) {
-    return "Ultimax cartridges are not supported";
+    return a64_parse_crt_ultimax(data, size, out);
   }
   return "normal 8 KiB mode requires EXROM low and GAME high";
 }
