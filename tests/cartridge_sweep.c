@@ -320,6 +320,24 @@ static int chip_matches_16k_single(const uint8_t *bytes, size_t size) {
          read_be16(chip + 14U) == (uint16_t)(2U * A64_ROML_ROM_BYTES);
 }
 
+/* True when every one of the COUNT bytes at BYTES is zero. */
+static int bytes_are_zero(const uint8_t *bytes, size_t count) {
+  for (size_t i = 0U; i < count; ++i) {
+    if (bytes[i] != 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* The exact accepted Ultimax shape: 16480 bytes with one CHIP at $8000 and a
+ * second at $E000. A single 16 KiB CHIP or any other layout is not Ultimax. */
+static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
+  return size == CRT_16K_BYTES &&
+         chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+         chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
+}
+
 /* Classify a cartridge from its raw header in the parent, never from the core
  * log or the child, so a killed child cannot erase or forge the layout. The
  * order matches the decoder's precedence. */
@@ -337,7 +355,14 @@ static void classify_file(const char *path, char *out, size_t capacity) {
     if (read_be16(bytes + 0x14U) != UINT16_C(0x0100)) {
       tag = "refused-version";
     } else if (exrom == 1U && game == 0U) {
-      tag = "ultimax";
+      if (read_be16(bytes + 0x16U) != 0U) {
+        tag = "bank-switched";
+      } else {
+        tag = size == CRT_16K_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
+                      chip_matches_ultimax(bytes, size)
+                  ? "ultimax"
+                  : "refused-chip";
+      }
     } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
       tag = "refused-mode";
     } else if (read_be16(bytes + 0x16U) != 0U) {
@@ -771,7 +796,7 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 3
+  FIXTURE_CASES = 4
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -856,7 +881,8 @@ static int run_fixture_script(const char *script, const char *directory) {
 
 static int self_test_cases(const char *core_path, const char *directory) {
   static const char *const fixture_names[FIXTURE_CASES] = {
-      "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt"};
+      "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
+      "normal-ultimax.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -882,7 +908,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes all three cartridges twice")) {
+              "the fixture script writes all four cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -898,6 +924,38 @@ static int self_test_cases(const char *core_path, const char *directory) {
     }
     passed &= expect(identical,
                      "two runs of the fixture script are byte-identical");
+  }
+  /* The classifier must accept only the exact two-CHIP shape. A broken CHIP
+   * signature is refused, and a non-zero hardware type stays bank-switched,
+   * both proven directly rather than through a child process. */
+  {
+    size_t ultimax_size = 0U;
+    uint8_t *ultimax =
+        read_cartridge(fixture_files[FIXTURE_CASES - 1U], &ultimax_size);
+    uint8_t *copy = ultimax == NULL ? NULL : malloc(ultimax_size);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = ultimax != NULL && copy != NULL;
+    if (ok) {
+      memcpy(copy, ultimax, ultimax_size);
+      copy[64] = 'X';
+      (void)snprintf(path, sizeof(path), "%s/ultimax-malformed.crt", fixtures);
+      ok = write_file(fixtures, "ultimax-malformed.crt", copy, ultimax_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    if (ok) {
+      copy[64] = ultimax[64];
+      copy[0x17U] = 19U;
+      (void)snprintf(path, sizeof(path), "%s/ultimax-type19.crt", fixtures);
+      ok = write_file(fixtures, "ultimax-type19.crt", copy, ultimax_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "bank-switched") == 0;
+    }
+    passed &= expect(ok, "a malformed Ultimax shape is refused and a type-19 "
+                         "image stays bank-switched");
+    free(copy);
+    free(ultimax);
   }
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
@@ -931,6 +989,9 @@ static int self_test_cases(const char *core_path, const char *directory) {
                        row_is_not_refused(directory, "normal-16k-single.crt"),
                    "the single-CHIP 16 KiB fixture is admitted as "
                    "roml-romh-16k");
+  passed &= expect(row_has_layout(directory, "normal-ultimax.crt", "ultimax") &&
+                       row_is_not_refused(directory, "normal-ultimax.crt"),
+                   "the Ultimax fixture is admitted as ultimax");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
@@ -1068,9 +1129,13 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-8k.crt",
                                         "fixtures/normal-16k.crt",
                                         "fixtures/normal-16k-single.crt",
+                                        "fixtures/normal-ultimax.crt",
+                                        "fixtures/ultimax-malformed.crt",
+                                        "fixtures/ultimax-type19.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
                                         "fixtures-again/normal-16k-single.crt",
+                                        "fixtures-again/normal-ultimax.crt",
                                         "fixtures",
                                         "fixtures-again",
                                         "planted/results.tsv",
