@@ -448,6 +448,8 @@ typedef struct a64_crt_spans {
   const uint8_t *roml;
   const uint8_t *romh;
   a64_cartridge_layout layout;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  size_t bank_count;
 } a64_crt_spans;
 
 /* EXROM low / GAME high: one 8 KiB ROML packet at $8000 in bank 0. */
@@ -548,6 +550,91 @@ static const char *a64_parse_crt_16k_single(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* Magic Desk: EXROM low / GAME low with hardware type 19. The ROM CHIP packets
+ * are assembled into an ordered bank array indexed by the declared bank
+ * number, never by packet order. Every bound is checked before the fixed
+ * banks[] and seen[] arrays are touched: the machine's 64-bank cap runs only
+ * after the image exists, so this parser's own check is the load-bearing one.
+ * A declared bank of 63 is the highest accepted; 64 and above are refused. */
+static const char *a64_parse_crt_magic_desk(const uint8_t *data, size_t size,
+                                            a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const uint32_t packet_bytes =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset = header;
+  size_t highest = 0U;
+  size_t bank_count;
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Magic Desk reserved header bytes must be zero";
+  }
+  if (size < header + chip_header) {
+    return "Magic Desk cartridge is truncated";
+  }
+  memset(seen, 0, sizeof(seen));
+  while (offset + chip_header <= size) {
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "Magic Desk ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != packet_bytes) {
+      return "Magic Desk ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "Magic Desk ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    /* Check the declared bank before indexing the fixed arrays: a file could
+     * otherwise select seen[65535] or banks[65535]. */
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS) {
+      return "Magic Desk ROM CHIP bank must be below 64";
+    }
+    if (seen[bank] != 0U) {
+      return "Magic Desk ROM CHIP bank appears more than once";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES ||
+        offset + chip_header + A64_ROML_ROM_BYTES > size) {
+      return "Magic Desk ROM CHIP packet must hold 8192 bytes";
+    }
+    banks[bank].data = data + offset + chip_header;
+    banks[bank].size_bytes = A64_ROML_ROM_BYTES;
+    seen[bank] = 1U;
+    if ((size_t)bank > highest) {
+      highest = (size_t)bank;
+    }
+    offset += chip_header + A64_ROML_ROM_BYTES;
+  }
+  if (offset != size) {
+    return "expected Magic Desk ROM CHIP packets and no trailing data";
+  }
+  bank_count = highest + 1U;
+  if (bank_count < 2U) {
+    return "Magic Desk requires at least two ROM CHIP banks";
+  }
+  {
+    size_t index;
+    for (index = 0U; index < bank_count; ++index) {
+      if (seen[index] == 0U) {
+        return "Magic Desk ROM CHIP bank sequence has a gap";
+      }
+    }
+  }
+  out->roml = banks[0].data;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_MAGIC_DESK;
+  out->bank_count = bank_count;
+  {
+    size_t index;
+    for (index = 0U; index < bank_count; ++index) {
+      out->banks[index] = banks[index];
+    }
+  }
+  return NULL;
+}
+
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -558,6 +645,12 @@ static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                            A64_ROML_ROM_BYTES;
   const char *const two_packets =
       "16 KiB mode requires exactly two ROM CHIP packets";
+  /* Hardware type 19 shares the (0,0) pair with the 16 KiB route; the type,
+   * not the pair, distinguishes Magic Desk. Every other non-zero type keeps
+   * the legacy bank-switched refusal below. */
+  if (a64_read_be16(data + 0x16U) == 19U) {
+    return a64_parse_crt_magic_desk(data, size, out);
+  }
   if (a64_read_be16(data + 0x16U) != 0U) {
     return "bank-switched cartridge hardware types are not supported";
   }
@@ -1189,11 +1282,15 @@ bool retro_load_game(const struct retro_game_info *game) {
   if (is_crt) {
     a64_firmware_diagnostic diagnostic = {
         A64_FIRMWARE_ROLE_NONE, A64_FIRMWARE_ISSUE_NONE};
+    /* The bank views are passed only when the route assembled them: the 8 KiB,
+     * 16 KiB and Ultimax shape checks refuse a non-NULL banks pointer. */
+    const a64_rom_view *banks =
+        spans.bank_count != 0U ? spans.banks : NULL;
     const a64_cartridge_image image = a64_cartridge_image_initialize(
         spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
         (a64_rom_view){spans.romh,
                        spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U},
-        NULL, 0U);
+        banks, spans.bank_count);
     const a64_status status =
         a64_load_cartridge_firmware(&storage, &firmware)
             ? a64_machine_boot_cartridge_image(&candidate, &firmware, &image,

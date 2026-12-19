@@ -27,6 +27,7 @@
 #define CRT_16K_BYTES (64U + 2U * (16U + A64_ROML_ROM_BYTES))
 #define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
 #define CRT_16K_SINGLE_BYTES (64U + 16U + 2U * A64_ROML_ROM_BYTES)
+#define CRT_MAGIC_DESK_BYTES (64U + 3U * (16U + A64_ROML_ROM_BYTES))
 #define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
@@ -1561,6 +1562,33 @@ static void build_ultimax_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
   cartridge[SECOND_CHIP_OFFSET + 16U + 0x1FFCU + 1U] = 0xE0U;
 }
 
+/* Magic Desk, EXROM low / GAME low with hardware type 19: three 8 KiB ROM CHIP
+ * packets declaring banks 1, 0 and 2, deliberately out of packet order. Bank 0
+ * carries the normal 16 KiB ROML payload so a valid image would boot; the other
+ * two banks carry distinct marker bytes at $8000 and $8200. */
+static void build_magic_desk_cartridge(uint8_t cartridge[CRT_MAGIC_DESK_BYTES]) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  const size_t bank_1 = 64U;
+  const size_t bank_0 = bank_1 + 16U + A64_ROML_ROM_BYTES;
+  const size_t bank_2 = bank_0 + 16U + A64_ROML_ROM_BYTES;
+  memset(cartridge, 0, CRT_MAGIC_DESK_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  cartridge[0x17U] = 0x13U;
+  memcpy(cartridge + bank_1, chip, sizeof(chip));
+  cartridge[bank_1 + 11U] = 1U;
+  cartridge[bank_1 + 16U] = 0x11U;
+  cartridge[bank_1 + 16U + 0x200U] = 0x20U;
+  memcpy(cartridge + bank_0, chip, sizeof(chip));
+  cartridge[bank_0 + 11U] = 0U;
+  memcpy(cartridge + bank_0 + 16U, normal_16k_roml, sizeof(normal_16k_roml));
+  memcpy(cartridge + bank_2, chip, sizeof(chip));
+  cartridge[bank_2 + 11U] = 2U;
+  cartridge[bank_2 + 16U] = 0x12U;
+  cartridge[bank_2 + 16U + 0x200U] = 0x36U;
+}
+
 static int fire_until_halt(unsigned expected_messages) {
   unsigned frame;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
@@ -1649,7 +1677,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
       {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax high ROM CHIP packet must load at $E000"},
       {0, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
-       "bank-switched cartridge hardware types are not supported"},
+       "Magic Desk ROM CHIP bank appears more than once"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
       {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
@@ -1884,6 +1912,42 @@ static int test_cartridge_ultimax(const char *core_path, const char *directory,
         "the success O at column 4 is rendered white");
   CHECK(nonzero_audio_samples > before_audio,
         "the authored Ultimax fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Magic Desk fixture boots through the $DE00 latch and paints
+ * three bank codes at $0400-$0402: 0x31, 0x20 and 0x36. The text firmware
+ * renders 0x31 and 0x36 white and 0x20 as a blank cell, so the three sampled
+ * columns identify which bank is live. */
+static int test_cartridge_magic_desk(const char *core_path,
+                                     const char *directory,
+                                     const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_MAGIC_DESK_BYTES];
+  const struct retro_game_info game = {.path = "normal-magic-desk.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Magic Desk fixture is exactly 24688 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Magic Desk cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Magic Desk boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "bank 0's 0x31 renders white at column 0");
+  CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+        "bank 1's 0x20 renders blank at column 1");
+  CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+        "bank 2's 0x36 renders white at column 2");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Magic Desk fixture produces nonzero PCM through the core");
   CHECK(callback_error == 0, "the core reports no callback error");
   api.unload_game();
   api.deinit();
@@ -2378,6 +2442,12 @@ int main(int argc, char **argv) {
                ? 0
                : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "cartridge-magic-desk") == 0) {
+    return run_with_firmware_path(test_cartridge_magic_desk, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -2407,6 +2477,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge-16k CORE CRT\n"
                   "       libretro_abi_test cartridge-16k-single CORE CRT\n"
                   "       libretro_abi_test cartridge-ultimax CORE CRT\n"
+                  "       libretro_abi_test cartridge-magic-desk CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
