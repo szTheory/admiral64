@@ -1537,6 +1537,30 @@ static void build_normal_16k_single_cartridge(
   cartridge[80U + A64_ROML_ROM_BYTES] = 0x02U;
 }
 
+/* Ultimax, EXROM high / GAME low: a ROML CHIP at $8000 and a ROMH CHIP at
+ * $E000. ROMH[0] is SEI and the reset vector points back at it, so the shape
+ * parses and would boot. */
+static void build_ultimax_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
+  static const uint8_t low_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                     0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                     0x80U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t high_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                      0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                      0xE0U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t romh_program[] = {0x78U, 0x4CU, 0x01U, 0xE0U};
+  memset(cartridge, 0, CRT_16K_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  cartridge[0x18U] = 1U;
+  cartridge[0x19U] = 0U;
+  memcpy(cartridge + 64U, low_chip, sizeof(low_chip));
+  cartridge[80U] = 0x09U;
+  memcpy(cartridge + SECOND_CHIP_OFFSET, high_chip, sizeof(high_chip));
+  memcpy(cartridge + SECOND_CHIP_OFFSET + 16U, romh_program,
+         sizeof(romh_program));
+  cartridge[SECOND_CHIP_OFFSET + 16U + 0x1FFCU] = 0x00U;
+  cartridge[SECOND_CHIP_OFFSET + 16U + 0x1FFCU + 1U] = 0xE0U;
+}
+
 static int fire_until_halt(unsigned expected_messages) {
   unsigned frame;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
@@ -1602,11 +1626,11 @@ static int test_halt(const char *core_path, const char *directory) {
 static int test_crt_layout(const char *core_path, const char *directory) {
   /* One single- or double-field mutation per unsupported layout, each named
    * by its own refusal. The legacy mode string stays reachable for its real
-   * cause. `single` selects the single-CHIP base so each row names the
-   * encoding it mutates.
+   * cause. `base` selects the image each row mutates: 0 the 16 KiB two-CHIP
+   * form, 1 the 16 KiB single-CHIP form, 2 the Ultimax two-CHIP form.
    */
   static const struct {
-    int single;
+    int base;
     size_t offset;
     uint8_t value;
     size_t second_offset;
@@ -1623,7 +1647,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
       {0, SECOND_CHIP_OFFSET + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
       {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
-       "Ultimax cartridges are not supported"},
+       "Ultimax high ROM CHIP packet must load at $E000"},
       {0, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "bank-switched cartridge hardware types are not supported"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
@@ -1638,12 +1662,38 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "16 KiB single ROM CHIP packet is truncated"},
       {1, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES + 1U,
        "expected one 16 KiB ROM CHIP packet and no trailing data"},
+      {2, 0x17U, 19U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax mode requires hardware type 0"},
+      {2, 0x1AU, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax reserved header bytes must be zero"},
+      {2, NO_OFFSET, 0U, NO_OFFSET, 0U, 79U,
+       "Ultimax cartridge is truncated"},
+      {2, 64U, 'X', NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet is missing"},
+      {2, 64U + 4U, 0x20U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must contain exactly 8192 bytes"},
+      {2, 64U + 9U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must use ROM type"},
+      {2, 64U + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packets must use bank 0"},
+      {2, 64U + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must load at $8000"},
+      {2, SECOND_CHIP_OFFSET, 'X', NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax high ROM CHIP packet is missing or wrong-sized"},
+      {2, SECOND_CHIP_OFFSET + 9U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax high ROM CHIP packet must use ROM type"},
+      {2, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
+       "expected two Ultimax ROM CHIP packets and no trailing data"},
+      {2, 64U + 6U, 0x40U, 64U + 7U, 0x10U, CRT_16K_BYTES,
+       "Ultimax requires two 8 KiB ROM CHIP packets, not one 16 KiB CHIP"},
   };
   const size_t case_count = sizeof(invalid) / sizeof(invalid[0]);
   uint8_t cartridge[CRT_16K_BYTES];
   uint8_t mutated[CRT_16K_BYTES + 1U];
   uint8_t single_cartridge[CRT_16K_SINGLE_BYTES];
   uint8_t single_mutated[CRT_16K_SINGLE_BYTES + 1U];
+  uint8_t ultimax_cartridge[CRT_16K_BYTES];
+  uint8_t ultimax_mutated[CRT_16K_BYTES + 1U];
   char messages[sizeof(invalid) / sizeof(invalid[0])][256];
   struct retro_game_info bad = {
       .path = "layout.crt", .data = mutated, .size = CRT_16K_BYTES};
@@ -1653,6 +1703,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   uint64_t live;
   build_normal_16k_cartridge(cartridge);
   build_normal_16k_single_cartridge(single_cartridge);
+  build_ultimax_cartridge(ultimax_cartridge);
   CHECK(load_api(core_path) && initialize_frontend(directory),
         "frontend initializes the core");
   CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
@@ -1661,10 +1712,14 @@ static int test_crt_layout(const char *core_path, const char *directory) {
   CHECK(run_frames(1U) && frame_hash() == live,
         "the 16 KiB border loop presents a stable frame");
   for (size_t i = 0U; i < case_count; ++i) {
-    uint8_t *const base = invalid[i].single != 0 ? single_cartridge : cartridge;
-    uint8_t *const target = invalid[i].single != 0 ? single_mutated : mutated;
+    uint8_t *const base = invalid[i].base == 1   ? single_cartridge
+                          : invalid[i].base == 2 ? ultimax_cartridge
+                                                 : cartridge;
+    uint8_t *const target = invalid[i].base == 1   ? single_mutated
+                            : invalid[i].base == 2 ? ultimax_mutated
+                                                   : mutated;
     const size_t base_size =
-        invalid[i].single != 0 ? CRT_16K_SINGLE_BYTES : CRT_16K_BYTES;
+        invalid[i].base == 1 ? CRT_16K_SINGLE_BYTES : CRT_16K_BYTES;
     memcpy(target, base, base_size);
     target[base_size] = 0U;
     if (invalid[i].offset != NO_OFFSET) {
@@ -1692,6 +1747,25 @@ static int test_crt_layout(const char *core_path, const char *directory) {
     }
     CHECK(distinct, "every refusal names a distinct, non-empty cause");
   }
+  /* The high bank shares the low bank's reason, so it is proven outside the
+   * table where the distinctness check cannot see a duplicate. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[SECOND_CHIP_OFFSET + 11U] = 1U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad, "Ultimax ROM CHIP packets must use bank 0"),
+        "the high ROM CHIP bank is refused by the shared bank reason");
+  /* Two faults at once: the fixed check order names the low packet size
+   * before the high load. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[64U + 4U] = 0x20U;
+  ultimax_mutated[SECOND_CHIP_OFFSET + 13U] = 0xA0U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Ultimax ROM CHIP packet must contain exactly 8192 bytes"),
+        "the fixed check order names the low packet-size fault before the "
+        "high load");
   CHECK(run_frames(1U) && frame_hash() == live,
         "the refused loads leave the 16 KiB session playable");
   api.unload_game();
@@ -1764,6 +1838,40 @@ static int test_cartridge_16k_single(const char *core_path,
         "the success O at column 4 is rendered white");
   CHECK(nonzero_audio_samples > before_audio,
         "the single-CHIP fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Ultimax fixture boots from its ROMH vector and paints the same
+ * "16K OK" first screen, because it reuses the authored text firmware's
+ * glyphs. It must also produce PCM through the core. */
+static int test_cartridge_ultimax(const char *core_path, const char *directory,
+                                  const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_BYTES];
+  const struct retro_game_info game = {.path = "normal-ultimax.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Ultimax fixture is exactly 16480 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Ultimax cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Ultimax boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Ultimax fixture produces nonzero PCM through the core");
   CHECK(callback_error == 0, "the core reports no callback error");
   api.unload_game();
   api.deinit();
@@ -2252,6 +2360,12 @@ int main(int argc, char **argv) {
                ? 0
                : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "cartridge-ultimax") == 0) {
+    return run_with_firmware_path(test_cartridge_ultimax, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -2280,6 +2394,7 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
                   "       libretro_abi_test cartridge-16k CORE CRT\n"
                   "       libretro_abi_test cartridge-16k-single CORE CRT\n"
+                  "       libretro_abi_test cartridge-ultimax CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
