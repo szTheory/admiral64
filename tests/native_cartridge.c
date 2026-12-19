@@ -219,11 +219,9 @@ static int test_decode(void) {
   memset(romh, 0, sizeof(romh));
   romh[0] = 0xC2U; /* The table's ROMH[0] witness; distinct from the fixture. */
 
-  image = (a64_cartridge_image){
-      .layout = A64_CARTRIDGE_LAYOUT_ROML_8K,
-      .roml = {roml, sizeof(roml)},
-      .romh = {NULL, 0U},
-  };
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_8K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
   if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                                 &diagnostic) == A64_OK,
                "the 8 KiB image boots for the decode sweep") ||
@@ -232,11 +230,9 @@ static int test_decode(void) {
     goto done;
   }
 
-  image = (a64_cartridge_image){
-      .layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
-      .roml = {roml, sizeof(roml)},
-      .romh = {romh, sizeof(romh)},
-  };
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){romh, sizeof(romh)}, NULL, 0U);
   if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                                 &diagnostic) == A64_OK,
                "the 16 KiB image boots for the decode sweep") ||
@@ -381,11 +377,37 @@ static int test_image(void) {
   image_roml_initialize(roml);
   memset(romh, 0, sizeof(romh));
   romh[0U] = 0x02U;
-  image = (a64_cartridge_image){
-      .layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
-      .roml = {roml, sizeof(roml)},
-      .romh = {romh, sizeof(romh)},
-  };
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_8K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
+  if (!require(malformed.exrom == 0U && malformed.game == 1U,
+               "the 8 KiB layout derives EXROM low and GAME high")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){romh, sizeof(romh)}, NULL, 0U);
+  if (!require(malformed.exrom == 0U && malformed.game == 0U,
+               "the 16 KiB layout derives EXROM low and GAME low")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){romh, sizeof(romh)},
+      (a64_rom_view){roml, sizeof(roml)}, NULL, 0U);
+  if (!require(malformed.exrom == 1U && malformed.game == 0U,
+               "the Ultimax layout derives EXROM high and GAME low")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
+  if (!require(malformed.exrom == 0U && malformed.game == 0U,
+               "the Magic Desk layout derives EXROM low and GAME low")) {
+    goto done;
+  }
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){romh, sizeof(romh)}, NULL, 0U);
   if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                                 &diagnostic) == A64_OK,
                "16 KiB image cold-boots through the public API") ||
@@ -453,6 +475,21 @@ static int test_image(void) {
   if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
                             A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
                             "a 16 KiB image with a short ROML is refused")) {
+    goto done;
+  }
+  malformed = image;
+  malformed.game = 1U;
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "a contradictory EXROM/GAME pair is refused")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, (a64_rom_view){romh, sizeof(romh)},
+      (a64_rom_view){roml, sizeof(roml)}, NULL, 0U);
+  if (!expect_image_refusal(&machine, booted, cycles, &firmware, &malformed,
+                            A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+                            "an Ultimax image is refused at this boundary")) {
     goto done;
   }
   if (!require(a64_machine_reset(machine) == A64_OK &&

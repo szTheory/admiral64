@@ -1114,10 +1114,11 @@ bool retro_load_game(const struct retro_game_info *game) {
   if (is_crt) {
     a64_firmware_diagnostic diagnostic = {
         A64_FIRMWARE_ROLE_NONE, A64_FIRMWARE_ISSUE_NONE};
-    a64_cartridge_image image = {
-        spans.layout,
-        {spans.roml, A64_ROML_ROM_BYTES},
-        {spans.romh, spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U}};
+    const a64_cartridge_image image = a64_cartridge_image_initialize(
+        spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+        (a64_rom_view){spans.romh,
+                       spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U},
+        NULL, 0U);
     const a64_status status =
         a64_load_cartridge_firmware(&storage, &firmware)
             ? a64_machine_boot_cartridge_image(&candidate, &firmware, &image,

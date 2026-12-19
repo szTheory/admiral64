@@ -1025,6 +1025,45 @@ static int is_cartridge_entry(uint16_t address) {
   return address >= UINT16_C(0x8009) && address < UINT16_C(0xA000);
 }
 
+static void cartridge_layout_exrom_game(a64_cartridge_layout layout,
+                                        uint8_t *exrom, uint8_t *game) {
+  switch (layout) {
+    case A64_CARTRIDGE_LAYOUT_ROML_8K:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(1);
+      return;
+    case A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
+    case A64_CARTRIDGE_LAYOUT_ULTIMAX:
+      *exrom = UINT8_C(1);
+      *game = UINT8_C(0);
+      return;
+    case A64_CARTRIDGE_LAYOUT_MAGIC_DESK:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
+    default:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
+  }
+}
+
+a64_cartridge_image a64_cartridge_image_initialize(
+    a64_cartridge_layout layout, a64_rom_view roml, a64_rom_view romh,
+    const a64_rom_view *banks, size_t bank_count) {
+  a64_cartridge_image image;
+  image.layout = layout;
+  cartridge_layout_exrom_game(layout, &image.exrom, &image.game);
+  image.roml = roml;
+  image.romh = romh;
+  image.banks = banks;
+  image.bank_count = bank_count;
+  return image;
+}
+
 static int cartridge_header_is_plausible(const a64_rom_view *roml) {
   static const uint8_t signature[] = {0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U};
   return roml->data != NULL && roml->size_bytes == A64_ROML_ROM_BYTES &&
@@ -1068,9 +1107,23 @@ a64_status a64_machine_boot_cartridge_image(
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
+  if (image->banks != NULL || image->bank_count != 0U) {
+    return refuse_cartridge_image(out_diagnostic,
+                                  A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+  }
   if (!cartridge_header_is_plausible(&image->roml)) {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+  }
+  {
+    uint8_t expected_exrom;
+    uint8_t expected_game;
+    cartridge_layout_exrom_game(image->layout, &expected_exrom,
+                                &expected_game);
+    if (image->exrom != expected_exrom || image->game != expected_game) {
+      return refuse_cartridge_image(out_diagnostic,
+                                    A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
+    }
   }
   status = create_boot_candidate(owned_machine, firmware, image, &candidate,
                                  out_diagnostic);
@@ -1131,11 +1184,9 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
                                       const a64_firmware_set *firmware,
                                       const uint8_t *roml, size_t roml_size,
                                       a64_firmware_diagnostic *out_diagnostic) {
-  const a64_cartridge_image image = {
-      .layout = A64_CARTRIDGE_LAYOUT_ROML_8K,
-      .roml = {roml, roml_size},
-      .romh = {NULL, 0U},
-  };
+  const a64_cartridge_image image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_8K, (a64_rom_view){roml, roml_size},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
   return a64_machine_boot_cartridge_image(owned_machine, firmware, &image,
                                           out_diagnostic);
 }

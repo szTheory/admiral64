@@ -8154,7 +8154,6 @@ static int test_cartridge_16k(const char *directory, const char *crt_path) {
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   uint8_t cartridge[CARTRIDGE_16K_BYTES];
   a64_firmware_set firmware;
-  a64_cartridge_image image;
   a64_machine *machine = NULL;
   a64_firmware_diagnostic diagnostic;
   uint16_t row = 0U;
@@ -8180,14 +8179,14 @@ static int test_cartridge_16k(const char *directory, const char *crt_path) {
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
   firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
   firmware.character = (a64_firmware_view){character, sizeof(character)};
-  image.layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
-  image.roml =
+  const a64_cartridge_image image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
       (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES,
-                     A64_ROML_ROM_BYTES};
-  image.romh =
+                     A64_ROML_ROM_BYTES},
       (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES +
                          A64_ROML_ROM_BYTES + CARTRIDGE_CHIP_HEADER_BYTES,
-                     A64_ROMH_ROM_BYTES};
+                     A64_ROMH_ROM_BYTES},
+      NULL, 0U);
   if (!require_condition(
           a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                            &diagnostic) == A64_OK &&
@@ -8225,7 +8224,6 @@ static int test_cartridge_16k_single(const char *directory,
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   uint8_t cartridge[CARTRIDGE_16K_SINGLE_BYTES];
   a64_firmware_set firmware;
-  a64_cartridge_image image;
   a64_machine *machine = NULL;
   a64_firmware_diagnostic diagnostic;
   uint16_t row = 0U;
@@ -8252,14 +8250,14 @@ static int test_cartridge_16k_single(const char *directory,
   firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
   firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
   firmware.character = (a64_firmware_view){character, sizeof(character)};
-  image.layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
-  image.roml =
+  const a64_cartridge_image image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
       (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES,
-                     A64_ROML_ROM_BYTES};
-  image.romh =
+                     A64_ROML_ROM_BYTES},
       (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES +
                          A64_ROML_ROM_BYTES,
-                     A64_ROMH_ROM_BYTES};
+                     A64_ROMH_ROM_BYTES},
+      NULL, 0U);
   if (!require_condition(
           a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                            &diagnostic) == A64_OK &&

@@ -80,13 +80,16 @@ typedef struct a64_firmware_diagnostic {
   a64_firmware_issue issue;
 } a64_firmware_diagnostic;
 
-/* Normal cartridge layouts the machine accepts. The layout implies the
- * EXROM/GAME pair: EXROM low and GAME high for the 8 KiB route, both low for
- * the 16 KiB route. Later compatibility milestones add values for Ultimax and
- * bank-switched cartridges. */
+/* Cartridge layouts the machine accepts. The layout implies the EXROM/GAME
+ * pair: EXROM low and GAME high for the 8 KiB route, both low for the 16 KiB
+ * route, EXROM high and GAME low for Ultimax, and both low for Magic Desk.
+ * Magic Desk shares the 16 KiB pair; hardware type 19, not the pair,
+ * distinguishes it. */
 typedef enum a64_cartridge_layout {
   A64_CARTRIDGE_LAYOUT_ROML_8K = 0,
-  A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K
+  A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+  A64_CARTRIDGE_LAYOUT_ULTIMAX,
+  A64_CARTRIDGE_LAYOUT_MAGIC_DESK
 } a64_cartridge_layout;
 
 /* Cartridge views are caller-owned and remain borrowed for the call only. */
@@ -97,9 +100,22 @@ typedef struct a64_rom_view {
 
 typedef struct a64_cartridge_image {
   a64_cartridge_layout layout;
+  uint8_t exrom;
+  uint8_t game;
   a64_rom_view roml;
   a64_rom_view romh;
+  /* Caller-owned, ordered by bank number, and borrowed for the call only. */
+  const a64_rom_view *banks;
+  size_t bank_count;
 } a64_cartridge_image;
+
+/* Build an image whose EXROM/GAME pair is derived from the layout in one
+ * place. The ROM and bank views are borrowed for the call only, and the bank
+ * array is ordered by bank number. a64_machine_boot_cartridge_image re-derives
+ * the pair and refuses a contradictory image before creating a candidate. */
+a64_cartridge_image a64_cartridge_image_initialize(
+    a64_cartridge_layout layout, a64_rom_view roml, a64_rom_view romh,
+    const a64_rom_view *banks, size_t bank_count);
 
 typedef enum a64_media_issue {
   A64_MEDIA_ISSUE_NONE = 0,
