@@ -45,6 +45,8 @@
 #define SECOND_CHIP_OFFSET (64U + CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
 #define CRT_16K_BYTES \
   (64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
+#define CRT_16K_SINGLE_BYTES \
+  (64U + CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
 #define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
 
 #define PAD(id) (1U << RETRO_DEVICE_ID_JOYPAD_##id)
@@ -302,6 +304,22 @@ static int chip_matches(const uint8_t *bytes, size_t size, size_t offset,
          read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
 }
 
+/* One 16 KiB ROM CHIP packet at OFFSET: it declares 16 + 16384 bytes, uses
+ * ROM type 0 and bank 0, loads at $8000 and holds both 8192-byte halves. */
+static int chip_matches_16k_single(const uint8_t *bytes, size_t size) {
+  const uint8_t *chip;
+  if (size < 64U + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + 64U;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
+         read_be16(chip + 12U) == UINT16_C(0x8000) &&
+         read_be16(chip + 14U) == (uint16_t)(2U * A64_ROML_ROM_BYTES);
+}
+
 /* Classify a cartridge from its raw header in the parent, never from the core
  * log or the child, so a killed child cannot erase or forge the layout. The
  * order matches the decoder's precedence. */
@@ -330,10 +348,12 @@ static void classify_file(const char *path, char *out, size_t capacity) {
                 ? "roml-8k"
                 : "refused-chip";
     } else {
-      tag = size == CRT_16K_BYTES &&
-                    chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
-                    chip_matches(bytes, size, SECOND_CHIP_OFFSET,
-                                 UINT16_C(0xA000))
+      tag = (size == CRT_16K_BYTES &&
+                 chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+                 chip_matches(bytes, size, SECOND_CHIP_OFFSET,
+                              UINT16_C(0xA000))) ||
+                    (size == CRT_16K_SINGLE_BYTES &&
+                     chip_matches_16k_single(bytes, size))
                 ? "roml-romh-16k"
                 : "refused-chip";
     }
@@ -507,6 +527,31 @@ static void write_row(FILE *results, const char *path, const outcome *result) {
                 result->input);
 }
 
+/* Each (layout, first fault) group in first-seen order. This is the only
+ * output that names a first-fault group by layout (CART-06). */
+static void print_cross_tab(FILE *out, const outcome *outcomes, size_t count) {
+  for (size_t i = 0U; i < count; ++i) {
+    size_t first = i;
+    for (size_t j = 0U; j < i; ++j) {
+      if (strcmp(outcomes[j].layout, outcomes[i].layout) == 0 &&
+          strcmp(outcomes[j].fault, outcomes[i].fault) == 0) {
+        first = j;
+        break;
+      }
+    }
+    if (first != i) {
+      continue;
+    }
+    size_t total = 0U;
+    for (size_t j = i; j < count; ++j) {
+      total += strcmp(outcomes[j].layout, outcomes[i].layout) == 0 &&
+               strcmp(outcomes[j].fault, outcomes[i].fault) == 0;
+    }
+    (void)fprintf(out, "layout %s fault %s: %zu\n", outcomes[i].layout,
+                  outcomes[i].fault, total);
+  }
+}
+
 static void print_counts(const outcome *outcomes, size_t count) {
   (void)printf("cartridges: %zu\n", count);
   for (unsigned rung = 0U; rung < ARRAY_LENGTH(rung_names); ++rung) {
@@ -547,6 +592,7 @@ static void print_counts(const outcome *outcomes, size_t count) {
     }
     (void)printf("layout %s: %zu\n", outcomes[i].layout, total);
   }
+  print_cross_tab(stdout, outcomes, count);
 }
 
 static int sweep(const sweep_options *options) {
@@ -725,7 +771,7 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 2
+  FIXTURE_CASES = 3
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -809,8 +855,8 @@ static int run_fixture_script(const char *script, const char *directory) {
 }
 
 static int self_test_cases(const char *core_path, const char *directory) {
-  static const char *const fixture_names[FIXTURE_CASES] = {"normal-8k.crt",
-                                                           "normal-16k.crt"};
+  static const char *const fixture_names[FIXTURE_CASES] = {
+      "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -836,7 +882,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes both cartridges twice")) {
+              "the fixture script writes all three cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -845,9 +891,14 @@ static int self_test_cases(const char *core_path, const char *directory) {
     (void)snprintf(fixture_again_files[i], sizeof(fixture_again_files[i]),
                    "%s/%s", fixtures_again, fixture_names[i]);
   }
-  passed &= expect(same_file(fixture_files[0], fixture_again_files[0]) &&
-                       same_file(fixture_files[1], fixture_again_files[1]),
-                   "two runs of the fixture script are byte-identical");
+  {
+    int identical = 1;
+    for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+      identical &= same_file(fixture_files[i], fixture_again_files[i]);
+    }
+    passed &= expect(identical,
+                     "two runs of the fixture script are byte-identical");
+  }
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
                    case_names[i]);
@@ -875,6 +926,11 @@ static int self_test_cases(const char *core_path, const char *directory) {
                                   "roml-romh-16k") &&
                        row_is_not_refused(directory, "normal-16k.crt"),
                    "the 16 KiB fixture is admitted as roml-romh-16k");
+  passed &= expect(row_has_layout(directory, "normal-16k-single.crt",
+                                  "roml-romh-16k") &&
+                       row_is_not_refused(directory, "normal-16k-single.crt"),
+                   "the single-CHIP 16 KiB fixture is admitted as "
+                   "roml-romh-16k");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
@@ -927,6 +983,41 @@ static int self_test_cases(const char *core_path, const char *directory) {
   planted_layout = NULL;
   options.out_directory = again;
 
+  /* The cross-tab groups by (layout, fault), not by layout alone, and keeps
+   * first-seen order. A four-row synthetic set spans two layouts and two
+   * faults, with one pair repeated so a counting or grouping regression fails. */
+  {
+    static const outcome cross[] = {
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "ultimax", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k",
+         "refused: 16 KiB mode requires exactly two ROM CHIP packets"},
+    };
+    static const char expected[] =
+        "layout roml-8k fault none: 2\n"
+        "layout ultimax fault none: 1\n"
+        "layout roml-8k fault refused: 16 KiB mode requires exactly two ROM "
+        "CHIP packets: 1\n";
+    char captured[sizeof(expected) + 64U];
+    FILE *stream = tmpfile();
+    int ok = stream != NULL;
+    if (ok) {
+      print_cross_tab(stream, cross, ARRAY_LENGTH(cross));
+      ok = fflush(stream) == 0 && fseek(stream, 0L, SEEK_SET) == 0;
+    }
+    if (ok) {
+      const size_t bytes = fread(captured, 1U, sizeof(captured), stream);
+      ok = bytes == sizeof(expected) - 1U &&
+           memcmp(captured, expected, sizeof(expected) - 1U) == 0;
+    }
+    if (stream != NULL) {
+      ok &= fclose(stream) == 0;
+    }
+    passed &= expect(ok, "the cross-tab prints each layout and fault group in "
+                         "first-seen order");
+  }
+
   char *const slow[] = {cartridges[STICK], cartridges[BAD_SIGNATURE]};
   options.cartridges = slow;
   options.count = ARRAY_LENGTH(slow);
@@ -976,8 +1067,10 @@ static int self_test(const char *core_path) {
                                         "c64gs",
                                         "fixtures/normal-8k.crt",
                                         "fixtures/normal-16k.crt",
+                                        "fixtures/normal-16k-single.crt",
                                         "fixtures-again/normal-8k.crt",
                                         "fixtures-again/normal-16k.crt",
+                                        "fixtures-again/normal-16k-single.crt",
                                         "fixtures",
                                         "fixtures-again",
                                         "planted/results.tsv",
