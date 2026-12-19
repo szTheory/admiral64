@@ -2,6 +2,7 @@
 
 #include "fixtures/cartridge_decode.h"
 #include "fixtures/cartridge_decode_ultimax.h"
+#include "fixtures/cartridge_decode_magic_desk.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 
@@ -11,6 +12,10 @@
 
 #ifndef A64_CARTRIDGE_DECODE_ULTIMAX_PRESENT
 #error "capture the pinned VICE 3.9 Ultimax decode table: tests/fixtures/cartridge_decode_ultimax.h lacks A64_CARTRIDGE_DECODE_ULTIMAX_PRESENT; re-derive it with tools/capture-cartridge-decode-ultimax.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT
+#error "capture the pinned VICE 3.9 Magic Desk decode table: tests/fixtures/cartridge_decode_magic_desk.h lacks A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT; re-derive it with tools/capture-cartridge-decode-magic-desk.sh"
 #endif
 
 #include <stdio.h>
@@ -375,11 +380,95 @@ static int decode_sweep_ultimax(a64_machine *machine, const uint8_t table[64]) {
                  "DECODE_ULTIMAX_E000_BOUNDARY");
 }
 
+/* Stable per-row witnesses for the Magic Desk table's own column invariants.
+ * The machine sweep below uses one literal per fact so the mutant gate has a
+ * unique anchor for each rule. */
+static const char *const decode_magic_desk_table_8000_witness[4] = {
+    "DECODE_MAGIC_DESK_TABLE_8000_ROW_0",
+    "DECODE_MAGIC_DESK_TABLE_8000_ROW_1",
+    "DECODE_MAGIC_DESK_TABLE_8000_ROW_2",
+    "DECODE_MAGIC_DESK_TABLE_8000_ROW_3"};
+static const char *const decode_magic_desk_table_a000_witness[4] = {
+    "DECODE_MAGIC_DESK_TABLE_A000_ROW_0",
+    "DECODE_MAGIC_DESK_TABLE_A000_ROW_1",
+    "DECODE_MAGIC_DESK_TABLE_A000_ROW_2",
+    "DECODE_MAGIC_DESK_TABLE_A000_ROW_3"};
+static const char *const decode_magic_desk_table_d020_witness[4] = {
+    "DECODE_MAGIC_DESK_TABLE_D020_ROW_0",
+    "DECODE_MAGIC_DESK_TABLE_D020_ROW_1",
+    "DECODE_MAGIC_DESK_TABLE_D020_ROW_2",
+    "DECODE_MAGIC_DESK_TABLE_D020_ROW_3"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine. The $DE00 column is recorded but
+ * never asserted because the latch is write-only and the capture reads open
+ * bus there. */
+static int decode_sweep_magic_desk(a64_machine *machine,
+                                   const uint8_t table[16]) {
+  static const uint8_t bank_8000[4] = {0x09U, 0x11U, 0x12U, 0x09U};
+  for (unsigned row = 0U; row < 4U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_magic_desk_table_8000_witness[row]) ||
+        !require(table[row * 4U + 1U] == 0x94U,
+                 decode_magic_desk_table_a000_witness[row]) ||
+        !require((table[row * 4U + 2U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 2U] != 0x7CU,
+                 decode_magic_desk_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_MAGIC_DESK_RESET_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 1U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x11U,
+               "DECODE_MAGIC_DESK_BANK_1")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE80U, 2U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x12U,
+               "DECODE_MAGIC_DESK_BANK_2")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_MAGIC_DESK_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 3U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0xFFU,
+               "DECODE_MAGIC_DESK_MASK_3_OPEN_BUS")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0x94U,
+               "DECODE_MAGIC_DESK_A000_BASIC") ||
+      !require(a64_bus_read_cpu(machine, 0xDE00U) == 0xFFU,
+               "DECODE_MAGIC_DESK_DE00_READS_FF") ||
+      !require(a64_bus_cartridge_last_bank(&machine->bus)[0x100U] == 0x12U,
+               "DECODE_MAGIC_DESK_LAST_BANK")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x30U);
+  a64_bus_write_cpu(machine, 0xDE00U, 1U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_MAGIC_DESK_LATCH_NEEDS_IO")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  return 1;
+}
+
 static int test_decode(void) {
   uint8_t system[16384];
   uint8_t character[A64_CHARACTER_ROM_BYTES];
   uint8_t roml[A64_ROML_ROM_BYTES];
   uint8_t romh[A64_ROMH_ROM_BYTES];
+  uint8_t magic_banks[3][A64_ROML_ROM_BYTES];
+  a64_rom_view magic_views[3];
   const a64_firmware_set firmware = {
       .basic = {system, A64_BASIC_ROM_BYTES},
       .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
@@ -432,6 +521,26 @@ static int test_decode(void) {
                                                 &diagnostic) == A64_OK,
                "the Ultimax image boots for the decode sweep") ||
       !decode_sweep_ultimax(machine, a64_cartridge_decode_ultimax)) {
+    goto done;
+  }
+
+  memset(magic_banks, 0, sizeof(magic_banks));
+  image_roml_initialize(magic_banks[0]);
+  magic_banks[0][0U] = 0x09U;
+  magic_banks[1][0U] = 0x11U;
+  magic_banks[2][0U] = 0x12U;
+  for (unsigned bank = 0U; bank < 3U; ++bank) {
+    magic_banks[bank][0x100U] = (uint8_t)(0x10U + bank);
+    magic_views[bank] = (a64_rom_view){magic_banks[bank], A64_ROML_ROM_BYTES};
+  }
+  image = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_MAGIC_DESK,
+      (a64_rom_view){magic_banks[0], A64_ROML_ROM_BYTES},
+      (a64_rom_view){NULL, 0U}, magic_views, 3U);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "the Magic Desk image boots for the decode sweep") ||
+      !decode_sweep_magic_desk(machine, a64_cartridge_decode_magic_desk)) {
     goto done;
   }
   passed = 1;
