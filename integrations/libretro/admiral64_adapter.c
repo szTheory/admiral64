@@ -38,6 +38,9 @@
 #define A64_LIBRETRO_CRT_16K_BYTES                          \
   (A64_LIBRETRO_CRT_HEADER_BYTES +                          \
    2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
+#define A64_LIBRETRO_CRT_16K_SINGLE_BYTES                  \
+  (A64_LIBRETRO_CRT_HEADER_BYTES +                         \
+   A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
 #define A64_LIBRETRO_AUDIO_QUEUE_FRAMES 4096U
 
 /* a64_machine_advance_av returns A64_LIMIT_EXCEEDED when a frame's exact sample
@@ -504,6 +507,45 @@ static const char *a64_parse_crt_8k(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* EXROM low / GAME low: one 16 KiB ROM CHIP packet at $8000. The first half
+ * is ROML and the second half is ROMH. The declared packet size, never the
+ * packet count, is what selects this shape: an 8 KiB GAME-low image declares
+ * 8208 bytes and stays refused by the two-packet branch. */
+static const char *a64_parse_crt_16k_single(const uint8_t *data, size_t size,
+                                            a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const uint32_t packet_size =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES;
+  if (size < A64_LIBRETRO_CRT_16K_SINGLE_BYTES) {
+    return "16 KiB single ROM CHIP packet is truncated";
+  }
+  if (memcmp(data + chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + chip + 4U) != packet_size) {
+    return "16 KiB single ROM CHIP packet is truncated";
+  }
+  if (a64_read_be16(data + chip + 8U) != 0U) {
+    return "ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + chip + 10U) != 0U) {
+    return "only ROM bank 0 is supported";
+  }
+  if (a64_read_be16(data + chip + 12U) != UINT16_C(0x8000)) {
+    return "16 KiB mode requires the single ROM CHIP at $8000";
+  }
+  if ((size_t)a64_read_be16(data + chip + 14U) !=
+      2U * A64_ROML_ROM_BYTES) {
+    return "16 KiB mode requires the single ROM CHIP to hold 16384 bytes";
+  }
+  if (size != A64_LIBRETRO_CRT_16K_SINGLE_BYTES) {
+    return "expected one 16 KiB ROM CHIP packet and no trailing data";
+  }
+  out->roml = data + chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh = out->roml + A64_ROML_ROM_BYTES;
+  out->layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
+  return NULL;
+}
+
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -519,6 +561,15 @@ static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
   }
   if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
     return "reserved header bytes must be zero";
+  }
+  /* The declared packet size decides, and it is read only after the length
+   * check, so a short file never supplies it. The two-packet path below is
+   * untouched: an 8208-byte GAME-low image still reaches its refusal. */
+  if (size >= low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES &&
+      memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) == 0 &&
+      a64_read_be32(data + low_chip + 4U) ==
+          A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) {
+    return a64_parse_crt_16k_single(data, size, out);
   }
   if (size < low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES ||
       memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) != 0 ||

@@ -49,18 +49,13 @@ build_8k() {
   pad_to "$out" 8272
 }
 
-# The same 8 KiB layout with GAME low, then a second CHIP at $A000 and an
-# 8 KiB ROMH payload whose first byte is $02.
-build_16k() {
+# The KERNAL text boot shared by both 16 KiB encodings, written at $8000.
+# It sets $01=$37 and $0288=$04 before CINT, runs IOINIT/CINT, copies the
+# 32-byte $FD30 vector table to $0314, requires $A000 == $02 (the image's own
+# ROMH[0]), prints the PETSCII line at $8100 through $FFD2, then sets the
+# display and SID registers and spins.
+write_16k_roml() {
   out=$1
-  : > "$out"
-  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\000\000\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
-  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
-  printf 'CHIP\000\000\040\020\000\000\000\000\200\000\040\000' >> "$out"
-  # KERNAL text boot at $8009: $01=$37, $0288=$04 before CINT, IOINIT/CINT,
-  # copy the 32-byte $FD30 vector table to $0314, require $A000 == $02 (this
-  # image's own ROMH[0]), print the PETSCII line at $8100 through $FFD2, then
-  # set the display and SID registers and spin.
   printf '\011\200\011\200\303\302\315\070\060' >> "$out"
   printf '\170\251\067\205\001\251\004\215\210\002\040\204\377\040\201\377' >> "$out"
   printf '\242\037\275\060\375\235\024\003\312\020\367' >> "$out"
@@ -87,18 +82,47 @@ build_16k() {
   printf '\000' >> "$out"
   printf '\061\066\113\040\116\117\000' >> "$out"
   pad_to "$out" 8272
+}
+
+# The same 8 KiB layout with GAME low, then a second CHIP at $A000 and an
+# 8 KiB ROMH payload whose first byte is $02.
+build_16k() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\000\000\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  printf 'CHIP\000\000\040\020\000\000\000\000\200\000\040\000' >> "$out"
+  write_16k_roml "$out"
   printf 'CHIP\000\000\040\020\000\000\000\000\240\000\040\000' >> "$out"
   printf '\002' >> "$out"
   pad_to "$out" 16480
 }
 
+# The plain 16 KiB layout in the single-CHIP encoding the retail corpus uses:
+# the same 64-byte header and ROML payload, but one CHIP packet at $8000 that
+# declares 16400 bytes (16 header bytes plus both 8192-byte halves).
+build_16k_single() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\000\000\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  printf 'CHIP\000\000\100\020\000\000\000\000\200\000\100\000' >> "$out"
+  write_16k_roml "$out"
+  printf '\002' >> "$out"
+  pad_to "$out" 16464
+}
+
 build_8k "$work/normal-8k.crt"
 build_16k "$work/normal-16k.crt"
+build_16k_single "$work/normal-16k-single.crt"
 
 [ "$(wc -c < "$work/normal-8k.crt" | tr -d ' ')" -eq 8272 ] ||
   fail 'normal-8k.crt is not 8272 bytes'
 [ "$(wc -c < "$work/normal-16k.crt" | tr -d ' ')" -eq 16480 ] ||
   fail 'normal-16k.crt is not 16480 bytes'
+[ "$(wc -c < "$work/normal-16k-single.crt" | tr -d ' ')" -eq 16464 ] ||
+  fail 'normal-16k-single.crt is not 16464 bytes'
 
 mv -f "$work/normal-8k.crt" "$directory/normal-8k.crt"
 mv -f "$work/normal-16k.crt" "$directory/normal-16k.crt"
+mv -f "$work/normal-16k-single.crt" "$directory/normal-16k-single.crt"

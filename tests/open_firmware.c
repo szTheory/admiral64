@@ -12,6 +12,7 @@
 #define READY_CELLS 6U
 #define CARTRIDGE_16K_CELLS 6U
 #define CARTRIDGE_16K_BYTES 16480U
+#define CARTRIDGE_16K_SINGLE_BYTES 16464U
 #define CARTRIDGE_CHIP_HEADER_BYTES 16U
 
 static const uint8_t ready_codes[READY_CELLS] = {18U, 5U, 1U, 4U, 25U, 46U};
@@ -6073,6 +6074,35 @@ static int cartridge_16k_header_ok(const uint8_t *cartridge) {
   return 1;
 }
 
+/* The authored single-CHIP 16 KiB CRT carries the normal EXROM/GAME pair and
+ * one CHIP packet at $8000 that declares both 8192-byte halves. */
+static int cartridge_16k_single_header_ok(const uint8_t *cartridge) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R',
+                                        'T', 'R', 'I', 'D', 'G', 'E', ' ',
+                                        ' ', ' '};
+  static const uint8_t chip_magic[4] = {'C', 'H', 'I', 'P'};
+  const size_t chip = 64U;
+  if (memcmp(cartridge, signature, sizeof(signature)) != 0 ||
+      read_be32(cartridge + 0x10U) != 64U ||
+      read_be16(cartridge + 0x14U) != 0x0100U ||
+      read_be16(cartridge + 0x16U) != 0U || cartridge[0x18U] != 0U ||
+      cartridge[0x19U] != 0U) {
+    return 0;
+  }
+  if (memcmp(cartridge + chip, chip_magic, sizeof(chip_magic)) != 0 ||
+      read_be32(cartridge + chip + 4U) !=
+          (uint32_t)(CARTRIDGE_CHIP_HEADER_BYTES +
+                     2U * A64_ROML_ROM_BYTES) ||
+      read_be16(cartridge + chip + 8U) != 0U ||
+      read_be16(cartridge + chip + 10U) != 0U ||
+      read_be16(cartridge + chip + 12U) != 0x8000U ||
+      read_be16(cartridge + chip + 14U) !=
+          (uint16_t)(2U * A64_ROML_ROM_BYTES)) {
+    return 0;
+  }
+  return 1;
+}
+
 static int find_ready_screen(const a64_machine *machine, uint16_t *out_row,
                              uint16_t *out_column,
                              uint8_t out_screen[1000]) {
@@ -8188,6 +8218,80 @@ done:
   return ok;
 }
 
+static int test_cartridge_16k_single(const char *directory,
+                                     const char *crt_path) {
+  uint8_t basic[A64_BASIC_ROM_BYTES];
+  uint8_t kernal[A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t cartridge[CARTRIDGE_16K_SINGLE_BYTES];
+  a64_firmware_set firmware;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  a64_firmware_diagnostic diagnostic;
+  uint16_t row = 0U;
+  uint16_t column = 0U;
+  uint8_t screen[1000];
+  unsigned frame;
+  int found = 0;
+  int ok = 0;
+  if (!read_exact_file(directory, "basic_generic.rom", basic,
+                       sizeof(basic)) ||
+      !read_exact_file(directory, "kernal_generic.rom", kernal,
+                       sizeof(kernal)) ||
+      !read_exact_file(directory, "chargen_openroms.rom", character,
+                       sizeof(character)) ||
+      !read_exact_path(crt_path, cartridge, sizeof(cartridge))) {
+    return 0;
+  }
+  if (!require_condition(
+          cartridge_16k_single_header_ok(cartridge),
+          "the authored single-CHIP 16 KiB CRT has the normal header and one "
+          "16400-byte CHIP packet")) {
+    return 0;
+  }
+  firmware.basic = (a64_firmware_view){basic, sizeof(basic)};
+  firmware.kernal = (a64_firmware_view){kernal, sizeof(kernal)};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  image.layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
+  image.roml =
+      (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES,
+                     A64_ROML_ROM_BYTES};
+  image.romh =
+      (a64_rom_view){cartridge + 64U + CARTRIDGE_CHIP_HEADER_BYTES +
+                         A64_ROML_ROM_BYTES,
+                     A64_ROMH_ROM_BYTES};
+  if (!require_condition(
+          a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                           &diagnostic) == A64_OK &&
+              diagnostic.issue == A64_FIRMWARE_ISSUE_NONE,
+          "the authored single-CHIP 16 KiB fixture boots through the open-roms "
+          "KERNAL")) {
+    goto done;
+  }
+  for (frame = 0U; frame < 300U; ++frame) {
+    if (find_cartridge_16k_screen(machine, &row, &column, screen)) {
+      found = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, A64_PAL_CYCLES_PER_FRAME) !=
+        A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(found != 0,
+                         "the authored single-CHIP 16 KiB fixture did not "
+                         "print 16K OK on its first screen")) {
+    goto done;
+  }
+  (void)printf(
+      "open_firmware_cartridge_16k_single: screen=(%u,%u) frames=%u\n",
+      (unsigned)row, (unsigned)column, frame);
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--cld") == 0) {
     const int passed = test_cld();
@@ -8604,6 +8708,9 @@ int main(int argc, char **argv) {
   if (argc == 4 && strcmp(argv[1], "--cartridge-16k") == 0) {
     return test_cartridge_16k(argv[2], argv[3]) != 0 ? 0 : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "--cartridge-16k-single") == 0) {
+    return test_cartridge_16k_single(argv[2], argv[3]) != 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--refusal") == 0) {
     const int passed = test_boot_refusal();
     if (passed != 0) {
@@ -8619,7 +8726,9 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: %s --cld | --ready ROM_DIRECTORY | "
-                "--cartridge-16k ROM_DIRECTORY CRT_PATH | --typing ROM_DIRECTORY "
+                "--cartridge-16k ROM_DIRECTORY CRT_PATH | "
+                "--cartridge-16k-single ROM_DIRECTORY CRT_PATH | "
+                "--typing ROM_DIRECTORY "
                 "| --play ROM_DIRECTORY TRAIL_QUEST_PRG\n",
                 argv[0]);
   return 2;

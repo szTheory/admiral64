@@ -25,6 +25,7 @@ if(BUILD_TESTING)
     BYPRODUCTS
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-8k.crt"
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt"
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt"
     VERBATIM)
   add_custom_target(cartridge_fixtures
     DEPENDS "${A64_CARTRIDGE_FIXTURES_STAMP}")
@@ -441,6 +442,10 @@ if(BUILD_TESTING)
       COMMAND open_firmware_test --cartridge-16k "${A64_TEST_ROM_DIR}"
         "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
     set_tests_properties(open_firmware_cartridge_16k PROPERTIES TIMEOUT 30)
+    add_test(NAME open_firmware_cartridge_16k_single
+      COMMAND open_firmware_test --cartridge-16k-single "${A64_TEST_ROM_DIR}"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt")
+    set_tests_properties(open_firmware_cartridge_16k_single PROPERTIES TIMEOUT 30)
     add_test(NAME open_firmware_typing
       COMMAND open_firmware_test --typing "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)
