@@ -40,6 +40,7 @@ stage() {
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
   ln -s "$PROJECT_ROOT/tools" "$source_root/tools"
+  ln -s "$PROJECT_ROOT/integrations" "$source_root/integrations"
   ln -s "$PROJECT_ROOT/src/cpu6510.c" "$source_root/src/cpu6510.c"
   ln -s "$PROJECT_ROOT/src/sid.c" "$source_root/src/sid.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
@@ -200,8 +201,7 @@ fi
 # validation gate in a64_machine_boot_cartridge_image is not also changed.
 mutant no-romh-alloc \
   'memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);' \
-  '/memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);/{
-n
+  '/memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);/,/if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {/{
 s/if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {/if (0) {/
 }'
 
