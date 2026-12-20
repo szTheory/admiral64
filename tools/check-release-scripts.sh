@@ -1935,18 +1935,25 @@ case_doc_claims() {
   fi
 }
 
-# The play doc states both encodings of the plain 16 KiB layout and every
-# remaining limit, so the public claim cannot silently widen or drift back to
-# the two-layout paragraph. It names no private corpus path.
+# The play doc states both new layouts, the $DE00 latch and every remaining
+# refusal group, and names the full sweep core revision, so the public claim
+# cannot silently widen or narrow. It names no private corpus path.
 case_doc_play() {
   doc="$PROJECT_ROOT/docs/c64gs-play.md"
   [ -s "$doc" ] || die 'docs/c64gs-play.md is missing'
   for needle in 'one 16384-byte ROM CHIP at' \
       'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
       '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
-      'unclassified'; do
+      'Magic Desk' 'open bus' 'HIRAM' 'reset selects bank 0' \
+      'LORAM and CHAREN do not matter' 'hardware types 5, 15, 17 and 18' \
+      'other CRT versions' 'malformed shapes' \
+      'three 8 KiB images that also carry GAME low' \
+      'single 8 KiB Ultimax-pair image' \
+      'ROML vector or autostart signature'; do
     grep -qF -- "$needle" "$doc" || die "the play doc lacks $needle"
   done
+  grep -qE '[0-9a-f]{40}' "$doc" ||
+    die 'the play doc names no full 40-hex core revision'
   if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$doc"; then
     die 'the play doc names a private corpus path'
   fi
