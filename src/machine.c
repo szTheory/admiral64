@@ -1319,9 +1319,10 @@ a64_cartridge_image a64_cartridge_image_initialize_banked(
   return image;
 }
 
-static int cartridge_header_is_plausible(const a64_rom_view *roml) {
+static int cartridge_header_is_plausible(const a64_rom_view *roml,
+                                         size_t expected_size) {
   static const uint8_t signature[] = {0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U};
-  return roml->data != NULL && roml->size_bytes == A64_ROML_ROM_BYTES &&
+  return roml->data != NULL && roml->size_bytes == expected_size &&
          memcmp(roml->data + 4U, signature, sizeof(signature)) == 0 &&
          is_cartridge_entry(read_le16(roml->data));
 }
@@ -1566,7 +1567,12 @@ a64_status a64_machine_boot_cartridge_image(
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
-  if (!ultimax && !cartridge_header_is_plausible(&image->roml)) {
+  if (!ultimax &&
+      !cartridge_header_is_plausible(
+          &image->roml,
+          image->layout == A64_CARTRIDGE_LAYOUT_ZAXXON
+              ? (size_t)image->descriptor.roml_size_bytes
+              : A64_ROML_ROM_BYTES)) {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }

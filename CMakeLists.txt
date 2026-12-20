@@ -261,6 +261,8 @@ if(BUILD_TESTING)
   set_tests_properties(native_mapper_latch PROPERTIES TIMEOUT 10)
   add_test(NAME native_mapper_preflight COMMAND native_mapper_test --preflight)
   set_tests_properties(native_mapper_preflight PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_zaxxon COMMAND native_mapper_test --zaxxon)
+  set_tests_properties(native_mapper_zaxxon PROPERTIES TIMEOUT 10)
 
   # The differential matrix links the decoder and compiles the sweep's own
   # classifier source, so the two implementations are compared without either

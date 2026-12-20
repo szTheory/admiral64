@@ -1110,6 +1110,112 @@ done:
   return passed;
 }
 
+static int zaxxon(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml4[4096];
+  uint8_t roml8[A64_ROML_ROM_BYTES];
+  uint8_t bank_bytes[2][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[2];
+  const a64_cartridge_descriptor zaxxon = zaxxon_descriptor();
+  a64_firmware_set firmware;
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  size_t index;
+  int passed = 0;
+
+  initialize_test_firmware(&firmware, system, character);
+  mapper_roml_initialize(roml4, sizeof(roml4));
+  build_bank_bytes(bank_bytes, banks, 2U);
+
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml4, sizeof(roml4)},
+      banks, 2U, &zaxxon);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_ZAXXON_BOOT")) {
+    goto done;
+  }
+  for (index = 0U; index < 4096U; ++index) {
+    if (!require(machine->bus.roml[4096U + index] ==
+                     machine->bus.roml[index],
+                 "MAPPER_ZAXXON_IN_HALF_MIRROR")) {
+      goto done;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  /* The same byte at $8000 and $9000 proves the mirrored 4 KiB view. */
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == machine->bus.roml[0U],
+               "MAPPER_ZAXXON_BOOT") ||
+      !require(machine->bus.cartridge_romh_selected == 0U,
+               "MAPPER_ZAXXON_ROMH_SELECT") ||
+      !require(a64_bus_read_cpu(machine, 0x9000U) == machine->bus.roml[4096U],
+               "MAPPER_ZAXXON_IN_HALF_MIRROR") ||
+      !require(machine->bus.cartridge_romh_selected == 1U,
+               "MAPPER_ZAXXON_ROMH_SELECT") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == banks[1].data[0U],
+               "MAPPER_ZAXXON_ROMH_SELECT")) {
+    goto done;
+  }
+  /* A deselected ROML read ($01 = $30) does not latch ROMH. */
+  a64_bus_write_cpu(machine, 0x0001U, 0x30U);
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(machine->bus.cartridge_romh_selected == 1U,
+               "MAPPER_ZAXXON_ROMH_SELECT")) {
+    goto done;
+  }
+  a64_machine_destroy(&machine);
+
+  /* A cold vector in the mirrored half still boots. */
+  mapper_roml_initialize(roml4, sizeof(roml4));
+  roml4[0U] = 0x09U;
+  roml4[1U] = 0x90U; /* cold vector -> $9009 */
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml4, sizeof(roml4)},
+      banks, 2U, &zaxxon);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_ZAXXON_BOOT")) {
+    goto done;
+  }
+  a64_machine_destroy(&machine);
+
+  /* A vector at $A000 is outside the mirrored ROML and is refused. */
+  mapper_roml_initialize(roml4, sizeof(roml4));
+  roml4[0U] = 0x00U;
+  roml4[1U] = 0xA0U; /* cold vector -> $A000 */
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml4, sizeof(roml4)},
+      banks, 2U, &zaxxon);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) ==
+                   A64_INVALID_ARGUMENT &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
+               "MAPPER_ZAXXON_VECTOR_OUTSIDE_ROM")) {
+    goto done;
+  }
+
+  /* The 8 KiB ROML variant is out of scope and refused by the descriptor. */
+  mapper_roml_initialize(roml8, sizeof(roml8));
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml8, sizeof(roml8)},
+      banks, 2U, &zaxxon);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) ==
+                   A64_INVALID_ARGUMENT &&
+                   diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR,
+               "MAPPER_ZAXXON_8K_VARIANT_REFUSED")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
@@ -1123,6 +1229,9 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--preflight") == 0) {
     return preflight() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--zaxxon") == 0) {
+    return zaxxon() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--contract") == 0) {
     return contract() ? 0 : 1;
   }
@@ -1134,7 +1243,7 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
-                "--tracer|--banked|--latch|--preflight|--contract|"
+                "--tracer|--banked|--latch|--preflight|--zaxxon|--contract|"
                 "--issue-name|--descriptor\n");
   return 2;
 }
