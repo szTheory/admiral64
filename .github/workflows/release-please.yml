@@ -9,6 +9,12 @@ name: Release please
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Mint the token and read the config without opening a release PR"
+        required: false
+        default: false
+        type: boolean
   # push:
   #   branches: [main]
 
@@ -70,6 +76,8 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: ${{ inputs.dry_run }}
+          skip-github-release: ${{ inputs.dry_run }}
 
   sync:
     needs: release-please
