@@ -25,6 +25,16 @@ carried paths change.
    attestation, and opens or updates one `release-drift` issue on failure. The
    next green run closes it.
 
+## The first managed release
+
+The `v0.5.0` tag is at `542c9b5`. The landing merge commit `5f70be5` is after
+it and carries the v0.9 `feat:` title, so a release-please run at this baseline
+proposes `0.6.0` with that feature in its changelog even though the feature
+shipped in 0.5.0. The workflow stays dispatch-only until the next milestone's
+first real `feat:`; drop the v0.9 landing line from the release PR's changelog
+before merging it. A `bootstrap-sha` or `last-release-sha` does not change this
+because release-please anchors on the latest release tag.
+
 ## The one owner step
 
 Hosted CI cannot run stock firmware or a Steam Deck. When a candidate changes a
