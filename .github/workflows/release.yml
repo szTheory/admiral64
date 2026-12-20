@@ -353,7 +353,7 @@ jobs:
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             existing=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
-              --jq '.assets[0].digest // empty')
+              --jq '.[0].digest // empty')
             if [ -n "$existing" ]; then
               want="sha256:$(sha256sum "$name" | awk '{print $1}')"
               [ "$existing" = "$want" ] ||
@@ -380,7 +380,7 @@ jobs:
             [ -n "$name" ] || continue
             want=$(sha256sum "$name" | awk '{print $1}')
             got=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
-              --jq '.assets[0].digest' | sed 's/^sha256://')
+              --jq '.[0].digest' | sed 's/^sha256://')
             [ "$want" = "$got" ] ||
               { echo "$name digest is $got, not $want" >&2; exit 1; }
           done < assets.txt
