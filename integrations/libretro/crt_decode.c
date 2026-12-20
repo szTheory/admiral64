@@ -463,6 +463,7 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
       descriptor.roml_size_bytes = UINT16_C(8192);
       descriptor.select = A64_CARTRIDGE_SELECT_MASK;
       descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      descriptor.io_read_resets_bank = 0U;
       break;
     case A64_CARTRIDGE_LAYOUT_GS3:
       descriptor.latch_trigger = A64_CARTRIDGE_LATCH_WRITE_ADDRESS;
@@ -477,6 +478,7 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
       descriptor.roml_size_bytes = UINT16_C(8192);
       descriptor.select = A64_CARTRIDGE_SELECT_MASK;
       descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      descriptor.io_read_resets_bank = 1U;
       break;
     case A64_CARTRIDGE_LAYOUT_DINAMIC:
       descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
@@ -491,6 +493,7 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
       descriptor.roml_size_bytes = UINT16_C(8192);
       descriptor.select = A64_CARTRIDGE_SELECT_MASK;
       descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      descriptor.io_read_resets_bank = 0U;
       break;
     case A64_CARTRIDGE_LAYOUT_ZAXXON:
       descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
@@ -507,6 +510,7 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
       descriptor.select_bit = 12U;
       descriptor.reset_selectors =
           (uint8_t)(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH);
+      descriptor.io_read_resets_bank = 0U;
       break;
     default:
       return 0;

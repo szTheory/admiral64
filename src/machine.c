@@ -310,9 +310,13 @@ static uint8_t read_io_region(a64_machine *machine, uint16_t address) {
   return UINT8_C(0xFF);
 }
 
-/* VICE's bank mask: the largest all-ones value below the next power of two.
- * 3 banks give 3 (so a write of 3 selects index 3, not bank 0), 2 give 1,
- * 5 give 7 and 64 give 63. A modulo would wrap a write of 3 back to bank 0. */
+/* The project's bank mask: the largest all-ones value below the next power of
+ * two. 3 banks give 3 (so a write of 3 selects index 3, not bank 0), 2 give 1,
+ * 5 give 7 and 64 give 63. A modulo would wrap a write of 3 back to bank 0.
+ * VICE's Ocean io1_mask = (rom_size >> 13) - 1 equals this mask only for
+ * power-of-two counts, which is what the corpus has; a non-power-of-two count
+ * would diverge, so the 3-bank rule is this machine's declared rule, not a
+ * VICE claim. */
 static size_t cartridge_bank_mask(size_t count) {
   size_t mask = 0U;
   while (mask + 1U < count) {
@@ -344,6 +348,17 @@ static void cartridge_apply_latch(a64_bus *bus, uint16_t address, uint8_t value,
   size_t source;
   size_t selected;
 
+  /* GS3's read side effect: a visible I/O-1 read clears the selected bank to 0
+   * and re-applies the 8K window. It is limited to the declared latch range,
+   * so a ROML read at $8000-$9FFF never resets, and it fires only on the read
+   * path the caller already gated on the visible $01 state. */
+  if (!is_write && descriptor->io_read_resets_bank != 0U &&
+      descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_IO1 &&
+      address >= descriptor->latch_first &&
+      address <= descriptor->latch_last) {
+    bus->cartridge_bank_selected = 0U;
+    return;
+  }
   switch (descriptor->latch_trigger) {
     case A64_CARTRIDGE_LATCH_WRITE_VALUE:
     case A64_CARTRIDGE_LATCH_WRITE_ADDRESS:
@@ -1353,7 +1368,8 @@ static int descriptor_is_all_none(const a64_cartridge_descriptor *descriptor) {
          descriptor->romh_gate.charen == 0U && descriptor->exrom == 0U &&
          descriptor->game == 0U && descriptor->roml_size_bytes == 0U &&
          descriptor->select == A64_CARTRIDGE_SELECT_NONE &&
-         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U;
+         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U &&
+         descriptor->io_read_resets_bank == 0U;
 }
 
 static int descriptor_gate_matches(const a64_cartridge_gate *gate,
@@ -1454,6 +1470,19 @@ static int validate_cartridge_descriptor(const a64_cartridge_image *image) {
     }
   } else if (!descriptor_gate_matches(&descriptor->romh_gate, UINT8_C(0),
                                       UINT8_C(1), UINT8_C(0))) {
+    return 0;
+  }
+  /* The GS3 read-reset is coherent only on a write-address latch in I/O-1 with
+   * a ROML-only window, and only GS3 may carry it: the flag and the layout must
+   * agree in both directions. */
+  if (descriptor->io_read_resets_bank != 0U &&
+      (descriptor->latch_trigger != A64_CARTRIDGE_LATCH_WRITE_ADDRESS ||
+       descriptor->latch_space != A64_CARTRIDGE_LATCH_SPACE_IO1 ||
+       descriptor->window != A64_CARTRIDGE_WINDOW_ROML_ONLY)) {
+    return 0;
+  }
+  if ((image->layout == A64_CARTRIDGE_LAYOUT_GS3) !=
+      (descriptor->io_read_resets_bank != 0U)) {
     return 0;
   }
   if (descriptor->roml_size_bytes != UINT16_C(4096) &&

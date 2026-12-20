@@ -148,6 +148,10 @@ typedef struct a64_cartridge_descriptor {
   a64_cartridge_bank_select select;
   uint8_t select_bit;      /* used by ADDRESS_BIT; Zaxxon = 12 */
   uint8_t reset_selectors; /* A64_CARTRIDGE_RESET_* bits */
+  /* GS3-only read side effect in the declared latch space: a visible I/O-1
+   * read clears the selected bank to 0 and re-applies the 8K window. This is
+   * not a machine reset; it is zero for every other layout. */
+  uint8_t io_read_resets_bank;
 } a64_cartridge_descriptor;
 
 /* Cartridge layouts the machine accepts. The layout implies the EXROM/GAME

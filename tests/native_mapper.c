@@ -39,7 +39,8 @@ static int descriptor_is_all_none(const a64_cartridge_descriptor *descriptor) {
          descriptor->romh_gate.charen == 0U && descriptor->exrom == 0U &&
          descriptor->game == 0U && descriptor->roml_size_bytes == 0U &&
          descriptor->select == A64_CARTRIDGE_SELECT_NONE &&
-         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U;
+         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U &&
+         descriptor->io_read_resets_bank == 0U;
 }
 
 static a64_cartridge_descriptor ocean_descriptor(void) {
@@ -73,6 +74,7 @@ static a64_cartridge_descriptor gs3_descriptor(void) {
   descriptor.roml_size_bytes = UINT16_C(8192);
   descriptor.select = A64_CARTRIDGE_SELECT_MASK;
   descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+  descriptor.io_read_resets_bank = 1U;
   return descriptor;
 }
 
@@ -424,6 +426,9 @@ done:
   return passed;
 }
 
+static int descriptor_fields_match(const a64_cartridge_descriptor *left,
+                                   const a64_cartridge_descriptor *right);
+
 static int contract(void) {
   static const a64_cartridge_layout existing_layouts[] = {
       A64_CARTRIDGE_LAYOUT_ROML_8K, A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
@@ -496,8 +501,37 @@ static int contract(void) {
   image = a64_cartridge_image_initialize_banked(
       A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml, sizeof(roml)}, banks,
       1U, &zaxxon);
-  return require(image.exrom == 0U && image.game == 0U,
-                 "the banked initializer derives the Zaxxon pair");
+  if (!require(image.exrom == 0U && image.game == 0U,
+               "the banked initializer derives the Zaxxon pair")) {
+    return 0;
+  }
+  /* The production helper is the single source of the mapper constants; the
+   * test-local descriptors are the independent reference it must match. */
+  {
+    a64_cartridge_descriptor helper = {0};
+    if (!require(a64_crt_descriptor_for_layout(
+                         A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, &helper) == 1 &&
+                     descriptor_fields_match(&helper, &ocean),
+                 "the production helper matches the Ocean descriptor") ||
+        !require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_GS3,
+                                               &helper) == 1 &&
+                     descriptor_fields_match(&helper, &gs3),
+                 "the production helper matches the GS3 descriptor") ||
+        !require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_DINAMIC,
+                                               &helper) == 1 &&
+                     descriptor_fields_match(&helper, &dinamic),
+                 "the production helper matches the Dinamic descriptor") ||
+        !require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_ZAXXON,
+                                               &helper) == 1 &&
+                     descriptor_fields_match(&helper, &zaxxon),
+                 "the production helper matches the Zaxxon descriptor") ||
+        !require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_ROML_8K,
+                                               &helper) == 0,
+                 "the production helper refuses a non-banked layout")) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static int issue_name(void) {
@@ -887,6 +921,21 @@ static int descriptor(void) {
           "an undeclared reset selector is refused")) {
     goto done;
   }
+  /* The read-reset flag is GS3-only and must be present on GS3. */
+  malformed = ocean_image;
+  malformed.descriptor.io_read_resets_bank = 1U;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "an Ocean descriptor with io_read_resets_bank is refused")) {
+    goto done;
+  }
+  malformed = gs3_image;
+  malformed.descriptor.io_read_resets_bank = 0U;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a GS3 descriptor without io_read_resets_bank is refused")) {
+    goto done;
+  }
   malformed = ocean_image;
   malformed.descriptor.game = 1U;
   if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
@@ -1012,7 +1061,8 @@ static int descriptor_fields_match(const a64_cartridge_descriptor *left,
          left->roml_size_bytes == right->roml_size_bytes &&
          left->select == right->select &&
          left->select_bit == right->select_bit &&
-         left->reset_selectors == right->reset_selectors;
+         left->reset_selectors == right->reset_selectors &&
+         left->io_read_resets_bank == right->io_read_resets_bank;
 }
 
 static int banked(void) {
@@ -1129,6 +1179,10 @@ static int latch(void) {
                "MAPPER_LATCH_OCEAN_VALUE")) {
     goto done;
   }
+  /* The machine's declared mask rule, not a VICE claim: cartridge_bank_mask(3)
+   * is 3, so a write of 3 selects index 3 and reads $FF. VICE 3.9.0's Ocean
+   * io1_mask for three banks is 2, which is why a 3-bank shape stays a native
+   * unit assertion and never a shared capture row. */
   a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
   if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0xFFU,
                "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
@@ -1175,10 +1229,34 @@ static int latch(void) {
                "MAPPER_LATCH_GS3_ADDRESS")) {
     goto done;
   }
+  /* A visible read of $DE00 clears the selected bank to 0, so $8000 answers
+   * bank 0's boot byte. */
   (void)a64_bus_read_cpu(machine, 0xDE00U);
-  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
                "MAPPER_LATCH_GS3_ADDRESS")) {
     goto done;
+  }
+  /* Read-reset witness: select bank 5, read $DE00, and observe bank 0. */
+  a64_bus_write_cpu(machine, 0xDE05U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_GS3_READ_RESET")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "MAPPER_LATCH_GS3_READ_RESET")) {
+    goto done;
+  }
+  /* A read of $DE00 under a hidden $01 does not reset the bank. */
+  a64_bus_write_cpu(machine, 0xDE05U, 0U);
+  for (index = 0U; index < sizeof(hidden_ports); ++index) {
+    a64_bus_write_cpu(machine, 0x0001U, hidden_ports[index]);
+    (void)a64_bus_read_cpu(machine, 0xDE00U);
+    a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+                 "MAPPER_LATCH_GS3_READ_RESET")) {
+      goto done;
+    }
   }
   a64_machine_destroy(&machine);
 
