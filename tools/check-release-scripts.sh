@@ -1952,6 +1952,29 @@ case_doc_play() {
   fi
 }
 
+# The shipped bundle README must carry both exact three-target commands, and a
+# scratch copy with the third target deleted must fail the same check. A missing
+# or empty README fails rather than passing vacuously.
+case_bundle_readme() {
+  check_readme() {
+    [ -s "$1" ] || return 1
+    grep -qF -- './install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' \
+      "$1" || return 1
+    grep -qF -- './rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' \
+      "$1" || return 1
+  }
+  readme="$PROJECT_ROOT/tools/release/README.md"
+  check_readme "$readme" ||
+    die 'the bundle README lacks an exact three-target command'
+  tree=$CASE/tree
+  mkdir -p "$tree"
+  cp "$readme" "$tree/README.md"
+  edit "$tree/README.md" 's/ --core-info-dir DIR//g'
+  if check_readme "$tree/README.md"; then
+    die 'a scratch README without --core-info-dir DIR still passes'
+  fi
+}
+
 # ---- The c64gs halt smoke wiring ----
 
 # The halt smoke is only evidence if every link in its chain stays wired: the
@@ -2387,6 +2410,7 @@ check 'the maintainer workflow documents the fast check, --case and the Docker c
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
 check 'release notes state the claim and limits' case_doc_claims
+check 'the bundle README pins the three-target install' case_bundle_readme
 check 'c64gs play doc states the 16 KiB layout and its limits' case_doc_play
 check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
   case_c64gs_halt_mode
