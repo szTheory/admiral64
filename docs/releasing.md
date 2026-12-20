@@ -93,16 +93,21 @@ Hyphens, not slashes: GitHub's `*` tag filter does not cross `/`. The
 ## Release App
 
 release-please needs a GitHub App token: a PR or tag created with
-`GITHUB_TOKEN` starts no workflow. The App needs contents, pull-requests and
-issues write. Set it once:
+`GITHUB_TOKEN` starts no workflow. The App (`admiral64-release-4fed3c`) is
+installed on this repository with contents, pull-requests and issues write.
+Its client ID is the `RELEASE_APP_CLIENT_ID` variable and its private key is
+the `RELEASE_APP_PRIVATE_KEY` secret. To recreate it, run
+`tools/setup-release-app.sh` and follow its two browser clicks.
+
+Prove the wiring without opening a release PR:
 
 ```sh
-gh variable set RELEASE_APP_CLIENT_ID --body <client-id>
-gh secret set RELEASE_APP_PRIVATE_KEY < app-private-key.pem
+gh workflow run release-please.yml --ref main -f dry_run=true
 ```
 
-Then uncomment the `push: branches: [main]` trigger in
-`.github/workflows/release-please.yml`.
+The push trigger stays commented until the next milestone's first real `feat:`,
+because a run at the 0.5.0 baseline proposes 0.6.0 from the landing merge
+commit. Uncomment `push: branches: [main]` when that first `feat:` is ready.
 
 ## Recovery
 
