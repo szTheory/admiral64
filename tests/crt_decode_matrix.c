@@ -19,7 +19,12 @@
 #define MATRIX_CHIP_PACKET_BYTES (MATRIX_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
 #define MATRIX_16K_SINGLE_PACKET_BYTES \
   (MATRIX_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
-#define MATRIX_MAX_BYTES (MATRIX_HEADER_BYTES + 4U * MATRIX_CHIP_PACKET_BYTES)
+/* Sized for the largest case the matrix builds: 65 Ocean/GS3 CHIP packets, one
+ * more than GS3's accepted 64, so the 65-bank refusal is built from real bytes
+ * rather than a forged size. The builder itself is static in main; a 512 KiB
+ * buffer must never be a stack local. */
+#define MATRIX_MAX_BYTES \
+  (MATRIX_HEADER_BYTES + 65U * MATRIX_CHIP_PACKET_BYTES + 1U)
 
 /* A synthetic CRT under construction. The builder owns every header and CHIP
  * field and the exact file length, so a truncation case is just a smaller
@@ -105,6 +110,18 @@ static void crt_set_chip_declared_size(crt_builder *builder, size_t offset,
   put_be32(builder->bytes + offset + 4U, value);
 }
 
+/* Field knobs for the CHIP packet at OFFSET: ROM type and load address. Each
+ * mirrors the header layout the decoder reads. */
+static void crt_set_chip_rom_type(crt_builder *builder, size_t offset,
+                                  uint16_t value) {
+  put_be16(builder->bytes + offset + 8U, value);
+}
+
+static void crt_set_chip_load(crt_builder *builder, size_t offset,
+                              uint16_t value) {
+  put_be16(builder->bytes + offset + 12U, value);
+}
+
 /* The exact file length and the trailing-byte knob. */
 static void crt_set_size(crt_builder *builder, size_t size) {
   builder->size = size;
@@ -155,6 +172,57 @@ static void build_magic_desk(crt_builder *builder, const uint16_t *banks,
                  A64_ROML_ROM_BYTES, (uint8_t)(0x10U + banks[index]));
   }
   crt_stamp_boot(builder);
+}
+
+/* Ocean: one 8 KiB packet per declared bank, in the given packet order, at
+ * $8000. The order is independent of the bank numbers the packets declare. */
+static void build_ocean_banks(crt_builder *builder, const uint16_t *banks,
+                              size_t count, uint8_t exrom, uint8_t game) {
+  size_t index;
+  crt_reset(builder);
+  crt_set_header(builder, 5U, exrom, game);
+  for (index = 0U; index < count; ++index) {
+    crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, banks[index],
+                 UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+                 A64_ROML_ROM_BYTES, (uint8_t)(0x10U + banks[index]));
+  }
+  crt_stamp_boot(builder);
+}
+
+/* Ocean with contiguous banks 0..count-1. */
+static void build_ocean(crt_builder *builder, size_t count, uint8_t exrom,
+                        uint8_t game) {
+  uint16_t banks[A64_CARTRIDGE_MAX_BANKS];
+  size_t index;
+  for (index = 0U; index < count; ++index) {
+    banks[index] = (uint16_t)index;
+  }
+  build_ocean_banks(builder, banks, count, exrom, game);
+}
+
+/* GS3: one 8 KiB packet per declared bank, in the given packet order, at
+ * $8000. */
+static void build_gs3_banks(crt_builder *builder, const uint16_t *banks,
+                            size_t count, uint8_t exrom, uint8_t game) {
+  size_t index;
+  crt_reset(builder);
+  crt_set_header(builder, 15U, exrom, game);
+  for (index = 0U; index < count; ++index) {
+    crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, banks[index],
+                 UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+                 A64_ROML_ROM_BYTES, (uint8_t)(0x10U + banks[index]));
+  }
+  crt_stamp_boot(builder);
+}
+
+/* GS3 with the accepted 64 contiguous banks 0..63. */
+static void build_gs3(crt_builder *builder, uint8_t exrom, uint8_t game) {
+  uint16_t banks[A64_CARTRIDGE_MAX_BANKS];
+  size_t index;
+  for (index = 0U; index < A64_CARTRIDGE_MAX_BANKS; ++index) {
+    banks[index] = (uint16_t)index;
+  }
+  build_gs3_banks(builder, banks, A64_CARTRIDGE_MAX_BANKS, exrom, game);
 }
 
 /* A 16 KiB two-packet image: ROML at $8000 and ROMH at $A000. */
@@ -309,6 +377,43 @@ static int type_first_magic_desk_pair_high(const char *name,
   return 1;
 }
 
+/* The type arm must precede the EXROM/GAME pair: a type-5 image declaring
+ * (0,1) is Ocean even though the pair alone selects the 8 KiB route. */
+static int type_first_ocean_pair_high(const char *name, const uint8_t *bytes,
+                                      size_t size) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error != NULL || spans.layout != A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 ||
+      strcmp(tag, "ocean") != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_TYPE_FIRST_OCEAN_PAIR_HIGH %s "
+                  "(decoder=%s layout=%s tag=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  layout_name(spans.layout), tag);
+    return 0;
+  }
+  return 1;
+}
+
+/* A type-15 image declaring (0,1) is GS3, not the 8 KiB route. */
+static int type_first_gs3_pair_high(const char *name, const uint8_t *bytes,
+                                    size_t size) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error != NULL || spans.layout != A64_CARTRIDGE_LAYOUT_GS3 ||
+      strcmp(tag, "gs3") != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_TYPE_FIRST_GS3_PAIR_HIGH %s "
+                  "(decoder=%s layout=%s tag=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  layout_name(spans.layout), tag);
+    return 0;
+  }
+  return 1;
+}
+
 int main(void) {
   static const uint16_t banked_types[] = {5U, 15U, 17U, 18U};
   static const uint16_t magic_two[] = {0U, 1U};
@@ -318,7 +423,10 @@ int main(void) {
   static const uint16_t magic_duplicate[] = {0U, 0U, 1U};
   static const uint16_t magic_gap[] = {0U, 2U};
   static const uint16_t magic_bank_64[] = {0U, 64U};
-  crt_builder builder;
+  static const uint16_t ocean_duplicate[] = {0U, 0U, 1U, 2U};
+  static const uint16_t ocean_gap[] = {0U, 1U, 3U, 4U};
+  /* A 512 KiB builder is static, never a stack local. */
+  static crt_builder builder;
   int passed = 1;
 
   /* Truncation and header refusals. */
@@ -435,6 +543,106 @@ int main(void) {
   build_magic_desk(&builder, magic_three, 3U, 0U, 1U);
   passed &= type_first_magic_desk_pair_high("type19-(0,1)", builder.bytes,
                                             builder.size);
+
+  /* Ocean accepts 4, 8 and 16 contiguous banks on both pair values; the pair
+   * is ignored because the type arm runs first. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  passed &= matrix_case("ocean-4-(0,1)", builder.bytes, builder.size);
+  build_ocean(&builder, 4U, 0U, 0U);
+  passed &= matrix_case("ocean-4-(0,0)", builder.bytes, builder.size);
+  build_ocean(&builder, 8U, 0U, 1U);
+  passed &= matrix_case("ocean-8-(0,1)", builder.bytes, builder.size);
+  build_ocean(&builder, 8U, 0U, 0U);
+  passed &= matrix_case("ocean-8-(0,0)", builder.bytes, builder.size);
+  build_ocean(&builder, 16U, 0U, 1U);
+  passed &= matrix_case("ocean-16-(0,1)", builder.bytes, builder.size);
+  build_ocean(&builder, 16U, 0U, 0U);
+  passed &= matrix_case("ocean-16-(0,0)", builder.bytes, builder.size);
+
+  /* GS3 accepts exactly 64 contiguous banks on both pair values. */
+  build_gs3(&builder, 0U, 1U);
+  passed &= matrix_case("gs3-64-(0,1)", builder.bytes, builder.size);
+  build_gs3(&builder, 0U, 0U);
+  passed &= matrix_case("gs3-64-(0,0)", builder.bytes, builder.size);
+
+  /* Ocean count refusals: 1, 2, 3, 5 and the 64-bank 512 KiB form. */
+  build_ocean(&builder, 1U, 0U, 1U);
+  passed &= matrix_case("ocean-1", builder.bytes, builder.size);
+  build_ocean(&builder, 2U, 0U, 1U);
+  passed &= matrix_case("ocean-2", builder.bytes, builder.size);
+  build_ocean(&builder, 3U, 0U, 1U);
+  passed &= matrix_case("ocean-3", builder.bytes, builder.size);
+  build_ocean(&builder, 5U, 0U, 1U);
+  passed &= matrix_case("ocean-5", builder.bytes, builder.size);
+  build_ocean(&builder, 64U, 0U, 1U);
+  passed &= matrix_case("ocean-64", builder.bytes, builder.size);
+
+  /* GS3 count refusals: 63 and 65 banks. */
+  {
+    uint16_t gs3_63[A64_CARTRIDGE_MAX_BANKS];
+    uint16_t gs3_65[A64_CARTRIDGE_MAX_BANKS + 1U];
+    size_t index;
+    for (index = 0U; index < A64_CARTRIDGE_MAX_BANKS; ++index) {
+      gs3_63[index] = (uint16_t)index;
+      gs3_65[index] = (uint16_t)index;
+    }
+    gs3_65[A64_CARTRIDGE_MAX_BANKS] = (uint16_t)A64_CARTRIDGE_MAX_BANKS;
+    build_gs3_banks(&builder, gs3_63, A64_CARTRIDGE_MAX_BANKS - 1U, 0U, 1U);
+    passed &= matrix_case("gs3-63", builder.bytes, builder.size);
+    build_gs3_banks(&builder, gs3_65, A64_CARTRIDGE_MAX_BANKS + 1U, 0U, 1U);
+    passed &= matrix_case("gs3-65", builder.bytes, builder.size);
+  }
+
+  /* Packet-level refusals: a wrong load, a wrong declared size, a wrong ROM
+   * type, a duplicate bank, a gapped sequence, a non-zero reserved byte and a
+   * trailing byte. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_chip_load(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                    UINT16_C(0x9000));
+  passed &= matrix_case("ocean-wrong-load", builder.bytes, builder.size);
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES,
+                             (uint32_t)MATRIX_CHIP_PACKET_BYTES + 1U);
+  passed &= matrix_case("ocean-wrong-declared-size", builder.bytes,
+                        builder.size);
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_chip_rom_type(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                        UINT16_C(1));
+  passed &= matrix_case("ocean-wrong-rom-type", builder.bytes, builder.size);
+  build_ocean_banks(&builder, ocean_duplicate, 4U, 0U, 1U);
+  passed &= matrix_case("ocean-duplicate", builder.bytes, builder.size);
+  build_ocean_banks(&builder, ocean_gap, 4U, 0U, 1U);
+  passed &= matrix_case("ocean-gap", builder.bytes, builder.size);
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_reserved_byte(&builder, 0U, 1U);
+  passed &= matrix_case("ocean-reserved-nonzero", builder.bytes, builder.size);
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_append_trailing(&builder, 0xAAU);
+  passed &= matrix_case("ocean-trailing-byte", builder.bytes, builder.size);
+
+  build_gs3(&builder, 0U, 1U);
+  crt_set_chip_load(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                    UINT16_C(0x9000));
+  passed &= matrix_case("gs3-wrong-load", builder.bytes, builder.size);
+  build_gs3(&builder, 0U, 1U);
+  crt_set_chip_rom_type(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                        UINT16_C(1));
+  passed &= matrix_case("gs3-wrong-rom-type", builder.bytes, builder.size);
+  build_gs3(&builder, 0U, 1U);
+  crt_set_reserved_byte(&builder, 0U, 1U);
+  passed &= matrix_case("gs3-reserved-nonzero", builder.bytes, builder.size);
+  build_gs3(&builder, 0U, 1U);
+  crt_append_trailing(&builder, 0xAAU);
+  passed &= matrix_case("gs3-trailing-byte", builder.bytes, builder.size);
+
+  /* Type-first dispatch for the two new arms: a type-5 or type-15 image
+   * declaring pair (0,1) is Ocean or GS3, not the 8 KiB route. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  passed &= type_first_ocean_pair_high("type5-(0,1)", builder.bytes,
+                                       builder.size);
+  build_gs3(&builder, 0U, 1U);
+  passed &= type_first_gs3_pair_high("type15-(0,1)", builder.bytes,
+                                     builder.size);
 
   return passed ? 0 : 1;
 }

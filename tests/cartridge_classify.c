@@ -124,6 +124,93 @@ static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
   return 1;
 }
 
+/* Mirror the decoder's Ocean acceptance: hardware type 5, zero reserved header
+ * bytes, an exact length of 64 + N * 8208 for N in {4, 8, 16}, and N
+ * contiguous ROM CHIP packets declaring banks 0..N-1 at $8000 with ROM type 0
+ * and an 8192-byte image. The 64-CHIP 512 KiB form and every other count are
+ * refused. This matcher owns its constants and helpers and never includes
+ * crt_decode.h, so the matrix compares two independent implementations. */
+static int ocean_shape_matches(const uint8_t *bytes, size_t size) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t count;
+  size_t index;
+  if (size < 64U || read_be16(bytes + 0x16U) != UINT16_C(5) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  if ((size - 64U) % chip != 0U) {
+    return 0;
+  }
+  count = (size - 64U) / chip;
+  if (count != 4U && count != 8U && count != 16U) {
+    return 0;
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = 64U;
+  for (index = 0U; index < count; ++index) {
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if (memcmp(bytes + offset, chip_signature, sizeof(chip_signature)) != 0 ||
+        read_be32(bytes + offset + 4U) != (uint32_t)chip ||
+        read_be16(bytes + offset + 8U) != 0U ||
+        (size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
+        read_be16(bytes + offset + 12U) != UINT16_C(0x8000) ||
+        read_be16(bytes + offset + 14U) != (uint16_t)A64_ROML_ROM_BYTES) {
+      return 0;
+    }
+    seen[bank] = 1U;
+    offset += chip;
+  }
+  for (index = 0U; index < count; ++index) {
+    if (seen[index] == 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Mirror the decoder's GS3 acceptance: hardware type 15, zero reserved header
+ * bytes, an exact length of 64 + 64 * 8208, and 64 contiguous ROM CHIP packets
+ * declaring banks 0..63 at $8000 with ROM type 0 and an 8192-byte image. Every
+ * other count and every malformed packet is refused. */
+static int gs3_shape_matches(const uint8_t *bytes, size_t size) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t index;
+  if (size < 64U || read_be16(bytes + 0x16U) != UINT16_C(15) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  if ((size - 64U) % chip != 0U || (size - 64U) / chip != A64_CARTRIDGE_MAX_BANKS) {
+    return 0;
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = 64U;
+  for (index = 0U; index < A64_CARTRIDGE_MAX_BANKS; ++index) {
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if (memcmp(bytes + offset, chip_signature, sizeof(chip_signature)) != 0 ||
+        read_be32(bytes + offset + 4U) != (uint32_t)chip ||
+        read_be16(bytes + offset + 8U) != 0U ||
+        (size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
+        read_be16(bytes + offset + 12U) != UINT16_C(0x8000) ||
+        read_be16(bytes + offset + 14U) != (uint16_t)A64_ROML_ROM_BYTES) {
+      return 0;
+    }
+    seen[bank] = 1U;
+    offset += chip;
+  }
+  for (index = 0U; index < A64_CARTRIDGE_MAX_BANKS; ++index) {
+    if (seen[index] == 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 /* Classify a cartridge from its raw header, never from the core log or a
  * child, so a killed child cannot erase or forge the layout. The order matches
  * the decoder's precedence. */
@@ -141,6 +228,13 @@ const char *a64_classify_crt_bytes(const uint8_t *bytes, size_t size) {
       tag = "refused-version";
     } else if (read_be16(bytes + 0x16U) == UINT16_C(19)) {
       tag = magic_desk_shape_matches(bytes, size) ? "magic-desk" : "refused-chip";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(5)) {
+      /* Hardware type 5 selects Ocean before the EXROM/GAME pair, matching
+       * the decoder; every other type-5 shape is a refused chip. */
+      tag = ocean_shape_matches(bytes, size) ? "ocean" : "refused-chip";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(15)) {
+      /* Hardware type 15 selects GS3 before the EXROM/GAME pair. */
+      tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";
     } else if (exrom == 1U && game == 0U) {
       if (read_be16(bytes + 0x16U) != 0U) {
         tag = "bank-switched";
