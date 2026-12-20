@@ -679,6 +679,13 @@ static int descriptor(void) {
     goto done;
   }
   malformed = ocean_image;
+  malformed.descriptor.select = A64_CARTRIDGE_SELECT_NONE;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "MAPPER_DESCRIPTOR_SELECT_NONE_REFUSED")) {
+    goto done;
+  }
+  malformed = ocean_image;
   malformed.descriptor.select = A64_CARTRIDGE_SELECT_ADDRESS_BIT;
   malformed.descriptor.select_bit = 16U;
   if (!expect_descriptor_refusal(

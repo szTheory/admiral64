@@ -1463,6 +1463,12 @@ static int validate_cartridge_descriptor(const a64_cartridge_image *image) {
   if (descriptor->roml_size_bytes != image->roml.size_bytes) {
     return 0;
   }
+  if (descriptor->select == A64_CARTRIDGE_SELECT_NONE) {
+    /* A banked descriptor must declare how a latch selects a bank; without a
+     * rule the runtime would silently apply the mask, a rule the descriptor
+     * never named. */
+    return 0;
+  }
   if (descriptor->select == A64_CARTRIDGE_SELECT_ADDRESS_BIT &&
       descriptor->select_bit >= 16U) {
     return 0;
