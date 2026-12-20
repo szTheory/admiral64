@@ -128,7 +128,9 @@ typedef struct a64_cartridge_gate {
   uint8_t charen;
 } a64_cartridge_gate;
 
-/* Selectors a64_machine_reset clears for a banked layout. */
+/* Coherence declarations, validated at boot, not control bits: reset clears
+ * every banked selector unconditionally. RESET_BANK is required for every
+ * banked layout; RESET_ROMH declares the selected-ROMH window. */
 #define A64_CARTRIDGE_RESET_BANK UINT8_C(1)
 #define A64_CARTRIDGE_RESET_ROMH UINT8_C(2)
 
@@ -279,18 +281,22 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
 /* Qualify a borrowed cartridge image by booting the KERNAL from reset and
  * observing its dispatch via the cartridge cold vector. The described spans
  * are borrowed for the call and copied on success; a 16 KiB image keeps its
- * own copy of both ROML and ROMH across resets. Both spans must be exactly
- * A64_ROML_ROM_BYTES and A64_ROMH_ROM_BYTES, and the 8 KiB layout must carry
- * an empty ROMH view; any other shape is refused as a bad cartridge before a
- * candidate is created. A Magic Desk image carries an ordered banks array of
- * bank_count 8 KiB views; bank_count is between 1 and A64_CARTRIDGE_MAX_BANKS,
- * every bank view must be non-NULL and exactly A64_ROML_ROM_BYTES, and a
- * banked image keeps its banks across reset. The stored EXROM/GAME pair must
- * match the layout. A banked layout must carry a descriptor that names its
- * latch, window, pair, ROML size, bank-select rule and reset selectors; a
- * contradictory descriptor is refused as A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR
- * before a candidate exists. Success replaces the machine. Failure leaves the
- * previously owned machine and its state intact. */
+ * own copy of both ROML and ROMH across resets. Sizes are per layout: the
+ * existing routes and the Ocean, GS3 and Dinamic banked routes take a ROML of
+ * exactly A64_ROML_ROM_BYTES, the Zaxxon banked route takes a 4096-byte ROML,
+ * and the 16 KiB and Ultimax routes take a ROMH of exactly
+ * A64_ROMH_ROM_BYTES. The 8 KiB and Magic Desk routes and every banked route
+ * carry an empty ROMH view; any other shape is refused as a bad cartridge
+ * before a candidate is created. A Magic Desk image carries an ordered banks
+ * array of bank_count 8 KiB views; bank_count is between 1 and
+ * A64_CARTRIDGE_MAX_BANKS, every bank view must be non-NULL and exactly
+ * A64_ROML_ROM_BYTES, and a banked image keeps its banks across reset. The
+ * stored EXROM/GAME pair must match the layout. A banked layout must carry a
+ * descriptor that names its latch, window, pair, ROML size, bank-select rule
+ * and reset selectors; a contradictory descriptor is refused as
+ * A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR before a candidate exists. Success
+ * replaces the machine. Failure leaves the previously owned machine and its
+ * state intact. */
 a64_status a64_machine_boot_cartridge_image(
     a64_machine **owned_machine, const a64_firmware_set *firmware,
     const a64_cartridge_image *image,
