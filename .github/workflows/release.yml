@@ -287,6 +287,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Check the publication switch
+        env:
+          SWITCH: ${{ vars.RELEASE_AUTOPUBLISH }}
+        run: |
+          set -eu
+          [ "${SWITCH:-true}" = "true" ] ||
+            { echo "publication paused by RELEASE_AUTOPUBLISH" >&2; exit 1; }
       - name: Download the release assets
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:

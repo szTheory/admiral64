@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    tags: ["*"]
+    tags: ["v*.*.*", "rc-*", "rehearsal-*"]
   pull_request:
     paths: [.github/workflows/platforms.yml]
 

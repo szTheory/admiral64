@@ -3,13 +3,13 @@ name: Public history
 on:
   push:
     branches: [main]
-    tags: ["*"]
+    tags: ["v*.*.*", "rc-*", "rehearsal-*"]
   pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: public-history-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: public-history-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -58,11 +58,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/docker-layers
           key: builder-layers-${{ hashFiles('tools/libretro-builder/Dockerfile', 'tools/c64gs/Dockerfile') }}
+          restore-keys: builder-layers-
       - name: Prepare the release candidate
         shell: bash
         env:
           A64_DOCKER_CACHE_DIR: ${{ runner.temp }}/docker-layers
         run: |
+          mkdir -p "$RUNNER_TEMP/docker-layers"
           started=$(date +%s)
           tools/prepare-release.sh | tee "$RUNNER_TEMP/prepare.log"
           elapsed=$(( $(date +%s) - started ))
@@ -128,6 +130,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/docker-layers
           key: vice-evidence-layers-${{ hashFiles('tools/vice-research/Dockerfile') }}
+          restore-keys: vice-evidence-layers-
       - name: Build the pinned VICE 3.9 evidence image
         shell: bash
         run: |
@@ -165,6 +168,10 @@ jobs:
         run: tools/check-public-tree.sh --history HEAD
       - name: Require one release version everywhere
         run: tools/check-version.sh
+      - name: Lint the shell tools
+        run: shellcheck -S warning tools/*.sh
+      - name: Check the workflow invariants
+        run: tools/check-workflows.sh
       - name: Check release install, rollback and refusal cases (every shard)
         run: tools/check-release-scripts.sh
       - name: Prove a failing, killed or missing case fails the shard run
