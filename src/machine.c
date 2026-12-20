@@ -1144,6 +1144,19 @@ static void cartridge_layout_exrom_game(a64_cartridge_layout layout,
       *exrom = UINT8_C(0);
       *game = UINT8_C(0);
       return;
+    case A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
+    case A64_CARTRIDGE_LAYOUT_GS3:
+    case A64_CARTRIDGE_LAYOUT_DINAMIC:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(1);
+      return;
+    case A64_CARTRIDGE_LAYOUT_ZAXXON:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
     default:
       *exrom = UINT8_C(0);
       *game = UINT8_C(0);
@@ -1161,6 +1174,22 @@ a64_cartridge_image a64_cartridge_image_initialize(
   image.romh = romh;
   image.banks = banks;
   image.bank_count = bank_count;
+  image.descriptor = (a64_cartridge_descriptor){0};
+  return image;
+}
+
+a64_cartridge_image a64_cartridge_image_initialize_banked(
+    a64_cartridge_layout layout, a64_rom_view roml, const a64_rom_view *banks,
+    size_t bank_count, const a64_cartridge_descriptor *descriptor) {
+  a64_cartridge_image image;
+  image.layout = layout;
+  cartridge_layout_exrom_game(layout, &image.exrom, &image.game);
+  image.roml = roml;
+  image.romh = (a64_rom_view){NULL, 0U};
+  image.banks = banks;
+  image.bank_count = bank_count;
+  image.descriptor = descriptor != NULL ? *descriptor
+                                        : (a64_cartridge_descriptor){0};
   return image;
 }
 
@@ -1177,6 +1206,175 @@ static a64_status refuse_cartridge_image(
   return A64_INVALID_ARGUMENT;
 }
 
+static int cartridge_layout_is_banked(a64_cartridge_layout layout) {
+  return layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 ||
+         layout == A64_CARTRIDGE_LAYOUT_GS3 ||
+         layout == A64_CARTRIDGE_LAYOUT_DINAMIC ||
+         layout == A64_CARTRIDGE_LAYOUT_ZAXXON;
+}
+
+static int descriptor_is_all_none(const a64_cartridge_descriptor *descriptor) {
+  return descriptor->latch_trigger == A64_CARTRIDGE_LATCH_NONE &&
+         descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_NONE &&
+         descriptor->latch_first == 0U && descriptor->latch_last == 0U &&
+         descriptor->window == A64_CARTRIDGE_WINDOW_NONE &&
+         descriptor->roml_gate.loram == 0U &&
+         descriptor->roml_gate.hiram == 0U &&
+         descriptor->roml_gate.charen == 0U &&
+         descriptor->romh_gate.loram == 0U &&
+         descriptor->romh_gate.hiram == 0U &&
+         descriptor->romh_gate.charen == 0U && descriptor->exrom == 0U &&
+         descriptor->game == 0U && descriptor->roml_size_bytes == 0U &&
+         descriptor->select == A64_CARTRIDGE_SELECT_NONE &&
+         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U;
+}
+
+static int descriptor_gate_matches(const a64_cartridge_gate *gate,
+                                   uint8_t loram, uint8_t hiram,
+                                   uint8_t charen) {
+  return gate->loram == loram && gate->hiram == hiram &&
+         gate->charen == charen;
+}
+
+static int descriptor_enums_are_declared(
+    const a64_cartridge_descriptor *descriptor) {
+  switch (descriptor->latch_trigger) {
+    case A64_CARTRIDGE_LATCH_NONE:
+    case A64_CARTRIDGE_LATCH_WRITE_VALUE:
+    case A64_CARTRIDGE_LATCH_WRITE_ADDRESS:
+    case A64_CARTRIDGE_LATCH_READ_ADDRESS:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->latch_space) {
+    case A64_CARTRIDGE_LATCH_SPACE_NONE:
+    case A64_CARTRIDGE_LATCH_SPACE_IO1:
+    case A64_CARTRIDGE_LATCH_SPACE_ROML:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->window) {
+    case A64_CARTRIDGE_WINDOW_NONE:
+    case A64_CARTRIDGE_WINDOW_ROML_ONLY:
+    case A64_CARTRIDGE_WINDOW_ROML_ROMH_MIRROR:
+    case A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->select) {
+    case A64_CARTRIDGE_SELECT_NONE:
+    case A64_CARTRIDGE_SELECT_MASK:
+    case A64_CARTRIDGE_SELECT_ADDRESS_BIT:
+      break;
+    default:
+      return 0;
+  }
+  return 1;
+}
+
+/* Validate a banked-mapper descriptor against its layout, spans and banks
+ * before a candidate machine exists. A contradictory descriptor is refused by
+ * name rather than mapping a wrong bank or over-reading a span. */
+static int validate_cartridge_descriptor(const a64_cartridge_image *image) {
+  const a64_cartridge_descriptor *descriptor = &image->descriptor;
+  uint8_t expected_exrom;
+  uint8_t expected_game;
+  size_t bank;
+
+  if (!cartridge_layout_is_banked(image->layout)) {
+    /* The four existing layouts must stay on an inert descriptor, so a
+     * zero-initialized image can never enter the banked path. */
+    return descriptor_is_all_none(descriptor);
+  }
+  if (descriptor_is_all_none(descriptor) ||
+      !descriptor_enums_are_declared(descriptor)) {
+    return 0;
+  }
+  if (descriptor->latch_trigger == A64_CARTRIDGE_LATCH_NONE ||
+      descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_NONE ||
+      descriptor->latch_first > descriptor->latch_last) {
+    return 0;
+  }
+  if (descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_IO1) {
+    if (descriptor->latch_first < UINT16_C(0xDE00) ||
+        descriptor->latch_last > UINT16_C(0xDFFF)) {
+      return 0;
+    }
+  } else if (descriptor->latch_first < UINT16_C(0x8000) ||
+             descriptor->latch_last > UINT16_C(0x9FFF)) {
+    return 0;
+  }
+  if ((descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_VALUE ||
+       descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_ADDRESS) &&
+      descriptor->latch_space != A64_CARTRIDGE_LATCH_SPACE_IO1) {
+    return 0;
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_NONE) {
+    return 0;
+  }
+  if (!descriptor_gate_matches(&descriptor->roml_gate, UINT8_C(1),
+                               UINT8_C(1), UINT8_C(0))) {
+    return 0;
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_ROML_ONLY) {
+    if (!descriptor_gate_matches(&descriptor->romh_gate, UINT8_C(0),
+                                 UINT8_C(0), UINT8_C(0)) ||
+        (descriptor->reset_selectors & A64_CARTRIDGE_RESET_ROMH) != 0U) {
+      return 0;
+    }
+  } else if (!descriptor_gate_matches(&descriptor->romh_gate, UINT8_C(0),
+                                      UINT8_C(1), UINT8_C(0))) {
+    return 0;
+  }
+  if (descriptor->roml_size_bytes != UINT16_C(4096) &&
+      descriptor->roml_size_bytes != UINT16_C(8192)) {
+    return 0;
+  }
+  if (descriptor->roml_size_bytes != image->roml.size_bytes) {
+    return 0;
+  }
+  if (descriptor->select == A64_CARTRIDGE_SELECT_ADDRESS_BIT &&
+      descriptor->select_bit >= 16U) {
+    return 0;
+  }
+  if ((descriptor->reset_selectors & A64_CARTRIDGE_RESET_BANK) == 0U ||
+      (descriptor->reset_selectors &
+       (uint8_t)~(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH)) !=
+          0U) {
+    return 0;
+  }
+  if ((descriptor->reset_selectors & A64_CARTRIDGE_RESET_ROMH) != 0U &&
+      descriptor->window != A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    return 0;
+  }
+  cartridge_layout_exrom_game(image->layout, &expected_exrom, &expected_game);
+  if (descriptor->exrom != expected_exrom ||
+      descriptor->game != expected_game || image->exrom != descriptor->exrom ||
+      image->game != descriptor->game) {
+    return 0;
+  }
+  if (image->bank_count < 1U ||
+      image->bank_count > A64_CARTRIDGE_MAX_BANKS || image->banks == NULL) {
+    return 0;
+  }
+  for (bank = 0U; bank < image->bank_count; ++bank) {
+    if (image->banks[bank].data == NULL ||
+        image->banks[bank].size_bytes != A64_ROML_ROM_BYTES) {
+      return 0;
+    }
+  }
+  if (image->romh.data != NULL || image->romh.size_bytes != 0U) {
+    return 0;
+  }
+  if (image->layout == A64_CARTRIDGE_LAYOUT_ZAXXON) {
+    return descriptor->roml_size_bytes == UINT16_C(4096);
+  }
+  return descriptor->roml_size_bytes == UINT16_C(8192);
+}
+
 a64_status a64_machine_boot_cartridge_image(
     a64_machine **owned_machine, const a64_firmware_set *firmware,
     const a64_cartridge_image *image,
@@ -1191,6 +1389,10 @@ a64_status a64_machine_boot_cartridge_image(
   a64_status status;
   if (image == NULL) {
     return refuse_cartridge_image(out_diagnostic, A64_FIRMWARE_ISSUE_MISSING);
+  }
+  if (!validate_cartridge_descriptor(image)) {
+    return refuse_cartridge_image(out_diagnostic,
+                                  A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR);
   }
   const int ultimax = image->layout == A64_CARTRIDGE_LAYOUT_ULTIMAX;
   if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
@@ -1218,6 +1420,10 @@ a64_status a64_machine_boot_cartridge_image(
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
+  } else if (cartridge_layout_is_banked(image->layout)) {
+    /* The descriptor validator above already enforced the bank count, every
+     * bank view and the empty ROMH view, so this arm only admits the layout
+     * past the unknown-layout refusal below. */
   } else if (ultimax) {
     /* An Ultimax image has no CBM80 contract, so this arm is the only check
      * between a NULL or short ROML/ROMH view and the unconditional copy in

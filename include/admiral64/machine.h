@@ -76,7 +76,10 @@ typedef enum a64_firmware_issue {
   A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT,
   /* The ROMH reset vector of an Ultimax image is outside cartridge ROM:
    * neither ROML ($8000-$9FFF) nor ROMH ($E000-$FFFF). */
-  A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR
+  A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR,
+  /* A banked-mapper descriptor contradicts the layout, spans or banks it
+   * describes. Refused before a candidate machine exists. */
+  A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR
 } a64_firmware_issue;
 
 typedef struct a64_firmware_diagnostic {
@@ -84,16 +87,82 @@ typedef struct a64_firmware_diagnostic {
   a64_firmware_issue issue;
 } a64_firmware_diagnostic;
 
+/* A banked-mapper descriptor names how a mapper latches a bank, where the
+ * latch is visible, which window answers, the mapper's own EXROM/GAME pair,
+ * the ROML size, the bank-select rule and the reset selectors. Every enum has
+ * an explicit NONE = 0 so a zeroed descriptor is inert and an existing layout
+ * cannot accidentally look banked. */
+typedef enum a64_cartridge_latch_trigger {
+  A64_CARTRIDGE_LATCH_NONE = 0,
+  A64_CARTRIDGE_LATCH_WRITE_VALUE,   /* Ocean: the written value selects */
+  A64_CARTRIDGE_LATCH_WRITE_ADDRESS, /* GS3: the written address selects */
+  A64_CARTRIDGE_LATCH_READ_ADDRESS   /* Dinamic / Zaxxon: the read address */
+} a64_cartridge_latch_trigger;
+
+typedef enum a64_cartridge_latch_space {
+  A64_CARTRIDGE_LATCH_SPACE_NONE = 0,
+  A64_CARTRIDGE_LATCH_SPACE_IO1, /* $DE00-$DFFF */
+  A64_CARTRIDGE_LATCH_SPACE_ROML /* $8000-$9FFF */
+} a64_cartridge_latch_space;
+
+typedef enum a64_cartridge_bank_window {
+  A64_CARTRIDGE_WINDOW_NONE = 0,
+  A64_CARTRIDGE_WINDOW_ROML_ONLY, /* GS3, Dinamic: $8000 only */
+  A64_CARTRIDGE_WINDOW_ROML_ROMH_MIRROR, /* Ocean: the same bank at both */
+  A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH /* Zaxxon */
+} a64_cartridge_bank_window;
+
+typedef enum a64_cartridge_bank_select {
+  A64_CARTRIDGE_SELECT_NONE = 0,
+  A64_CARTRIDGE_SELECT_MASK,       /* source & bank mask */
+  A64_CARTRIDGE_SELECT_ADDRESS_BIT /* (address >> select_bit) & 1 */
+} a64_cartridge_bank_select;
+
+/* Each flag is a required-high requirement: 1 means the window requires that
+ * $01 bit set and 0 means the bit is a don't-care. The canonical ROML gate is
+ * {1, 1, 0} (LORAM and HIRAM high, CHAREN ignored); the canonical ROMH gate is
+ * {0, 1, 0} (HIRAM high only). */
+typedef struct a64_cartridge_gate {
+  uint8_t loram;
+  uint8_t hiram;
+  uint8_t charen;
+} a64_cartridge_gate;
+
+/* Selectors a64_machine_reset clears for a banked layout. */
+#define A64_CARTRIDGE_RESET_BANK UINT8_C(1)
+#define A64_CARTRIDGE_RESET_ROMH UINT8_C(2)
+
+typedef struct a64_cartridge_descriptor {
+  a64_cartridge_latch_trigger latch_trigger;
+  a64_cartridge_latch_space latch_space;
+  uint16_t latch_first; /* inclusive */
+  uint16_t latch_last;  /* inclusive */
+  a64_cartridge_bank_window window;
+  a64_cartridge_gate roml_gate;
+  a64_cartridge_gate romh_gate;
+  uint8_t exrom; /* the mapper's own pair; the single source */
+  uint8_t game;
+  uint16_t roml_size_bytes; /* 4096 or 8192 */
+  a64_cartridge_bank_select select;
+  uint8_t select_bit;      /* used by ADDRESS_BIT; Zaxxon = 12 */
+  uint8_t reset_selectors; /* A64_CARTRIDGE_RESET_* bits */
+} a64_cartridge_descriptor;
+
 /* Cartridge layouts the machine accepts. The layout implies the EXROM/GAME
  * pair: EXROM low and GAME high for the 8 KiB route, both low for the 16 KiB
  * route, EXROM high and GAME low for Ultimax, and both low for Magic Desk.
  * Magic Desk shares the 16 KiB pair; hardware type 19, not the pair,
- * distinguishes it. */
+ * distinguishes it. The four banked layouts carry a descriptor that names
+ * their latch, window and pair. */
 typedef enum a64_cartridge_layout {
   A64_CARTRIDGE_LAYOUT_ROML_8K = 0,
   A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
   A64_CARTRIDGE_LAYOUT_ULTIMAX,
-  A64_CARTRIDGE_LAYOUT_MAGIC_DESK
+  A64_CARTRIDGE_LAYOUT_MAGIC_DESK,
+  A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1,
+  A64_CARTRIDGE_LAYOUT_GS3,
+  A64_CARTRIDGE_LAYOUT_DINAMIC,
+  A64_CARTRIDGE_LAYOUT_ZAXXON
 } a64_cartridge_layout;
 
 /* Cartridge views are caller-owned and remain borrowed for the call only. */
@@ -111,6 +180,9 @@ typedef struct a64_cartridge_image {
   /* Caller-owned, ordered by bank number, and borrowed for the call only. */
   const a64_rom_view *banks;
   size_t bank_count;
+  /* The four existing layouts keep an all-NONE descriptor; the banked
+   * initializer sets it. Boot validates it before a candidate exists. */
+  a64_cartridge_descriptor descriptor;
 } a64_cartridge_image;
 
 /* Build an image whose EXROM/GAME pair is derived from the layout in one
@@ -120,6 +192,15 @@ typedef struct a64_cartridge_image {
 a64_cartridge_image a64_cartridge_image_initialize(
     a64_cartridge_layout layout, a64_rom_view roml, a64_rom_view romh,
     const a64_rom_view *banks, size_t bank_count);
+
+/* Build a banked-mapper image. The descriptor is copied as supplied and the
+ * EXROM/GAME pair is derived from the layout; the ROMH view is always empty.
+ * Boot validates the descriptor against the layout, spans and banks before a
+ * candidate exists, refusing a contradictory one as
+ * A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR. */
+a64_cartridge_image a64_cartridge_image_initialize_banked(
+    a64_cartridge_layout layout, a64_rom_view roml, const a64_rom_view *banks,
+    size_t bank_count, const a64_cartridge_descriptor *descriptor);
 
 typedef enum a64_media_issue {
   A64_MEDIA_ISSUE_NONE = 0,
@@ -205,7 +286,10 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
  * bank_count 8 KiB views; bank_count is between 1 and A64_CARTRIDGE_MAX_BANKS,
  * every bank view must be non-NULL and exactly A64_ROML_ROM_BYTES, and a
  * banked image keeps its banks across reset. The stored EXROM/GAME pair must
- * match the layout. Success replaces the machine. Failure leaves the
+ * match the layout. A banked layout must carry a descriptor that names its
+ * latch, window, pair, ROML size, bank-select rule and reset selectors; a
+ * contradictory descriptor is refused as A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR
+ * before a candidate exists. Success replaces the machine. Failure leaves the
  * previously owned machine and its state intact. */
 a64_status a64_machine_boot_cartridge_image(
     a64_machine **owned_machine, const a64_firmware_set *firmware,

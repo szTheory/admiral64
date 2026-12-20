@@ -8,6 +8,7 @@
 
 #include "cartridge_classify.h"
 #include "crt_decode.h"
+#include "firmware_issue_names.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 
@@ -22,6 +23,111 @@ static int require(int condition, const char *description) {
     (void)fprintf(stderr, "FAIL: %s\n", description);
   }
   return condition;
+}
+
+static int descriptor_is_all_none(const a64_cartridge_descriptor *descriptor) {
+  return descriptor->latch_trigger == A64_CARTRIDGE_LATCH_NONE &&
+         descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_NONE &&
+         descriptor->latch_first == 0U && descriptor->latch_last == 0U &&
+         descriptor->window == A64_CARTRIDGE_WINDOW_NONE &&
+         descriptor->roml_gate.loram == 0U &&
+         descriptor->roml_gate.hiram == 0U &&
+         descriptor->roml_gate.charen == 0U &&
+         descriptor->romh_gate.loram == 0U &&
+         descriptor->romh_gate.hiram == 0U &&
+         descriptor->romh_gate.charen == 0U && descriptor->exrom == 0U &&
+         descriptor->game == 0U && descriptor->roml_size_bytes == 0U &&
+         descriptor->select == A64_CARTRIDGE_SELECT_NONE &&
+         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U;
+}
+
+static a64_cartridge_descriptor ocean_descriptor(void) {
+  a64_cartridge_descriptor descriptor = {0};
+  descriptor.latch_trigger = A64_CARTRIDGE_LATCH_WRITE_VALUE;
+  descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+  descriptor.latch_first = UINT16_C(0xDE00);
+  descriptor.latch_last = UINT16_C(0xDEFF);
+  descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ROMH_MIRROR;
+  descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+  descriptor.romh_gate = (a64_cartridge_gate){0U, 1U, 0U};
+  descriptor.exrom = 0U;
+  descriptor.game = 0U;
+  descriptor.roml_size_bytes = UINT16_C(8192);
+  descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+  descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+  return descriptor;
+}
+
+static a64_cartridge_descriptor gs3_descriptor(void) {
+  a64_cartridge_descriptor descriptor = {0};
+  descriptor.latch_trigger = A64_CARTRIDGE_LATCH_WRITE_ADDRESS;
+  descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+  descriptor.latch_first = UINT16_C(0xDE00);
+  descriptor.latch_last = UINT16_C(0xDEFF);
+  descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ONLY;
+  descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+  descriptor.romh_gate = (a64_cartridge_gate){0U, 0U, 0U};
+  descriptor.exrom = 0U;
+  descriptor.game = 1U;
+  descriptor.roml_size_bytes = UINT16_C(8192);
+  descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+  descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+  return descriptor;
+}
+
+static a64_cartridge_descriptor dinamic_descriptor(void) {
+  a64_cartridge_descriptor descriptor = {0};
+  descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
+  descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+  descriptor.latch_first = UINT16_C(0xDE00);
+  descriptor.latch_last = UINT16_C(0xDE0F);
+  descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ONLY;
+  descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+  descriptor.romh_gate = (a64_cartridge_gate){0U, 0U, 0U};
+  descriptor.exrom = 0U;
+  descriptor.game = 1U;
+  descriptor.roml_size_bytes = UINT16_C(8192);
+  descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+  descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+  return descriptor;
+}
+
+static a64_cartridge_descriptor zaxxon_descriptor(void) {
+  a64_cartridge_descriptor descriptor = {0};
+  descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
+  descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_ROML;
+  descriptor.latch_first = UINT16_C(0x8000);
+  descriptor.latch_last = UINT16_C(0x9FFF);
+  descriptor.window = A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH;
+  descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+  descriptor.romh_gate = (a64_cartridge_gate){0U, 1U, 0U};
+  descriptor.exrom = 0U;
+  descriptor.game = 0U;
+  descriptor.roml_size_bytes = UINT16_C(4096);
+  descriptor.select = A64_CARTRIDGE_SELECT_ADDRESS_BIT;
+  descriptor.select_bit = 12U;
+  descriptor.reset_selectors =
+      (uint8_t)(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH);
+  return descriptor;
+}
+
+static void mapper_roml_initialize(uint8_t *roml, size_t size) {
+  memset(roml, 0, size);
+  if (size < 12U) {
+    return;
+  }
+  roml[0U] = 0x09U; /* cold vector -> $8009 */
+  roml[1U] = 0x80U;
+  roml[2U] = 0x09U; /* warm vector */
+  roml[3U] = 0x80U;
+  roml[4U] = 0xC3U; /* CBM80 */
+  roml[5U] = 0xC2U;
+  roml[6U] = 0xCDU;
+  roml[7U] = 0x38U;
+  roml[8U] = 0x30U;
+  roml[9U] = 0x4CU; /* JMP $8009 */
+  roml[10U] = 0x09U;
+  roml[11U] = 0x80U;
 }
 
 static void put_be16(uint8_t *out, uint16_t value) {
@@ -134,10 +240,128 @@ done:
   return passed;
 }
 
+static int contract(void) {
+  static const a64_cartridge_layout existing_layouts[] = {
+      A64_CARTRIDGE_LAYOUT_ROML_8K, A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+      A64_CARTRIDGE_LAYOUT_ULTIMAX, A64_CARTRIDGE_LAYOUT_MAGIC_DESK};
+  const a64_cartridge_descriptor zero = {0};
+  a64_cartridge_descriptor ocean = ocean_descriptor();
+  a64_cartridge_descriptor gs3 = gs3_descriptor();
+  a64_cartridge_descriptor dinamic = dinamic_descriptor();
+  a64_cartridge_descriptor zaxxon = zaxxon_descriptor();
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t romh[A64_ROMH_ROM_BYTES];
+  uint8_t bank_bytes[A64_ROML_ROM_BYTES];
+  a64_rom_view banks[1];
+  a64_cartridge_image image;
+  size_t index;
+
+  mapper_roml_initialize(roml, sizeof(roml));
+  memset(romh, 0, sizeof(romh));
+  memset(bank_bytes, 0, sizeof(bank_bytes));
+  banks[0] = (a64_rom_view){bank_bytes, A64_ROML_ROM_BYTES};
+  if (!require(descriptor_is_all_none(&zero),
+               "a zero-initialized descriptor has every field at NONE")) {
+    return 0;
+  }
+  for (index = 0U;
+       index < sizeof(existing_layouts) / sizeof(existing_layouts[0]);
+       ++index) {
+    image = a64_cartridge_image_initialize(
+        existing_layouts[index], (a64_rom_view){roml, sizeof(roml)},
+        (a64_rom_view){romh, sizeof(romh)}, NULL, 0U);
+    if (!require(descriptor_is_all_none(&image.descriptor),
+                 "the existing initializer leaves the descriptor all NONE")) {
+      return 0;
+    }
+  }
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      banks, 1U, &ocean);
+  if (!require(image.layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 &&
+                   image.exrom == 0U && image.game == 0U &&
+                   image.romh.data == NULL && image.romh.size_bytes == 0U &&
+                   image.banks == banks && image.bank_count == 1U,
+               "the banked initializer stores banks, an empty ROMH view and "
+               "the Ocean pair") ||
+      !require(image.descriptor.latch_trigger == ocean.latch_trigger &&
+                   image.descriptor.latch_space == ocean.latch_space &&
+                   image.descriptor.latch_first == ocean.latch_first &&
+                   image.descriptor.latch_last == ocean.latch_last &&
+                   image.descriptor.window == ocean.window &&
+                   image.descriptor.roml_size_bytes == ocean.roml_size_bytes &&
+                   image.descriptor.select == ocean.select &&
+                   image.descriptor.reset_selectors ==
+                       ocean.reset_selectors,
+               "the banked initializer stores the supplied descriptor")) {
+    return 0;
+  }
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_GS3, (a64_rom_view){roml, sizeof(roml)}, banks, 1U,
+      &gs3);
+  if (!require(image.exrom == 0U && image.game == 1U,
+               "the banked initializer derives the GS3 pair")) {
+    return 0;
+  }
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_DINAMIC, (a64_rom_view){roml, sizeof(roml)}, banks,
+      1U, &dinamic);
+  if (!require(image.exrom == 0U && image.game == 1U,
+               "the banked initializer derives the Dinamic pair")) {
+    return 0;
+  }
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml, sizeof(roml)}, banks,
+      1U, &zaxxon);
+  return require(image.exrom == 0U && image.game == 0U,
+                 "the banked initializer derives the Zaxxon pair");
+}
+
+static int issue_name(void) {
+  static const struct {
+    a64_firmware_issue issue;
+    const char *name;
+  } expected[] = {
+      {A64_FIRMWARE_ISSUE_MISSING, "missing"},
+      {A64_FIRMWARE_ISSUE_BAD_SIZE, "wrong size"},
+      {A64_FIRMWARE_ISSUE_ALLOCATION, "allocation failed"},
+      {A64_FIRMWARE_ISSUE_HALTED, "CPU halted during boot"},
+      {A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE, "READY screen was not visible"},
+      {A64_FIRMWARE_ISSUE_READY_TIMEOUT, "READY screen timed out"},
+      {A64_FIRMWARE_ISSUE_BAD_CARTRIDGE, "malformed cartridge ROM"},
+      {A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT,
+       "cartridge cold-start entry timed out"},
+      {A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR,
+       "Ultimax reset vector is outside cartridge ROM"},
+      {A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR,
+       "inconsistent banked-mapper descriptor"},
+  };
+  size_t index;
+
+  for (index = 0U; index < sizeof(expected) / sizeof(expected[0]); ++index) {
+    if (!require(strcmp(a64_firmware_issue_name(expected[index].issue),
+                        expected[index].name) == 0,
+                 "MAPPER_ISSUE_NAME")) {
+      return 0;
+    }
+  }
+  return require(
+      strcmp(a64_firmware_issue_name(A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR),
+             "inconsistent banked-mapper descriptor") == 0,
+      "MAPPER_ISSUE_NAME");
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
   }
-  (void)fprintf(stderr, "usage: native_mapper_test --tracer\n");
+  if (argc == 2 && strcmp(argv[1], "--contract") == 0) {
+    return contract() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--issue-name") == 0) {
+    return issue_name() ? 0 : 1;
+  }
+  (void)fprintf(stderr,
+                "usage: native_mapper_test --tracer|--contract|--issue-name\n");
   return 2;
 }

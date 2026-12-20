@@ -110,6 +110,14 @@ static const char *layout_name(a64_cartridge_layout layout) {
       return "ultimax";
     case A64_CARTRIDGE_LAYOUT_MAGIC_DESK:
       return "magic-desk";
+    case A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1:
+      return "ocean";
+    case A64_CARTRIDGE_LAYOUT_GS3:
+      return "gs3";
+    case A64_CARTRIDGE_LAYOUT_DINAMIC:
+      return "dinamic";
+    case A64_CARTRIDGE_LAYOUT_ZAXXON:
+      return "zaxxon";
   }
   return "unknown";
 }

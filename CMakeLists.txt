@@ -81,7 +81,8 @@ if(A64_BUILD_LIBRETRO)
   set_target_properties(admiral64_machine PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
   add_library(admiral64_libretro MODULE
-    integrations/libretro/admiral64_adapter.c)
+    integrations/libretro/admiral64_adapter.c
+    integrations/libretro/firmware_issue_names.c)
   target_include_directories(admiral64_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro")
   target_link_libraries(admiral64_libretro PRIVATE
@@ -241,12 +242,17 @@ if(BUILD_TESTING)
   # The end-to-end tracer links the extracted decoder directly, so it builds
   # and runs in the cheap preflight without the libretro core.
   add_executable(native_mapper_test tests/native_mapper.c
-    tests/cartridge_classify.c)
+    tests/cartridge_classify.c
+    integrations/libretro/firmware_issue_names.c)
   target_compile_options(native_mapper_test PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(native_mapper_test PRIVATE
     admiral64::machine admiral64_crt_decode)
   add_test(NAME native_mapper_tracer COMMAND native_mapper_test --tracer)
   set_tests_properties(native_mapper_tracer PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_issue_name COMMAND native_mapper_test --issue-name)
+  set_tests_properties(native_mapper_issue_name PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_contract COMMAND native_mapper_test --contract)
+  set_tests_properties(native_mapper_contract PROPERTIES TIMEOUT 10)
 
   # The differential matrix links the decoder and compiles the sweep's own
   # classifier source, so the two implementations are compared without either
