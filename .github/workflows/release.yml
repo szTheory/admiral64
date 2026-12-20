@@ -360,8 +360,13 @@ jobs:
                 { echo "$name is already uploaded with $existing, not $want" >&2; exit 1; }
               continue
             fi
-            gh api -X POST "repos/$REPO/releases/$ID/assets?name=$name" \
-              -H "Content-Type: application/octet-stream" --input "$name" >/dev/null
+            curl --fail --silent --show-error -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$name" \
+              "https://uploads.github.com/repos/$REPO/releases/$ID/assets?name=$name" \
+              >/dev/null
           done < assets.txt
       - name: Verify the uploaded assets and a flipped copy
         env:
