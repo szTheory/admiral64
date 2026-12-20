@@ -5,6 +5,8 @@
 # print counts, repo-relative names and digests, never an owner path or a retail
 # filename.
 set -eu
+LC_ALL=C
+export LC_ALL
 
 USAGE='usage: tools/capture-cartridge-decode.sh [--check]'
 if [ "$#" -gt 1 ]; then
