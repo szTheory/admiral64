@@ -253,6 +253,8 @@ if(BUILD_TESTING)
   set_tests_properties(native_mapper_issue_name PROPERTIES TIMEOUT 10)
   add_test(NAME native_mapper_contract COMMAND native_mapper_test --contract)
   set_tests_properties(native_mapper_contract PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_descriptor COMMAND native_mapper_test --descriptor)
+  set_tests_properties(native_mapper_descriptor PROPERTIES TIMEOUT 10)
 
   # The differential matrix links the decoder and compiles the sweep's own
   # classifier source, so the two implementations are compared without either

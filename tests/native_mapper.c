@@ -13,6 +13,7 @@
 #include "../src/machine_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MAPPER_CHIP_BYTES (16U + A64_ROML_ROM_BYTES)
@@ -351,6 +352,437 @@ static int issue_name(void) {
       "MAPPER_ISSUE_NAME");
 }
 
+/* Pointer-to-size table: the public deallocator callback is pointer-only, so
+ * the table is how the witness learns the freed byte count. Copied from
+ * tests/native_cartridge.c so the banked path uses the same witness. */
+#define COUNTING_ALLOCATOR_SLOTS 32U
+
+typedef struct counting_allocator {
+  void *pointers[COUNTING_ALLOCATOR_SLOTS];
+  size_t sizes[COUNTING_ALLOCATOR_SLOTS];
+  size_t outstanding_bytes;
+  size_t live_count;
+  size_t allocations;
+  size_t deallocations;
+  int unmatched_free;
+} counting_allocator;
+
+static void *counting_allocate(void *context, size_t bytes) {
+  counting_allocator *state = context;
+  void *pointer = malloc(bytes);
+  size_t slot;
+  if (pointer == NULL) {
+    return NULL;
+  }
+  for (slot = 0U; slot < COUNTING_ALLOCATOR_SLOTS; ++slot) {
+    if (state->pointers[slot] == NULL) {
+      break;
+    }
+  }
+  if (slot == COUNTING_ALLOCATOR_SLOTS) {
+    free(pointer);
+    return NULL;
+  }
+  state->pointers[slot] = pointer;
+  state->sizes[slot] = bytes;
+  state->outstanding_bytes += bytes;
+  ++state->live_count;
+  ++state->allocations;
+  return pointer;
+}
+
+static void counting_deallocate(void *context, void *allocation) {
+  counting_allocator *state = context;
+  size_t slot;
+  for (slot = 0U; slot < COUNTING_ALLOCATOR_SLOTS; ++slot) {
+    if (state->pointers[slot] == allocation) {
+      break;
+    }
+  }
+  if (slot == COUNTING_ALLOCATOR_SLOTS) {
+    state->unmatched_free = 1;
+    return;
+  }
+  state->outstanding_bytes -= state->sizes[slot];
+  state->pointers[slot] = NULL;
+  state->sizes[slot] = 0U;
+  --state->live_count;
+  ++state->deallocations;
+  free(allocation);
+}
+
+static int expect_descriptor_refusal(a64_machine **machine,
+                                     a64_machine *expected_machine,
+                                     uint64_t expected_cycles,
+                                     const a64_firmware_set *firmware,
+                                     const a64_cartridge_image *image,
+                                     const char *description) {
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  const a64_status status = a64_machine_boot_cartridge_image(
+      machine, firmware, image, &diagnostic);
+  return require(status == A64_INVALID_ARGUMENT &&
+                     diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR &&
+                     *machine == expected_machine &&
+                     a64_machine_guest_cycles(*machine) == expected_cycles,
+                 description);
+}
+
+static int banked_allocator_balanced(const a64_firmware_set *firmware,
+                                     const a64_cartridge_image *image,
+                                     const char *description) {
+  counting_allocator state = {0};
+  const a64_allocator allocator = {
+      .allocate = counting_allocate,
+      .deallocate = counting_deallocate,
+      .context = &state,
+  };
+  a64_machine *machine = NULL;
+  int passed = 0;
+
+  if (!require(a64_machine_create(&allocator, &machine) == A64_OK,
+               "the counting allocator creates a machine") ||
+      !require(a64_machine_boot_cartridge_image(&machine, firmware, image,
+                                                NULL) == A64_OK,
+               "the counting allocator boots a banked image")) {
+    a64_machine_destroy(&machine);
+    return 0;
+  }
+  a64_machine_destroy(&machine);
+  passed =
+      require(machine == NULL &&
+                  state.allocations == state.deallocations &&
+                  state.live_count == 0U && state.outstanding_bytes == 0U &&
+                  state.unmatched_free == 0,
+              description);
+  return passed;
+}
+
+/* Prove a refused descriptor allocates nothing: no candidate is created, and
+ * the live machine pointer and guest-cycle count are unchanged. */
+static int descriptor_refusal_allocates_nothing(
+    const a64_firmware_set *firmware, const a64_cartridge_image *valid,
+    const a64_cartridge_image *bad, const char *description) {
+  counting_allocator state = {0};
+  const a64_allocator allocator = {
+      .allocate = counting_allocate,
+      .deallocate = counting_deallocate,
+      .context = &state,
+  };
+  a64_machine *machine = NULL;
+  a64_machine *booted;
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  uint64_t cycles;
+  size_t allocations;
+  size_t deallocations;
+  int passed;
+
+  if (!require(a64_machine_create(&allocator, &machine) == A64_OK,
+               "the counting allocator creates a machine") ||
+      !require(a64_machine_boot_cartridge_image(&machine, firmware, valid,
+                                                &diagnostic) == A64_OK,
+               "the counting allocator boots a valid banked image")) {
+    a64_machine_destroy(&machine);
+    return 0;
+  }
+  booted = machine;
+  cycles = a64_machine_guest_cycles(machine);
+  allocations = state.allocations;
+  deallocations = state.deallocations;
+  passed = require(
+      a64_machine_boot_cartridge_image(&machine, firmware, bad, &diagnostic) ==
+                  A64_INVALID_ARGUMENT &&
+              diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR &&
+              machine == booted && a64_machine_guest_cycles(machine) == cycles &&
+              state.allocations == allocations &&
+              state.deallocations == deallocations,
+          description);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+static int descriptor(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t roml4[A64_ROML_ROM_BYTES];
+  uint8_t romh[A64_ROMH_ROM_BYTES];
+  uint8_t bank_bytes[4][A64_ROML_ROM_BYTES];
+  uint8_t over_cap_bytes[A64_ROML_ROM_BYTES];
+  a64_rom_view banks[4];
+  a64_rom_view null_banks[4];
+  a64_rom_view over_cap_banks[A64_CARTRIDGE_MAX_BANKS + 1U];
+  const a64_cartridge_descriptor ocean = ocean_descriptor();
+  const a64_cartridge_descriptor gs3 = gs3_descriptor();
+  const a64_cartridge_descriptor dinamic = dinamic_descriptor();
+  const a64_cartridge_descriptor zaxxon = zaxxon_descriptor();
+  a64_firmware_set firmware;
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  a64_cartridge_image image;
+  a64_cartridge_image ocean_image;
+  a64_cartridge_image gs3_image;
+  a64_cartridge_image malformed;
+  a64_machine *machine = NULL;
+  a64_machine *booted;
+  uint64_t cycles;
+  size_t index;
+  int passed = 0;
+
+  a64_cartridge_firmware_initialize(system, character);
+  firmware.basic = (a64_firmware_view){system, A64_BASIC_ROM_BYTES};
+  firmware.kernal =
+      (a64_firmware_view){system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  mapper_roml_initialize(roml, sizeof(roml));
+  memset(roml4, 0, sizeof(roml4));
+  mapper_roml_initialize(roml4, 4096U);
+  memset(romh, 0, sizeof(romh));
+  memset(over_cap_bytes, 0, sizeof(over_cap_bytes));
+  mapper_roml_initialize(over_cap_bytes, sizeof(over_cap_bytes));
+  for (index = 0U; index < 4U; ++index) {
+    memset(bank_bytes[index], 0, sizeof(bank_bytes[index]));
+    mapper_roml_initialize(bank_bytes[index], sizeof(bank_bytes[index]));
+    bank_bytes[index][0x100U] = (uint8_t)(0x10U + index);
+    banks[index] = (a64_rom_view){bank_bytes[index], A64_ROML_ROM_BYTES};
+  }
+  /* The boot view and bank 0 agree, as an assembled mapper image would. */
+  memcpy(bank_bytes[0], roml, sizeof(roml));
+  for (index = 0U; index < A64_CARTRIDGE_MAX_BANKS + 1U; ++index) {
+    over_cap_banks[index] = (a64_rom_view){over_cap_bytes, A64_ROML_ROM_BYTES};
+  }
+
+  ocean_image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      banks, 4U, &ocean);
+  gs3_image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_GS3, (a64_rom_view){roml, sizeof(roml)}, banks, 4U,
+      &gs3);
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_DINAMIC, (a64_rom_view){roml, sizeof(roml)}, banks,
+      4U, &dinamic);
+
+  if (!require(ocean_image.exrom == 0U && ocean_image.game == 0U,
+               "MAPPER_DESCRIPTOR_VALID_OCEAN") ||
+      !require(a64_machine_boot_cartridge_image(&machine, &firmware,
+                                                &ocean_image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_DESCRIPTOR_VALID_OCEAN") ||
+      !require(gs3_image.exrom == 0U && gs3_image.game == 1U,
+               "MAPPER_DESCRIPTOR_VALID_GS3") ||
+      !require(a64_machine_boot_cartridge_image(&machine, &firmware,
+                                                &gs3_image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_DESCRIPTOR_VALID_GS3") ||
+      !require(image.exrom == 0U && image.game == 1U,
+               "MAPPER_DESCRIPTOR_VALID_DINAMIC") ||
+      !require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_DESCRIPTOR_VALID_DINAMIC")) {
+    goto done;
+  }
+  /* The coherent Zaxxon image is built but deliberately not booted: plan
+   * 26-03 adds the 4 KiB plausibility check and mirrored boot view. */
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml4, 4096U}, banks, 4U,
+      &zaxxon);
+  if (!require(malformed.exrom == 0U && malformed.game == 0U &&
+                   malformed.roml.size_bytes == 4096U,
+               "a coherent Zaxxon descriptor builds a 4 KiB image")) {
+    goto done;
+  }
+  if (!banked_allocator_balanced(
+          &firmware, &ocean_image,
+          "destroy frees the bank block and ROML with nothing outstanding")) {
+    goto done;
+  }
+
+  booted = machine;
+  cycles = a64_machine_guest_cycles(machine);
+
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, banks, 4U);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_NONE_REFUSED")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize(
+      A64_CARTRIDGE_LAYOUT_ROML_8K, (a64_rom_view){roml, sizeof(roml)},
+      (a64_rom_view){NULL, 0U}, NULL, 0U);
+  malformed.descriptor = ocean;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a non-NONE descriptor on an existing layout is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.latch_first = UINT16_C(0xDF00);
+  malformed.descriptor.latch_last = UINT16_C(0xDE00);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_LATCH_RANGE_REFUSED")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.latch_last = UINT16_C(0xE000);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "an out-of-space latch range is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_ROML;
+  malformed.descriptor.latch_first = UINT16_C(0x8000);
+  malformed.descriptor.latch_last = UINT16_C(0x9FFF);
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a write trigger in ROML space is refused")) {
+    goto done;
+  }
+  malformed = gs3_image;
+  malformed.descriptor.reset_selectors =
+      (uint8_t)(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_GATE_REFUSED")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.romh_gate = (a64_cartridge_gate){0U, 0U, 0U};
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_GATE_REFUSED")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.roml_gate.charen = 1U;
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_GATE_REFUSED")) {
+    goto done;
+  }
+  malformed = gs3_image;
+  malformed.descriptor.romh_gate = (a64_cartridge_gate){0U, 1U, 0U};
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a ROML-only window with a ROMH gate is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.roml_size_bytes = UINT16_C(4096);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "a ROML size mismatch is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.select = A64_CARTRIDGE_SELECT_ADDRESS_BIT;
+  malformed.descriptor.select_bit = 16U;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "an address select bit outside the address is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.reset_selectors = 0U;
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a descriptor without RESET_BANK is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.reset_selectors =
+      (uint8_t)(A64_CARTRIDGE_RESET_BANK | 0x80U);
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "an undeclared reset selector is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.game = 1U;
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_PAIR_REFUSED")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.exrom = 1U;
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_PAIR_REFUSED")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      NULL, 0U, &ocean);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "a banked image with no banks is refused")) {
+    goto done;
+  }
+  memcpy(null_banks, banks, sizeof(banks));
+  null_banks[1].data = NULL;
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      null_banks, 4U, &ocean);
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a banked image with a NULL bank view is refused")) {
+    goto done;
+  }
+  null_banks[1] = banks[1];
+  null_banks[1].size_bytes = A64_ROML_ROM_BYTES - 1U;
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      null_banks, 4U, &ocean);
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a banked image with a short bank view is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.romh = (a64_rom_view){romh, A64_ROMH_ROM_BYTES};
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "a banked image with a ROMH view is refused")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_ZAXXON, (a64_rom_view){roml, sizeof(roml)}, banks,
+      4U, &zaxxon);
+  if (!expect_descriptor_refusal(
+          &machine, booted, cycles, &firmware, &malformed,
+          "a Zaxxon image with an 8 KiB ROML view is refused")) {
+    goto done;
+  }
+  malformed = ocean_image;
+  malformed.descriptor.window = (a64_cartridge_bank_window)99;
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "an undeclared window value is refused")) {
+    goto done;
+  }
+  malformed = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      over_cap_banks, A64_CARTRIDGE_MAX_BANKS + 1U, &ocean);
+  if (!expect_descriptor_refusal(&machine, booted, cycles, &firmware,
+                                 &malformed,
+                                 "MAPPER_DESCRIPTOR_BANK_CAP_REFUSED") ||
+      !descriptor_refusal_allocates_nothing(
+          &firmware, &ocean_image, &malformed,
+          "MAPPER_DESCRIPTOR_BANK_CAP_REFUSED")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
@@ -361,7 +793,11 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--issue-name") == 0) {
     return issue_name() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--descriptor") == 0) {
+    return descriptor() ? 0 : 1;
+  }
   (void)fprintf(stderr,
-                "usage: native_mapper_test --tracer|--contract|--issue-name\n");
+                "usage: native_mapper_test "
+                "--tracer|--contract|--issue-name|--descriptor\n");
   return 2;
 }
