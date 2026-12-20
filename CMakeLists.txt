@@ -54,7 +54,8 @@ target_include_directories(admiral64_crt_decode PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro"
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
-target_compile_options(admiral64_crt_decode PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(admiral64_crt_decode PRIVATE
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
 
 if(A64_BUILD_SDL3)
   find_package(SDL3 3.2 CONFIG REQUIRED)
@@ -244,7 +245,8 @@ if(BUILD_TESTING)
   add_executable(native_mapper_test tests/native_mapper.c
     tests/cartridge_classify.c
     integrations/libretro/firmware_issue_names.c)
-  target_compile_options(native_mapper_test PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(native_mapper_test PRIVATE
+    $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
   target_link_libraries(native_mapper_test PRIVATE
     admiral64::machine admiral64_crt_decode)
   add_test(NAME native_mapper_tracer COMMAND native_mapper_test --tracer)
@@ -270,7 +272,7 @@ if(BUILD_TESTING)
   add_executable(crt_decode_matrix_test tests/crt_decode_matrix.c
     tests/cartridge_classify.c)
   target_compile_options(crt_decode_matrix_test PRIVATE
-    -Wall -Wextra -Wpedantic)
+    $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
   target_link_libraries(crt_decode_matrix_test PRIVATE admiral64_crt_decode)
   add_test(NAME crt_decode_matrix COMMAND crt_decode_matrix_test)
   set_tests_properties(crt_decode_matrix PROPERTIES TIMEOUT 10)
