@@ -1,9 +1,11 @@
 #!/bin/sh
-# The inner-loop check, about 20 seconds: the public-tree check of the index,
-# the single release version,
-# lint at warning level over tools/*.sh, the CPU vector fixture digests, the
-# PAL gate, the timing mutation and the CPU mutations. It is a fast subset and not a substitute for
-# tools/check-release-scripts.sh or the hosted run.
+# The inner-loop check, roughly 35-50 seconds: the public-tree check of the
+# index, the single release version, the workflow checks, lint at warning level
+# over tools/*.sh, the CPU vector fixture digests, the PAL gate, the speed floor,
+# the timing mutation, the CPU mutations, the SID mutations and the mapper
+# preflight. The mapper preflight's temporary configure and build (about 15-30
+# seconds) dominates the added time. It is a fast subset and not a substitute
+# for tools/check-release-scripts.sh or the hosted run.
 set -eu
 
 if [ "$#" -ne 0 ]; then
@@ -53,6 +55,7 @@ step speed-floor tools/check-speed-floor.sh
 step timing-mutant tools/check-timing-mutant.sh
 step cpu-mutant tools/check-cpu-mutant.sh
 step sid-mutant tools/check-sid-mutant.sh
+step mapper-preflight tools/check-mapper-preflight.sh
 
 printf 'check-fast: ok in %ss (fast subset only, not a substitute for tools/check-release-scripts.sh and the hosted run)\n' \
   "$(( $(date +%s) - started ))"

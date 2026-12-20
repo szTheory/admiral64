@@ -32,11 +32,14 @@ Run the fast check while you work, and the full suite before you push:
 tools/check-fast.sh
 ```
 
-It takes about 20 seconds and runs six steps: the public-tree check of the
-index, `shellcheck -S warning` over `tools/*.sh`, the CPU vector fixture
-digests, the PAL gate, the timing mutation and the CPU mutations. It stops at the first failing step and refuses to run
-without `shellcheck` rather than skip the lint. It is not a substitute for
-`tools/check-release-scripts.sh` or the hosted run.
+It takes roughly 35-50 seconds and runs eleven steps: the public-tree check of
+the index, the single release version, the workflow checks,
+`shellcheck -S warning` over `tools/*.sh`, the CPU vector fixture digests, the
+PAL gate, the speed floor, the timing mutation, the CPU mutations, the SID
+mutations and the mapper preflight. The mapper preflight's temporary configure
+and build, about 15-30 seconds, dominates the added time. It stops at the first
+failing step and refuses to run without `shellcheck` rather than skip the lint.
+It is not a substitute for `tools/check-release-scripts.sh` or the hosted run.
 
 `tools/check-release-scripts.sh` runs its hermetic cases as parallel shards by
 default, each with its own scratch directory, and fails if any shard fails, is
