@@ -20,7 +20,7 @@ jobs:
   # anything but success fails it.
   ci-required:
     name: ci-required
-    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]
+    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native, mapper-gates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -155,6 +155,22 @@ jobs:
         shell: bash
         run: |
           A64_TEST_ROM_DIR="$A64_OPEN_ROMS_DIR" tools/check-cartridge-mutant.sh
+
+  # The sanitizer boundary and mapper mutation gates each configure and build
+  # their own temporary trees, so they run in a dedicated job rather than
+  # extending the already-packed pal-native step. check-fast.sh stays free of
+  # both for time.
+  mapper-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the ASan and UBSan boundary gate
+        run: tools/check-asan.sh
+      - name: Prove the mapper mutations fail at their named witnesses
+        run: tools/check-mapper-mutant.sh
 
   pal-native:
     runs-on: ubuntu-latest
