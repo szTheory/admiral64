@@ -46,6 +46,16 @@ target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
 
+# The CRT decoder is a pure bytes-to-spans translation unit. It is defined at
+# the top level so the differential matrix and the native tracer can link it
+# with -DA64_BUILD_LIBRETRO=OFF.
+add_library(admiral64_crt_decode STATIC integrations/libretro/crt_decode.c)
+target_include_directories(admiral64_crt_decode PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_compile_options(admiral64_crt_decode PRIVATE -Wall -Wextra -Wpedantic)
+
 if(A64_BUILD_SDL3)
   find_package(SDL3 3.2 CONFIG REQUIRED)
   add_library(admiral64_sdl3_frontend STATIC
@@ -74,7 +84,8 @@ if(A64_BUILD_LIBRETRO)
     integrations/libretro/admiral64_adapter.c)
   target_include_directories(admiral64_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro")
-  target_link_libraries(admiral64_libretro PRIVATE admiral64::machine)
+  target_link_libraries(admiral64_libretro PRIVATE
+    admiral64::machine admiral64_crt_decode)
   target_compile_definitions(admiral64_libretro PRIVATE A64_VERSION="${PROJECT_VERSION}")
   target_compile_definitions(admiral64_libretro PRIVATE _POSIX_C_SOURCE=200809L)
   target_compile_options(admiral64_libretro PRIVATE -Wall -Wextra -Wpedantic)
@@ -225,6 +236,15 @@ if(BUILD_TESTING)
     COMMAND native_cartridge_test --magic-desk
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
   set_tests_properties(native_cartridge_magic_desk PROPERTIES TIMEOUT 10)
+
+  # The end-to-end tracer links the extracted decoder directly, so it builds
+  # and runs in the cheap preflight without the libretro core.
+  add_executable(native_mapper_test tests/native_mapper.c)
+  target_compile_options(native_mapper_test PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(native_mapper_test PRIVATE
+    admiral64::machine admiral64_crt_decode)
+  add_test(NAME native_mapper_tracer COMMAND native_mapper_test --tracer)
+  set_tests_properties(native_mapper_tracer PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
