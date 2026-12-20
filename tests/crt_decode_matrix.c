@@ -237,6 +237,12 @@ static const char *decoder_reason_to_category(const char *reason) {
              "bank-switched cartridge hardware types are not supported") == 0) {
     return "bank-switched";
   }
+  /* The decoder reaches its Ultimax parser on the (1,0) pair before it names a
+   * non-zero hardware type; the classifier calls that same header
+   * bank-switched, so the two vocabularies must agree. */
+  if (strcmp(reason, "Ultimax mode requires hardware type 0") == 0) {
+    return "bank-switched";
+  }
   if (strcmp(reason,
              "normal 8 KiB mode requires EXROM low and GAME high") == 0) {
     return "refused-mode";
@@ -354,9 +360,10 @@ int main(void) {
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("trailing-byte", builder.bytes, builder.size);
 
-  /* Types 5, 15, 17 and 18 stay refused on both pair routes in Phase 26: the
-   * 8 KiB route names the type, the 16 KiB route names bank-switched, and the
-   * classifier tags both bank-switched. */
+  /* Types 5, 15, 17 and 18 stay refused on every pair route in Phase 26: the
+   * (0,1) route names the type, the (0,0) route names bank-switched, the (1,0)
+   * route refuses at the Ultimax parser, and the classifier tags all three
+   * bank-switched. */
   {
     size_t index;
     for (index = 0U; index < sizeof(banked_types) / sizeof(banked_types[0]);
@@ -368,6 +375,10 @@ int main(void) {
       passed &= matrix_case(name, builder.bytes, builder.size);
       build_8k(&builder, banked_types[index], 0U, 0U);
       (void)snprintf(name, sizeof(name), "type%u-(0,0)",
+                     (unsigned)banked_types[index]);
+      passed &= matrix_case(name, builder.bytes, builder.size);
+      build_8k(&builder, banked_types[index], 1U, 0U);
+      (void)snprintf(name, sizeof(name), "type%u-(1,0)",
                      (unsigned)banked_types[index]);
       passed &= matrix_case(name, builder.bytes, builder.size);
     }
