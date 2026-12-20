@@ -16,6 +16,8 @@
 #define MATRIX_HEADER_BYTES 64U
 #define MATRIX_CHIP_HEADER_BYTES 16U
 #define MATRIX_CHIP_PACKET_BYTES (MATRIX_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define MATRIX_16K_SINGLE_PACKET_BYTES \
+  (MATRIX_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
 #define MATRIX_MAX_BYTES (MATRIX_HEADER_BYTES + 4U * MATRIX_CHIP_PACKET_BYTES)
 
 /* A synthetic CRT under construction. The builder owns every header and CHIP
@@ -147,6 +149,42 @@ static void build_magic_desk(crt_builder *builder, const uint16_t *banks,
   crt_stamp_boot(builder);
 }
 
+/* A 16 KiB two-packet image: ROML at $8000 and ROMH at $A000. */
+static void build_16k_two(crt_builder *builder) {
+  crt_reset(builder);
+  crt_set_header(builder, 0U, 0U, 0U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x11U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0xA000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x22U);
+  crt_stamp_boot(builder);
+}
+
+/* A 16 KiB single-packet image: one CHIP declaring 16 + 16384 bytes. */
+static void build_16k_single(crt_builder *builder) {
+  crt_reset(builder);
+  crt_set_header(builder, 0U, 0U, 0U);
+  crt_add_chip(builder, (uint32_t)MATRIX_16K_SINGLE_PACKET_BYTES, 0U,
+               UINT16_C(0x8000), (uint16_t)(2U * A64_ROML_ROM_BYTES),
+               2U * A64_ROML_ROM_BYTES, 0x33U);
+  crt_stamp_boot(builder);
+}
+
+/* Ultimax: ROML at $8000 and ROMH at $E000. */
+static void build_ultimax(crt_builder *builder) {
+  crt_reset(builder);
+  crt_set_header(builder, 0U, 1U, 0U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x44U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0xE000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x55U);
+  crt_stamp_boot(builder);
+}
+
 /* A tag is a refusal when it names a refused-* category or the legacy
  * bank-switched string the sweep still reports. */
 static int tag_is_refusal(const char *tag) {
@@ -238,9 +276,34 @@ static int matrix_case(const char *name, const uint8_t *bytes, size_t size) {
   return 1;
 }
 
+/* The type arm must precede the EXROM/GAME pair: a type-19 image declaring
+ * (0,1) is Magic Desk even though the pair alone selects the 8 KiB route. */
+static int type_first_magic_desk_pair_high(const char *name,
+                                           const uint8_t *bytes, size_t size) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error != NULL || spans.layout != A64_CARTRIDGE_LAYOUT_MAGIC_DESK ||
+      strcmp(tag, "magic-desk") != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_TYPE_FIRST_MAGIC_DESK_PAIR_HIGH %s "
+                  "(decoder=%s layout=%s tag=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  layout_name(spans.layout), tag);
+    return 0;
+  }
+  return 1;
+}
+
 int main(void) {
   static const uint16_t banked_types[] = {5U, 15U, 17U, 18U};
+  static const uint16_t magic_two[] = {0U, 1U};
   static const uint16_t magic_three[] = {0U, 1U, 2U};
+  static const uint16_t magic_three_out_of_order[] = {2U, 0U, 1U};
+  static const uint16_t magic_four_out_of_order[] = {3U, 1U, 0U, 2U};
+  static const uint16_t magic_duplicate[] = {0U, 0U, 1U};
+  static const uint16_t magic_gap[] = {0U, 2U};
+  static const uint16_t magic_bank_64[] = {0U, 64U};
   crt_builder builder;
   int passed = 1;
 
@@ -310,10 +373,49 @@ int main(void) {
     }
   }
 
+  /* Every existing accepted layout. */
+  build_8k(&builder, 0U, 0U, 1U);
+  passed &= matrix_case("valid-8k", builder.bytes, builder.size);
+
+  build_16k_two(&builder);
+  passed &= matrix_case("valid-16k-two", builder.bytes, builder.size);
+
+  build_16k_single(&builder);
+  passed &= matrix_case("valid-16k-single", builder.bytes, builder.size);
+
+  build_ultimax(&builder);
+  passed &= matrix_case("valid-ultimax", builder.bytes, builder.size);
+
+  /* Magic Desk accepts 2, 3 and 4 contiguous banks in any packet order. */
+  build_magic_desk(&builder, magic_two, 2U, 0U, 1U);
+  passed &= matrix_case("magic-desk-2", builder.bytes, builder.size);
+
+  build_magic_desk(&builder, magic_three, 3U, 0U, 1U);
+  passed &= matrix_case("magic-desk-3", builder.bytes, builder.size);
+
+  build_magic_desk(&builder, magic_three_out_of_order, 3U, 0U, 1U);
+  passed &= matrix_case("magic-desk-3-out-of-order", builder.bytes,
+                        builder.size);
+
+  build_magic_desk(&builder, magic_four_out_of_order, 4U, 0U, 1U);
+  passed &= matrix_case("magic-desk-4-out-of-order", builder.bytes,
+                        builder.size);
+
+  /* A duplicate bank, a gapped sequence and bank 64 are refused by both. */
+  build_magic_desk(&builder, magic_duplicate, 3U, 0U, 1U);
+  passed &= matrix_case("magic-desk-duplicate", builder.bytes, builder.size);
+
+  build_magic_desk(&builder, magic_gap, 2U, 0U, 1U);
+  passed &= matrix_case("magic-desk-gap", builder.bytes, builder.size);
+
+  build_magic_desk(&builder, magic_bank_64, 2U, 0U, 1U);
+  passed &= matrix_case("magic-desk-bank-64", builder.bytes, builder.size);
+
   /* Type-first dispatch: a type-19 image declaring pair (0,1) is Magic Desk,
    * not the 8 KiB route the pair alone would select. */
   build_magic_desk(&builder, magic_three, 3U, 0U, 1U);
-  passed &= matrix_case("type19-(0,1)", builder.bytes, builder.size);
+  passed &= type_first_magic_desk_pair_high("type19-(0,1)", builder.bytes,
+                                            builder.size);
 
   return passed ? 0 : 1;
 }
