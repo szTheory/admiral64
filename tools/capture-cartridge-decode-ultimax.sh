@@ -204,8 +204,10 @@ assert_facts "$TABLE" 'Ultimax'
 #   column 1 ($A000)  -> 00, open bus; the assertion is only "never ROMH[0]"
 #   column 4 ($D020)  -> low nibble kept, high nibble forced to F
 #   column 6 ($D800)  -> low nibble kept, high nibble forced to F
-# Columns 0, 2, 3, 5 and 7 are left as captured: 09, 78 and AA are asserted or
-# written values, and $D011/$DFFF are stable per port.
+#   column 7 ($DFFF)  -> 00, I/O open bus; unasserted and observed as 00, FF
+#                        and FE across runs
+# Columns 0, 2, 3 and 5 are left as captured: 09 and 78 are asserted, and
+# $D011 and $D400 are stable register reads.
 normalise_unstable_cells() {
   file=$1
   scratch="$file.normalised"
@@ -217,7 +219,7 @@ normalise_unstable_cells() {
         for (i = 0; i < 64; i++) {
           col = i % 8
           v = b[i]
-          if (col == 1) v = 0
+          if (col == 1 || col == 7) v = 0
           else if (col == 4 || col == 6) v = (v % 16) + 240
           printf "%c", v
         }

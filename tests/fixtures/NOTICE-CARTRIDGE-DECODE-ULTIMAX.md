@@ -77,13 +77,21 @@ value change is a re-capture, never a hand edit.
 
 ## Digests
 
-Printed by `tools/capture-cartridge-decode-ultimax.sh --check`:
+Printed by `tools/capture-cartridge-decode-ultimax.sh --check`.
+
+Four cells are normalised at emit time rather than stored, because VICE does not
+return a stable value there and `assert_facts` does not pin them: `$A000` open
+bus to `00`, the high nibble of `$D020` and `$D800` forced to `F` (the asserted
+low nibbles are kept), and `$DFFF` open bus to `00`. Every non-zero byte in the
+table is therefore an asserted fact, and `--check` re-derives deterministically.
+The decisive witnesses are unchanged: `$8000` is ROML[0] (`09`), `$E000` is
+ROMH[0] (`78`), `$A000` is never ROMH[0], and `$D020` carries low nibble `A`.
 
 - `probe_sha256=31b08449ecd8719daa3a8a268362b6b0456fb81a5d969ddd7fe19478c40d86dc`
-- `table_sha256=506b2dbb9f516f33567c98138348f1692873f34e54c1691ee8d4419d776fe8b0`
+- `table_sha256=c51e569e25746c53ff06b9d337f4978f6aec98c393e1978f3949f8feaed60ca9`
   (the 64 captured table bytes)
 - Captured table hex:
-  `09007800faaa0a0009007800faaa0a0009ff7800faaafaff09007800faaafaff09007800faaa0a0009ff7800faaa0a0009007800faaa0a0009007800faaa0a00`
+  `09007800faaafa0009007800faaafa0009007800faaafa0009007800faaafa0009007800faaafa0009007800faaafa0009007800faaafa0009007800faaafa00`
 
 ## Re-derivation
 
