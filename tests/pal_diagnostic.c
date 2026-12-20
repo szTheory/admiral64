@@ -8,8 +8,27 @@
 
 #include "fixtures/nmos_branch_vectors.h"
 
+#if defined(__has_include)
+#if __has_include("fixtures/sid_noise_vector.h")
+#include "fixtures/sid_noise_vector.h"
+#else
+#error "capture the pinned VICE 3.9 $D41B vector: tests/fixtures/sid_noise_vector.h is missing"
+#endif
+#else
+#include "fixtures/sid_noise_vector.h"
+#endif
+#ifndef A64_SID_NOISE_VECTOR_PRESENT
+#error "capture the pinned VICE 3.9 $D41B vector: tests/fixtures/sid_noise_vector.h lacks A64_SID_NOISE_VECTOR_PRESENT"
+#endif
+
 #define FRAME_STRIDE ((size_t)A64_FRAME_WIDTH * 3U)
 #define FRAME_BYTES (FRAME_STRIDE * (size_t)A64_FRAME_HEIGHT)
+
+/* One PAL frame of the authored diagnostic firmware retires exactly this many
+ * instructions. The value is pinned so a placement change that skips, doubles
+ * or delays the increment fails the native witness. Captured once from a
+ * correct single-frame run in Debug and Release, which agree. */
+static const uint64_t A64_DIAGNOSTIC_INSTRUCTIONS_PER_FRAME = UINT64_C(4815);
 
 static int require_condition(int condition, const char *name) {
   if (!condition) {
@@ -158,6 +177,82 @@ static a64_machine *load_machine(const uint8_t *payload) {
   return machine;
 }
 
+/* One PAL frame of authored firmware retires a deterministic, non-zero number
+ * of instructions. Two independent machines must agree, the count may never
+ * exceed the guest cycles it took, it must equal the pinned value, and a reset
+ * must clear it. The counter is reachable only through the private header. */
+static int run_instruction_retire_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *first = NULL;
+  a64_machine *second = NULL;
+  uint64_t first_count;
+  uint64_t second_count;
+  uint64_t guest_cycles;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "instruction-retire fixture generation succeeds")) {
+    return 0;
+  }
+  first = load_machine(payload);
+  second = load_machine(payload);
+  if (!require_condition(first != NULL && second != NULL,
+                         "two independent instruction-retire machines load")) {
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_advance_cycles(first,
+                                     (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                  A64_OK &&
+              a64_machine_advance_cycles(
+                  second, (uint64_t)A64_PAL_CYCLES_PER_FRAME) == A64_OK,
+          "both instruction-retire machines run one PAL frame")) {
+    goto done;
+  }
+  guest_cycles = a64_machine_guest_cycles(first);
+  first_count = a64_machine_test_instructions_retired(first);
+  second_count = a64_machine_test_instructions_retired(second);
+  if (!require_condition(first_count > 0U,
+                         "one PAL frame retires a non-zero instruction count")) {
+    goto done;
+  }
+  if (!require_condition(
+          first_count <= guest_cycles,
+          "instruction count never exceeds the guest cycles it took")) {
+    goto done;
+  }
+  if (!require_condition(
+          second_count == first_count,
+          "two independent machines retire the same count")) {
+    goto done;
+  }
+  if (!require_condition(first_count == A64_DIAGNOSTIC_INSTRUCTIONS_PER_FRAME,
+                         "instruction count matches the pinned per-frame value")) {
+    (void)fprintf(stderr, "observed instructions=%llu guest_cycles=%llu\n",
+                  (unsigned long long)first_count,
+                  (unsigned long long)guest_cycles);
+    goto done;
+  }
+  if (!require_condition(
+          a64_machine_reset(first) == A64_OK &&
+              a64_machine_test_instructions_retired(first) == 0U,
+          "machine reset clears the retired-instruction counter")) {
+    goto done;
+  }
+  (void)printf("pal_instruction_retire: instructions=%llu guest_cycles=%llu "
+               "result=pass\n",
+               (unsigned long long)first_count,
+               (unsigned long long)guest_cycles);
+  ok = 1;
+done:
+  a64_machine_destroy(&second);
+  a64_machine_destroy(&first);
+  return ok;
+}
+
 static int trace_has(a64_machine *machine, uint16_t address, uint8_t phase,
                      uint8_t value, int check_value) {
   size_t i;
@@ -172,14 +267,11 @@ static int trace_has(a64_machine *machine, uint16_t address, uint8_t phase,
   return 0;
 }
 
-static int run_timed_bus_probe(uint8_t *payload) {
+static void author_timed_bus_probe(uint8_t *payload) {
   uint8_t *basic = payload + A64_DIAGNOSTIC_HEADER_BYTES;
   uint8_t *kernal = payload + A64_DIAGNOSTIC_HEADER_BYTES +
                     A64_BASIC_ROM_BYTES;
   const size_t program_offset = 3U + 1511U; /* Write lands on line $30. */
-  a64_machine *machine;
-  size_t i;
-  int ok = 0;
   basic[0] = UINT8_C(0xA5);
   memset(kernal, UINT8_C(0xEA), A64_KERNAL_ROM_BYTES);
   kernal[0] = UINT8_C(0x4C); /* JMP $E003 */
@@ -208,10 +300,20 @@ static int run_timed_bus_probe(uint8_t *payload) {
                                              (uint16_t)(program_offset + 16U)) >>
                                             8U);
   set_vector(kernal, UINT16_C(0xFFFC), UINT16_C(0xE000));
+}
+
+static int run_timed_bus_probe(uint8_t *payload) {
+  a64_machine *machine;
+  size_t i;
+  int ok = 0;
+  author_timed_bus_probe(payload);
   machine = load_machine(payload);
   if (!require_condition(machine != NULL, "timed bus probe loads")) {
     return 0;
   }
+  /* Badline DMA requires the display enable bit; the authored probe program
+   * leaves the VIC registers at reset state. */
+  a64_bus_write_cpu(machine, 0xD011U, UINT8_C(0x10));
   if (!require_condition(a64_machine_advance_cycles(
                              machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
                              A64_OK,
@@ -850,6 +952,7 @@ static int trace_events_equal(const a64_trace_event *left,
          left->requested_phase == right->requested_phase &&
          left->owner == right->owner && left->ba_low == right->ba_low &&
          left->aec_low == right->aec_low &&
+         left->sprite_dma == right->sprite_dma &&
          left->irq_asserted == right->irq_asserted &&
          left->nmi_pending == right->nmi_pending &&
          left->cia1_timer_a == right->cia1_timer_a &&
@@ -863,6 +966,546 @@ static int trace_events_equal(const a64_trace_event *left,
          left->vic_irq_flags == right->vic_irq_flags &&
          left->sid_phase == right->sid_phase &&
          left->sid_envelope == right->sid_envelope;
+}
+
+/* The existing 440 Hz witness shape: audible tone with one rising crossing
+ * per period across a PAL frame. */
+static int check_sid_440_witness(const int16_t *audio, size_t count,
+                                 const char *name) {
+  size_t i;
+  uint64_t nonzero = 0U;
+  uint64_t crossings = 0U;
+  int32_t minimum = INT32_MAX;
+  int32_t maximum = INT32_MIN;
+  for (i = 0U; i < count; ++i) {
+    const int32_t sample = audio[i];
+    if (sample < minimum) {
+      minimum = sample;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample != 0) {
+      ++nonzero;
+    }
+    if (i > 0U && audio[i - 1U] <= 0 && audio[i] > 0) {
+      ++crossings;
+    }
+  }
+  if (nonzero <= 100U || minimum >= -5000 || maximum <= 5000 ||
+      crossings < 8U || crossings > 10U) {
+    (void)fprintf(stderr,
+                  "%s: nonzero=%llu min=%d max=%d crossings=%llu\n", name,
+                  (unsigned long long)nonzero, (int)minimum, (int)maximum,
+                  (unsigned long long)crossings);
+    return require_condition(0, name);
+  }
+  return 1;
+}
+
+static int run_sid_voices_test(void) {
+  static const unsigned voices[2] = {1U, 2U};
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  int16_t audio[1024];
+  size_t written = 0U;
+  size_t i;
+  a64_advance_result result = {0};
+  int ok = 0;
+
+  for (i = 0U; i < sizeof(voices) / sizeof(voices[0]); ++i) {
+    const unsigned voice = voices[i];
+    const uint16_t control = (uint16_t)(0xD400U + 7U * voice + 4U);
+    a64_machine *machine = NULL;
+    int voice_ok = 0;
+    if (!require_condition(
+            a64_sid_voices_generate(payload, sizeof(payload), &written, voice) &&
+                written == sizeof(payload),
+            "SID multi-voice fixture generation succeeds")) {
+      return 0;
+    }
+    machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "SID multi-voice machine loads")) {
+      return 0; /* A skipped voice is a failed witness, not a pass. */
+    }
+    memset(audio, 0, sizeof(audio));
+    if (!require_condition(
+            a64_machine_advance_av(machine,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                                   sizeof(audio) / sizeof(audio[0]),
+                                   &result) == A64_OK &&
+                result.audio_samples_produced ==
+                    expected_samples_from_cycle(0U, A64_PAL_CYCLES_PER_FRAME),
+            "SID voice frame produces the exact PAL sample count")) {
+      goto next;
+    }
+    if (!check_sid_440_witness(audio, result.audio_samples_produced,
+                               voice == 1U ? "SID voice 2 is audible near 440 Hz"
+                                           : "SID voice 3 is audible near 440 Hz")) {
+      goto next;
+    }
+    a64_bus_write_cpu(machine, control, UINT8_C(0x20)); /* Release the gate. */
+    memset(audio, 0, sizeof(audio));
+    if (!require_condition(
+            a64_machine_advance_av(
+                machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                sizeof(audio) / sizeof(audio[0]), &result) == A64_OK &&
+                result.audio_samples_produced ==
+                    expected_samples_from_cycle(
+                        (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                        A64_PAL_CYCLES_PER_FRAME),
+            "SID voice release frame produces the exact PAL sample count")) {
+      goto next;
+    }
+    if (!require_condition(machine->sid.voices[voice].envelope == 0U,
+                           "gate-off releases the SID voice envelope to zero")) {
+      goto next;
+    }
+    for (size_t sample = result.audio_samples_produced - 16U;
+         sample < result.audio_samples_produced; ++sample) {
+      if (!require_condition(audio[sample] == 0,
+                             "gate-off leaves the final samples silent")) {
+        goto next;
+      }
+    }
+    voice_ok = 1;
+  next:
+    a64_machine_destroy(&machine);
+    if (!voice_ok) {
+      return 0;
+    }
+  }
+
+  /* The authored diagnostic fixture keeps driving SID voice 1 unchanged. */
+  if (!require_condition(
+          a64_pal_diagnostic_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "voice-1 identity fixture generation succeeds")) {
+    return 0;
+  }
+  {
+    a64_machine *machine = load_machine(payload);
+    memset(audio, 0, sizeof(audio));
+    if (machine == NULL ||
+        !require_condition(
+            a64_machine_advance_av(machine,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, audio,
+                                   sizeof(audio) / sizeof(audio[0]),
+                                   &result) == A64_OK &&
+                check_sid_440_witness(
+                    audio, result.audio_samples_produced,
+                    "SID voice 1 diagnostic tone is unchanged"),
+            "voice-1 identity witness passes")) {
+      a64_machine_destroy(&machine);
+      return 0;
+    }
+    a64_machine_destroy(&machine);
+  }
+  (void)printf("pal_sid_voices: voices=2,3 tone=440Hz release=silent result=pass\n");
+  ok = 1;
+  return ok;
+}
+
+static void sid_program_voice3(a64_machine *machine, uint8_t control) {
+  a64_bus_write_cpu(machine, 0xD40EU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD40FU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD410U, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD411U, UINT8_C(0x08));
+  a64_bus_write_cpu(machine, 0xD412U, control);
+  a64_bus_write_cpu(machine, 0xD413U, UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, 0xD414U, UINT8_C(0xFF));
+}
+
+static int run_sid_readback_waveform(uint8_t control) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t first;
+  uint8_t second;
+  int ok = 0;
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "readback idle fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "readback machine loads")) {
+    return 0;
+  }
+  sid_program_voice3(machine, control);
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         "readback envelope saturates")) {
+    goto done;
+  }
+  if (!require_condition(machine->sid.voices[2].envelope == UINT16_MAX,
+                         "readback voice-3 envelope reaches full scale")) {
+    goto done;
+  }
+  first = a64_bus_read_cpu(machine, 0xD41BU);
+  if (!require_condition(first != 0U &&
+                             a64_bus_read_cpu(machine, 0xD41CU) ==
+                                 (uint8_t)(machine->sid.voices[2].envelope >> 8U),
+                         "live $D41B and $D41C name voice-3 state")) {
+    goto done;
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 32U) == A64_OK,
+                         "readback phase advances")) {
+    goto done;
+  }
+  second = a64_bus_read_cpu(machine, 0xD41BU);
+  if (!require_condition(second != 0U && second != first,
+                         "live $D41B follows the voice-3 phase")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_sid_readback_state(const char *name, int release_gate,
+                                  int volume_zero, uint8_t volume_value) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t d41b_before;
+  uint8_t d41c_before;
+  int ok = 0;
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "readback state fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "readback state machine loads")) {
+    return 0;
+  }
+  sid_program_voice3(machine, UINT8_C(0x21));
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         name)) {
+    goto done;
+  }
+  if (release_gate != 0) {
+    a64_bus_write_cpu(machine, 0xD412U, UINT8_C(0x20));
+  }
+  if (volume_zero != 0) {
+    a64_bus_write_cpu(machine, 0xD418U, volume_value);
+  }
+  if (!require_condition(a64_machine_advance_cycles(machine, 64U) == A64_OK,
+                         name)) {
+    goto done;
+  }
+  d41b_before = a64_bus_read_cpu(machine, 0xD41BU);
+  d41c_before = a64_bus_read_cpu(machine, 0xD41CU);
+  if (!require_condition(
+          d41c_before == (uint8_t)(machine->sid.voices[2].envelope >> 8U) &&
+              d41c_before != 0U &&
+              d41b_before == (uint8_t)(machine->sid.voices[2].phase >> 16U) &&
+              d41b_before != 0U,
+          name)) {
+    goto done;
+  }
+  /* Writes to both live registers are ignored and do not disturb the reads. */
+  a64_bus_write_cpu(machine, 0xD41BU, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD41BU, UINT8_C(0xFF));
+  a64_bus_write_cpu(machine, 0xD41CU, UINT8_C(0x00));
+  a64_bus_write_cpu(machine, 0xD41CU, UINT8_C(0xFF));
+  if (!require_condition(
+          machine->sid.registers[0x1BU] == 0U &&
+              machine->sid.registers[0x1CU] == 0U &&
+              a64_bus_read_cpu(machine, 0xD41BU) == d41b_before &&
+              a64_bus_read_cpu(machine, 0xD41CU) == d41c_before,
+          "writes to $D41B and $D41C are ignored")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_sid_readback_test(void) {
+  if (!run_sid_readback_waveform(UINT8_C(0x21))) {
+    return require_condition(0, "sawtooth voice-3 reads are live");
+  }
+  if (!run_sid_readback_waveform(UINT8_C(0x11))) {
+    return require_condition(0, "triangle voice-3 reads are live");
+  }
+  if (!run_sid_readback_state("live reads survive gate-off", 1, 0, 0U)) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive volume zero", 0, 1,
+                              UINT8_C(0x00))) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive $D418 bit 7", 0, 1,
+                              UINT8_C(0x8F))) {
+    return 0;
+  }
+  if (!run_sid_readback_state("live reads survive gate-off, volume and bit 7",
+                              1, 1, UINT8_C(0x80))) {
+    return 0;
+  }
+  (void)printf("pal_sid_readback: d41b=live d41c=live writes=ignored result=pass\n");
+  return 1;
+}
+
+static void sid_program_voice(a64_machine *machine, unsigned voice,
+                              uint8_t sustain_release, uint8_t control) {
+  const uint16_t base = (uint16_t)(UINT16_C(0xD400) + 7U * voice);
+  a64_bus_write_cpu(machine, (uint16_t)(base + 0U), UINT8_C(0x44));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 1U), UINT8_C(0x1D));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 2U), UINT8_C(0x00));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 3U), UINT8_C(0x08));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 5U), UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, (uint16_t)(base + 6U), sustain_release);
+  a64_bus_write_cpu(machine, (uint16_t)(base + 4U), control);
+}
+
+static int run_sid_mix_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  int16_t audio[1024];
+  int16_t silent[1024];
+  int16_t pcm_a[1024];
+  int16_t pcm_b[1024];
+  a64_advance_result result = {0};
+  a64_machine *machine = NULL;
+  a64_machine *disconnected = NULL;
+  a64_machine *voice3_muted = NULL;
+  size_t i;
+  size_t saturated_run = 0U;
+  size_t longest_run = 0U;
+  int32_t maximum = INT32_MIN;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "mix idle fixture generates");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "mix machine loads")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x0F));
+  for (unsigned voice = 0U; voice < 3U; ++voice) {
+    sid_program_voice(machine, voice, UINT8_C(0xFF), UINT8_C(0x41));
+  }
+  memset(audio, 0, sizeof(audio));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 audio, sizeof(audio) / sizeof(audio[0]),
+                                 &result) == A64_OK &&
+              result.audio_samples_produced ==
+                  expected_samples_from_cycle(0U, A64_PAL_CYCLES_PER_FRAME),
+          "mix frame produces the exact PAL sample count")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    const int32_t sample = audio[i];
+    if (sample < -32768 || sample > 32767) {
+      (void)require_condition(0, "mix stays inside the int16 range");
+      goto done;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample == 32767) {
+      ++saturated_run;
+      if (saturated_run > longest_run) {
+        longest_run = saturated_run;
+      }
+    } else {
+      saturated_run = 0U;
+    }
+  }
+  if (!require_condition(maximum == 32767 && longest_run >= 8U,
+                         "three loud voices clip at exact positive saturation")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x00));
+  memset(silent, 0x5A, sizeof(silent));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 silent, sizeof(silent) / sizeof(silent[0]),
+                                 &result) == A64_OK,
+          "volume-zero frame advances")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    if (!require_condition(silent[i] == 0,
+                           "master volume zero is silent")) {
+      goto done;
+    }
+  }
+
+  /* $D418 bit 7 removes voice 3 from the sum without stopping it. */
+  memset(payload, 0, sizeof(payload));
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written)) {
+    goto done;
+  }
+  disconnected = load_machine(payload);
+  if (disconnected == NULL || !a64_sid_idle_generate(payload, sizeof(payload),
+                                                     &written)) {
+    goto done;
+  }
+  voice3_muted = load_machine(payload);
+  if (!require_condition(disconnected != NULL && voice3_muted != NULL,
+                         "both disconnect machines load")) {
+    goto done;
+  }
+  a64_bus_write_cpu(disconnected, 0xD418U, UINT8_C(0x8F));
+  a64_bus_write_cpu(voice3_muted, 0xD418U, UINT8_C(0x0F));
+  for (unsigned voice = 0U; voice < 2U; ++voice) {
+    sid_program_voice(disconnected, voice, UINT8_C(0xFF), UINT8_C(0x41));
+    sid_program_voice(voice3_muted, voice, UINT8_C(0xFF), UINT8_C(0x41));
+  }
+  /* Voice 3 stays gated and audible in A but decays slowly; B never gates it. */
+  sid_program_voice(disconnected, 2U, UINT8_C(0x00), UINT8_C(0x41));
+  a64_bus_write_cpu(voice3_muted, 0xD412U, UINT8_C(0x00));
+  if (!require_condition(
+          a64_machine_advance_av(disconnected,
+                                 (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_a,
+                                 sizeof(pcm_a) / sizeof(pcm_a[0]),
+                                 &result) == A64_OK &&
+              a64_machine_advance_av(voice3_muted,
+                                     (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_b,
+                                     sizeof(pcm_b) / sizeof(pcm_b[0]),
+                                     &result) == A64_OK,
+          "both disconnect frames advance")) {
+    goto done;
+  }
+  if (!require_condition(memcmp(pcm_a, pcm_b,
+                                result.audio_samples_produced *
+                                    sizeof(pcm_a[0])) == 0,
+                         "$D418 bit 7 removes voice 3 from the mix")) {
+    goto done;
+  }
+  {
+    const uint32_t phase_before = disconnected->sid.voices[2].phase;
+    const uint16_t envelope_before = disconnected->sid.voices[2].envelope;
+    if (!require_condition(envelope_before != 0U &&
+                               a64_machine_advance_av(
+                                   disconnected,
+                                   (uint64_t)A64_PAL_CYCLES_PER_FRAME, pcm_a,
+                                   sizeof(pcm_a) / sizeof(pcm_a[0]),
+                                   &result) == A64_OK,
+                           "disconnect machine advances a second frame")) {
+      goto done;
+    }
+    if (!require_condition(disconnected->sid.voices[2].phase != phase_before &&
+                               disconnected->sid.voices[2].envelope !=
+                                   envelope_before,
+                           "bit 7 leaves voice 3 oscillating and enveloping")) {
+      goto done;
+    }
+  }
+  (void)printf("pal_sid_mix: saturation=32767 volume0=silent bit7=disconnect result=pass\n");
+  ok = 1;
+done:
+  a64_machine_destroy(&voice3_muted);
+  a64_machine_destroy(&disconnected);
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_sid_noise_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  int16_t audio[1024];
+  int16_t distinct[64];
+  size_t written = 0U;
+  size_t i;
+  size_t distinct_count = 0U;
+  uint64_t nonzero = 0U;
+  int32_t minimum = INT32_MAX;
+  int32_t maximum = INT32_MIN;
+  int sentinel = 0;
+  a64_advance_result result = {0};
+  a64_machine *machine = NULL;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_sid_noise_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "SID noise fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "SID noise machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 50000U) {
+    if (a64_bus_read_cpu(machine, 0xC100U) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, 0xC101U) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "noise probe reaches its $C100 sentinel")) {
+    goto done;
+  }
+  for (i = 0U; i < 256U; ++i) {
+    const uint8_t expected = a64_sid_noise_vector[i];
+    const uint8_t actual = a64_bus_read_cpu(machine, (uint16_t)(0xC000U + i));
+    if (actual != expected) {
+      (void)fprintf(stderr,
+                    "sid_noise: mismatch byte=0x%02zX expected=0x%02X "
+                    "actual=0x%02X\n",
+                    i, expected, actual);
+      (void)require_condition(0, "captured $D41B vector matches");
+      goto done;
+    }
+  }
+  (void)printf("sid_noise: bytes=256 ok\n");
+
+  /* The volume-zero read loop never reaches the noise sample mapping, so feed
+   * the same voice into the audio path now. */
+  a64_bus_write_cpu(machine, 0xD413U, UINT8_C(0x0F)); /* attack/decay */
+  a64_bus_write_cpu(machine, 0xD414U, UINT8_C(0xFF)); /* sustain/release */
+  a64_bus_write_cpu(machine, 0xD418U, UINT8_C(0x0F));
+  a64_bus_write_cpu(machine, 0xD412U, UINT8_C(0x81)); /* noise and gate */
+  memset(audio, 0, sizeof(audio));
+  if (!require_condition(
+          a64_machine_advance_av(machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME,
+                                 audio, sizeof(audio) / sizeof(audio[0]),
+                                 &result) == A64_OK &&
+              result.audio_samples_produced > 0U,
+          "noise audio frame advances")) {
+    goto done;
+  }
+  for (i = 0U; i < result.audio_samples_produced; ++i) {
+    const int32_t sample = audio[i];
+    size_t seen;
+    if (sample < minimum) {
+      minimum = sample;
+    }
+    if (sample > maximum) {
+      maximum = sample;
+    }
+    if (sample != 0) {
+      ++nonzero;
+    }
+    for (seen = 0U; seen < distinct_count; ++seen) {
+      if (distinct[seen] == audio[i]) {
+        break;
+      }
+    }
+    if (seen == distinct_count && distinct_count < 64U) {
+      distinct[distinct_count++] = audio[i];
+    }
+  }
+  if (!require_condition(nonzero > 100U && minimum < -5000 &&
+                             maximum > 5000 && distinct_count >= 32U,
+                         "noise sample mapping is non-silent and varied")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  if (ok != 0) {
+    (void)printf("sid_noise: audio=varied result=pass\n");
+  }
+  a64_machine_destroy(&machine);
+  return ok;
 }
 
 static int advance_partition(a64_machine *machine, uint64_t cycles,
@@ -1733,6 +2376,723 @@ static int run_vic_sprite_timing(void) {
   return ok;
 }
 
+/* A real bad line through machine_cycle: cycle 12 completes its write, the
+ * CPU stalls through cycle 54 (BA low), then resumes once BA rises. */
+static int run_bad_line_stall_case(uint8_t *payload) {
+  const uint64_t line_base = UINT64_C(0x30) * UINT64_C(63);
+  a64_machine *machine;
+  int cycle_12_ok = 0;
+  int stall_clean = 1;
+  int resume_ok = 0;
+  size_t i;
+  int ok = 0;
+
+  author_timed_bus_probe(payload);
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "bad-line stall machine loads")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xD011U, UINT8_C(0x10)); /* DEN, YSCROLL 0 */
+  if (!require_condition(a64_machine_advance_cycles(
+                             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME) ==
+                             A64_OK,
+                         "bad-line stall probe runs one frame")) {
+    goto done;
+  }
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event)) {
+      continue;
+    }
+    if (event.guest_cycle == line_base + UINT64_C(12)) {
+      cycle_12_ok = event.owner == A64_BUS_OWNER_CPU &&
+                    event.ba_low == 1U && event.aec_low == 0U &&
+                    event.requested_phase == A64_CPU_PHASE_DATA_WRITE &&
+                    event.value == UINT8_C(0x5A);
+    } else if (event.guest_cycle == line_base + UINT64_C(55)) {
+      resume_ok = event.owner == A64_BUS_OWNER_CPU;
+    } else if (event.guest_cycle >= line_base + UINT64_C(13) &&
+               event.guest_cycle <= line_base + UINT64_C(54)) {
+      if (event.ba_low != 1U || event.owner == A64_BUS_OWNER_CPU) {
+        stall_clean = 0;
+      }
+    }
+  }
+  if (!require_condition(cycle_12_ok,
+                         "PAL_CPU_BA_AEC_BADLINE_CYCLE_12")) {
+    goto done;
+  }
+  if (!require_condition(stall_clean, "PAL_CPU_BA_AEC_STALL_13_54")) {
+    goto done;
+  }
+  if (!require_condition(resume_ok, "PAL_CPU_BA_AEC_RESUME_55")) {
+    goto done;
+  }
+  ok = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+/* Drives a64_cpu6510_cycle directly so the contract is checked without the
+ * full machine retrying a refused access on a later cycle. */
+static int run_cpu_ba_aec_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint8_t state_after_first;
+  int ok = 0;
+
+  if (!a64_pal_diagnostic_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return require_condition(0, "fixture generation succeeds");
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "CPU BA/AEC machine loads")) {
+    return 0;
+  }
+
+  /* BA low finishes this cycle's access, including its read. */
+  machine->cpu = (a64_cpu){0};
+  machine->cpu.pc = UINT16_C(0x0200);
+  machine->cpu.state = (uint8_t)A64_CPU_FETCH;
+  machine->bus.ram[UINT16_C(0x0200)] = UINT8_C(0xEA); /* NOP */
+  machine->trace_count = 0U;
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  state_after_first = machine->cpu.state;
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_FIRST_BA_CYCLE_OWNS_BUS")) {
+    goto done;
+  }
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201),
+                         "PAL_CPU_BA_AEC_FIRST_BA_CYCLE_ADVANCES_PC")) {
+    goto done;
+  }
+
+  /* A second consecutive BA-low cycle stops the CPU before its next access. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201) &&
+                             machine->cpu.state == state_after_first &&
+                             machine->current_trace.owner !=
+                                 A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_SECOND_BA_CYCLE_STALLS")) {
+    goto done;
+  }
+
+  /* AEC low blocks the cycle entirely. Zero the trace first so a stale CPU
+   * owner from the BA calls cannot satisfy the check. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 0U, 1U);
+  if (!require_condition(machine->cpu.pc == UINT16_C(0x0201) &&
+                             machine->cpu.state == state_after_first &&
+                             machine->current_trace.owner !=
+                                 A64_BUS_OWNER_CPU,
+                         "PAL_CPU_BA_AEC_AEC_LOW_BLOCKS_CYCLE")) {
+    goto done;
+  }
+
+  /* BA high releases the CPU; the next access happens normally. */
+  machine->current_trace = (a64_trace_event){0};
+  a64_cpu6510_cycle(machine, 0U, 0U);
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU &&
+                             machine->cpu.state == (uint8_t)A64_CPU_FETCH,
+                         "PAL_CPU_BA_AEC_BA_HIGH_RESUMES")) {
+    goto done;
+  }
+
+  /* A write completes under BA-only. */
+  machine->current_trace = (a64_trace_event){0};
+  machine->cpu = (a64_cpu){0};
+  machine->cpu.state = (uint8_t)A64_CPU_DATA_WRITE;
+  machine->cpu.effective_address = UINT16_C(0x0300);
+  machine->cpu.a = UINT8_C(0x5A);
+  a64_cpu6510_cycle(machine, 1U, 0U);
+  if (!require_condition(machine->current_trace.owner == A64_BUS_OWNER_CPU &&
+                             machine->current_trace.requested_phase ==
+                                 A64_CPU_PHASE_DATA_WRITE &&
+                             machine->current_trace.value == UINT8_C(0x5A) &&
+                             machine->bus.ram[UINT16_C(0x0300)] ==
+                                 UINT8_C(0x5A),
+                         "PAL_CPU_BA_AEC_BA_WRITE_COMPLETES")) {
+    goto done;
+  }
+  ok = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  if (!ok) {
+    return 0;
+  }
+  return run_bad_line_stall_case(payload);
+}
+
+/* Pinned VICE 3.9 reference for the authored display-off loop, as an elapsed
+ * count. Image admiral64-p10-vice:research (x64sc 3.9, VICE 3.9), -model
+ * c64gs, -sidmodel 0, SID engine reSID (engine 1), display off, PAL. Captured
+ * in Phase 10 (v0.6) and re-confirmed as the 10280 input in 12-RESEARCH.md on
+ * 2026-12-17. The value is stored as elapsed = 0xFFFF - raw because the CIA
+ * timer counts down from $FFFF. */
+static const uint32_t A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED = UINT32_C(10280);
+
+static int advance_to_frame_end(a64_machine *machine) {
+  const uint64_t used =
+      a64_machine_guest_cycles(machine) % (uint64_t)A64_PAL_CYCLES_PER_FRAME;
+  return a64_machine_advance_cycles(
+             machine, (uint64_t)A64_PAL_CYCLES_PER_FRAME - used) == A64_OK;
+}
+
+static int den_no_bad_events(a64_machine *machine, uint64_t from_cycle,
+                             const char *name) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event) ||
+        event.guest_cycle < from_cycle) {
+      continue;
+    }
+    if (event.ba_low != 0U || event.aec_low != 0U) {
+      return require_condition(0, name);
+    }
+  }
+  return 1;
+}
+
+static int den_any_bad_event(a64_machine *machine, uint64_t from_cycle,
+                             const char *name) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    a64_trace_event event;
+    if (!a64_machine_test_trace_get(machine, i, &event) ||
+        event.guest_cycle < from_cycle) {
+      continue;
+    }
+    if (event.ba_low != 0U && event.aec_low != 0U) {
+      return 1;
+    }
+  }
+  return require_condition(0, name);
+}
+
+/* Steps through raster cycles 1..62 of the line the machine is positioned one
+ * cycle into (see advance_to_line) and asserts the full bad-line bus window:
+ * BA low across 12..54 and AEC low across 15..54. Reads the live cycle trace so
+ * it works after the one-frame trace buffer has filled. */
+static int observe_full_bad_line(a64_machine *machine, const char *prefix) {
+  static const uint32_t first_ba = 12U;
+  static const uint32_t first_aec = 15U;
+  static const uint32_t last = 54U;
+  char name[96];
+  uint32_t cycle;
+  for (cycle = 1U; cycle <= 62U; ++cycle) {
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      return 0;
+    }
+    if (cycle >= first_ba && cycle <= last) {
+      (void)snprintf(name, sizeof(name), "%s_BA_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(machine->current_trace.ba_low == 1U, name)) {
+        return 0;
+      }
+    }
+    if (cycle >= first_aec && cycle <= last) {
+      (void)snprintf(name, sizeof(name), "%s_AEC_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(machine->current_trace.aec_low == 1U, name)) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+/* Measures the authored display-off timer-A loop and prints the elapsed count
+ * before any DEN case runs, so a pre-change run still reports the number when a
+ * DEN case fails. The guest stores the raw $DC04/$DC05 pair; elapsed is always
+ * 0xFFFF - raw. */
+static int measure_display_off(uint32_t *out_elapsed, uint32_t *out_raw) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  uint32_t raw;
+  int sentinel = 0;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_vic_display_off_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "display-off fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "display-off machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 400000U) {
+    if (a64_bus_read_cpu(machine, UINT16_C(0xC002)) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, UINT16_C(0xC003)) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "PAL_VIC_DEN_DISPLAY_OFF_SENTINEL")) {
+    goto done;
+  }
+  raw = (uint32_t)a64_bus_read_cpu(machine, UINT16_C(0xC000)) |
+        ((uint32_t)a64_bus_read_cpu(machine, UINT16_C(0xC001)) << 8U);
+  *out_raw = raw;
+  *out_elapsed = UINT32_C(0xFFFF) - raw;
+  (void)printf("display-off elapsed=%u\n", (unsigned)*out_elapsed);
+  (void)printf("display-off raw=%u\n", (unsigned)raw);
+  (void)fflush(stdout);
+  if (!require_condition(
+          *out_elapsed + 2U >= A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED &&
+              *out_elapsed <= A64_VIC_DISPLAY_OFF_REFERENCE_ELAPSED + 2U,
+          "PAL_VIC_DEN_DISPLAY_OFF_ELAPSED")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static void make_den_idle_payload(uint8_t *payload) {
+  size_t written = 0U;
+  (void)a64_sid_idle_generate(payload, A64_DIAGNOSTIC_PAYLOAD_BYTES, &written);
+}
+
+/* The four DEN cases. The idle guest only executes JMP $E000, so the host
+ * writes to $D011 are the only display-enable changes. */
+static int run_vic_badline_den_test(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  uint32_t elapsed = 0U;
+  uint32_t raw = 0U;
+  int ok = 1;
+
+  if (!measure_display_off(&elapsed, &raw)) {
+    return 0;
+  }
+
+  make_den_idle_payload(payload);
+  /* Case 1: DEN never set for the frame -> no bad lines at all. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN never-set machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_frame_end(machine),
+                           "PAL_VIC_DEN_FRAME_ADVANCES")) {
+      ok = 0;
+    } else if (den_no_bad_events(machine, 0U,
+                                 "PAL_VIC_DEN_NEVER_SET_NO_BAD_LINES") == 0) {
+      ok = 0;
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  /* Case 2: DEN set only after line $30 -> the latch stays clear. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN late-set machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x40U),
+                           "PAL_VIC_DEN_ADVANCE_LINE_40")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      if (!require_condition(advance_to_frame_end(machine),
+                             "PAL_VIC_DEN_LATE_SET_FRAME_ADVANCES")) {
+        ok = 0;
+      } else if (den_no_bad_events(
+                     machine, UINT64_C(0x40) * UINT64_C(63),
+                     "PAL_VIC_DEN_SET_AFTER_LINE_30_NO_BAD_LINES") == 0) {
+        ok = 0;
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  /* Case 3: DEN set during line $30 then cleared on line $31 -> the latch
+   * stays set and bad lines continue for the rest of the frame. */
+  {
+    a64_machine *machine = load_machine(payload);
+    if (!require_condition(machine != NULL, "DEN cleared machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x30U),
+                           "PAL_VIC_DEN_ADVANCE_LINE_30")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      if (!require_condition(advance_to_line(machine, 0x31U),
+                             "PAL_VIC_DEN_ADVANCE_LINE_31")) {
+        ok = 0;
+      } else {
+        a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x00));
+        if (!require_condition(advance_to_frame_end(machine),
+                               "PAL_VIC_DEN_CLEARED_FRAME_ADVANCES")) {
+          ok = 0;
+        } else if (den_any_bad_event(
+                       machine, UINT64_C(0x31) * UINT64_C(63),
+                       "PAL_VIC_DEN_CLEARED_AFTER_LINE_30_BAD_LINES_CONTINUE") ==
+                   0) {
+          ok = 0;
+        }
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  /* Case 4: DEN set after the line-$30 sample point (raster cycle 1). The
+   * latch stays clear for this frame, so no partial bad line opens, and the
+   * write only takes effect at the next frame's line $30: line $38 of the next
+   * frame runs a full bad line. */
+  {
+    a64_machine *machine = load_machine(payload);
+    uint64_t write_cycle = 0U;
+    if (!require_condition(machine != NULL, "DEN late-cycle machine loads")) {
+      return 0;
+    }
+    if (!require_condition(advance_to_line(machine, 0x30U),
+                           "PAL_VIC_DEN_LATE_CYCLE_ADVANCE_LINE_30")) {
+      ok = 0;
+    } else if (!require_condition(
+                   a64_machine_advance_cycles(machine, 19U) == A64_OK,
+                   "PAL_VIC_DEN_LATE_CYCLE_ADVANCE_CYCLE_20")) {
+      ok = 0;
+    } else {
+      a64_bus_write_cpu(machine, UINT16_C(0xD011), UINT8_C(0x10));
+      write_cycle = a64_machine_guest_cycles(machine);
+      if (!require_condition(machine->vic.den_latched == 0U,
+                             "PAL_VIC_DEN_LATE_CYCLE_LATCH_CLEAR")) {
+        ok = 0;
+      } else if (!require_condition(advance_to_frame_end(machine),
+                                    "PAL_VIC_DEN_LATE_CYCLE_FRAME_ADVANCES")) {
+        ok = 0;
+      } else if (den_no_bad_events(
+                     machine, write_cycle,
+                     "PAL_VIC_DEN_LATE_CYCLE_NO_PARTIAL_BAD_LINE") == 0) {
+        ok = 0;
+      } else if (!require_condition(advance_to_line(machine, 0x38U),
+                                    "PAL_VIC_DEN_NEXT_FRAME_LINE_38")) {
+        ok = 0;
+      } else if (!require_condition(machine->vic.den_latched == 1U,
+                                    "PAL_VIC_DEN_NEXT_FRAME_LATCH_SET")) {
+        ok = 0;
+      } else if (!observe_full_bad_line(machine,
+                                        "PAL_VIC_DEN_NEXT_FRAME_LINE_38")) {
+        ok = 0;
+      }
+    }
+    a64_machine_destroy(&machine);
+  }
+
+  if (ok != 0) {
+    (void)printf("pal_vic_badline_den: den_cases=4 display_off=ok result=pass\n");
+  }
+  return ok;
+}
+
+/* Fresh VICE 3.9 reference for the authored 0/3/8-sprite timer cartridge.
+ * Image admiral64-p10-vice:research, x64sc 3.9, -model c64gs -sidmodel 0
+ * -sidengine 1. Every value is an elapsed count (elapsed = 0xFFFF - raw). */
+static const uint32_t A64_VIC_SPRITE_DMA_REF_0 = UINT32_C(10925);
+static const uint32_t A64_VIC_SPRITE_DMA_REF_3 = UINT32_C(11114);
+static const uint32_t A64_VIC_SPRITE_DMA_REF_8 = UINT32_C(11367);
+static const uint32_t A64_VIC_SPRITE_DMA_DELTA_3_REF = UINT32_C(189);
+static const uint32_t A64_VIC_SPRITE_DMA_DELTA_8_REF = UINT32_C(442);
+/* Explained absolute residual: the locked BA finish-then-stop grant on bad
+ * lines (VIC-01) removes 14 cycles before any sprite is active. It is
+ * independent of sprite DMA and deliberately not relaxed away. Candidate B
+ * then accepts the fresh-reference deltas within +/-4. */
+static const uint32_t A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL = UINT32_C(14);
+
+static int find_cycle_event(a64_machine *machine, uint64_t cycle,
+                            a64_trace_event *out_event) {
+  size_t i;
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    if (a64_machine_test_trace_get(machine, i, out_event) &&
+        out_event->guest_cycle == cycle) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Runs the authored 0/3/8-sprite timer cartridge one cycle at a time until its
+ * $C006/$C007 sentinel, then reports the three elapsed counts and both deltas.
+ * The counts are printed before any assertion so a calibration miss still
+ * records the measured data. */
+static int measure_sprite_dma(uint32_t elapsed[3], uint32_t raw[3]) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  int sentinel = 0;
+  unsigned i;
+  int ok = 0;
+
+  if (!require_condition(
+          a64_vic_dma_generate(payload, sizeof(payload), &written) &&
+              written == sizeof(payload),
+          "sprite DMA fixture generation succeeds")) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite DMA machine loads")) {
+    return 0;
+  }
+  while (a64_machine_guest_cycles(machine) < 400000U) {
+    if (a64_bus_read_cpu(machine, UINT16_C(0xC006)) == UINT8_C(0x5A) &&
+        a64_bus_read_cpu(machine, UINT16_C(0xC007)) == UINT8_C(0x3C)) {
+      sentinel = 1;
+      break;
+    }
+    if (a64_machine_advance_cycles(machine, 1U) != A64_OK) {
+      break;
+    }
+  }
+  if (!require_condition(sentinel, "PAL_VIC_SPRITE_DMA_SENTINEL")) {
+    goto done;
+  }
+  for (i = 0U; i < 3U; ++i) {
+    raw[i] = (uint32_t)a64_bus_read_cpu(
+                 machine, (uint16_t)(UINT16_C(0xC000) + 2U * i)) |
+             ((uint32_t)a64_bus_read_cpu(
+                  machine, (uint16_t)(UINT16_C(0xC001) + 2U * i))
+              << 8U);
+    elapsed[i] = UINT32_C(0xFFFF) - raw[i];
+  }
+  (void)printf("PAL_VIC_SPRITE_DMA elapsed: 0=%u 3=%u 8=%u delta_3=%d "
+               "delta_8=%d (elapsed = 0xFFFF - raw)\n",
+               (unsigned)elapsed[0], (unsigned)elapsed[1],
+               (unsigned)elapsed[2], (int)elapsed[1] - (int)elapsed[0],
+               (int)elapsed[2] - (int)elapsed[0]);
+  (void)fflush(stdout);
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+/* A structural window on a fresh machine whose run state is set directly. The
+ * trace is one full line (cycles 0..62), so the wrap case sees cycles 62 and 0
+ * in the same trace. */
+static int run_sprite_window(uint8_t sprite_mask, unsigned sprite,
+                             const char *prefix, const uint32_t *ba_cycles,
+                             size_t ba_count, const uint32_t *aec_cycles,
+                             size_t aec_count, uint32_t finish_cycle) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  a64_trace_event event;
+  char name[80];
+  size_t i;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "sprite window machine loads")) {
+    return 0;
+  }
+  machine->vic.sprite_active = sprite_mask;
+  if (!require_condition(a64_machine_advance_cycles(machine, 63U) == A64_OK,
+                         "sprite window advances one line")) {
+    goto done;
+  }
+  for (i = 0U; i < ba_count; ++i) {
+    const uint32_t cycle = ba_cycles[i];
+    (void)snprintf(name, sizeof(name), "%s_BA_CYCLE_%u", prefix,
+                   (unsigned)cycle);
+    if (!require_condition(find_cycle_event(machine, cycle, &event) &&
+                               event.ba_low == 1U &&
+                               (event.sprite_dma & (uint8_t)(1U << sprite)) !=
+                                   0U,
+                           name)) {
+      goto done;
+    }
+    if (cycle != finish_cycle) {
+      (void)snprintf(name, sizeof(name), "%s_STALL_CYCLE_%u", prefix,
+                     (unsigned)cycle);
+      if (!require_condition(event.owner != A64_BUS_OWNER_CPU, name)) {
+        goto done;
+      }
+    }
+  }
+  for (i = 0U; i < aec_count; ++i) {
+    const uint32_t cycle = aec_cycles[i];
+    (void)snprintf(name, sizeof(name), "%s_AEC_CYCLE_%u", prefix,
+                   (unsigned)cycle);
+    if (!require_condition(find_cycle_event(machine, cycle, &event) &&
+                               event.aec_low == 1U &&
+                               event.owner != A64_BUS_OWNER_CPU,
+                           name)) {
+      goto done;
+    }
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+/* An enabled sprite that runs to its end transition keeps its $D015 bit but
+ * has no run state after its 21 rows, so it must steal no cycles. */
+static int run_ended_sprite_gate(void) {
+  uint8_t payload[A64_DIAGNOSTIC_PAYLOAD_BYTES];
+  size_t written = 0U;
+  a64_machine *machine;
+  a64_trace_event event;
+  size_t i;
+  unsigned saw_run = 0U;
+  int ok = 0;
+
+  if (!a64_sid_idle_generate(payload, sizeof(payload), &written) ||
+      written != sizeof(payload)) {
+    return 0;
+  }
+  machine = load_machine(payload);
+  if (!require_condition(machine != NULL, "ended-sprite machine loads")) {
+    return 0;
+  }
+  /* Enable sprite 0 at Y=100 well before its Y line, so step_sprites starts it
+   * at the end of line 100. It shows 21 rows on lines 101..121 and its run
+   * state clears at the end of the last row. */
+  if (!require_condition(advance_to_line(machine, 60U),
+                         "PAL_VIC_SPRITE_DMA_ENDED_ENABLE")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, UINT16_C(0xD015), UINT8_C(0x01));
+  a64_bus_write_cpu(machine, UINT16_C(0xD001), UINT8_C(100));
+  if (!require_condition(advance_to_line(machine, 122U),
+                         "PAL_VIC_SPRITE_DMA_ENDED_ADVANCE")) {
+    goto done;
+  }
+  for (i = 0U; i < a64_machine_test_trace_count(machine); ++i) {
+    uint64_t frame_cycle;
+    unsigned line;
+    if (!a64_machine_test_trace_get(machine, i, &event)) {
+      continue;
+    }
+    frame_cycle = event.guest_cycle % A64_PAL_CYCLES_PER_FRAME;
+    line = (unsigned)(frame_cycle / A64_PAL_CYCLES_PER_LINE);
+    if ((event.sprite_dma & UINT8_C(0x01)) != 0U && line >= 101U &&
+        line <= 121U) {
+      saw_run = 1U;
+    }
+    /* Line 122 is the first line after the last display row: the sprite must
+     * no longer open its DMA window or stall the bus. */
+    if (line >= 122U && (event.sprite_dma != 0U || event.ba_low != 0U ||
+                         event.aec_low != 0U)) {
+      if (!require_condition(0, "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_NO_STEAL")) {
+        goto done;
+      }
+    }
+  }
+  if (!require_condition(saw_run != 0U,
+                         "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_RAN")) {
+    goto done;
+  }
+  if (!require_condition(
+          (a64_bus_read_cpu(machine, UINT16_C(0xD015)) & UINT8_C(0x01)) != 0U,
+          "PAL_VIC_SPRITE_DMA_ENDED_SPRITE_ENABLE_RETAINED")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  a64_machine_destroy(&machine);
+  return ok;
+}
+
+static int run_vic_sprite_dma_test(void) {
+  static const uint32_t sprite0_ba[] = {54U, 55U, 56U, 57U, 58U};
+  static const uint32_t sprite0_aec[] = {57U, 58U};
+  static const uint32_t sprite3_ba[] = {60U, 61U, 62U, 0U, 1U};
+  static const uint32_t sprite3_aec[] = {0U, 1U};
+  uint32_t elapsed[3] = {0U, 0U, 0U};
+  uint32_t raw[3] = {0U, 0U, 0U};
+  int delta_3;
+  int delta_8;
+  int ok = 1;
+
+  /* (1) Timer witness: print the measured elapsed counts and deltas first. */
+  if (!measure_sprite_dma(elapsed, raw)) {
+    return 0;
+  }
+  delta_3 = (int)elapsed[1] - (int)elapsed[0];
+  delta_8 = (int)elapsed[2] - (int)elapsed[0];
+  /* Absolute counts carry the explained bad-line residual (VIC-01); the
+   * sprite-DMA behavior itself is judged by the deltas below. */
+  if (!require_condition(
+          elapsed[0] + 4U >= A64_VIC_SPRITE_DMA_REF_0 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[0] <= A64_VIC_SPRITE_DMA_REF_0 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_0")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          elapsed[1] + 4U >= A64_VIC_SPRITE_DMA_REF_3 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[1] <= A64_VIC_SPRITE_DMA_REF_3 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_3")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          elapsed[2] + 4U >= A64_VIC_SPRITE_DMA_REF_8 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL &&
+              elapsed[2] <= A64_VIC_SPRITE_DMA_REF_8 -
+                                 A64_VIC_SPRITE_DMA_BAD_LINE_RESIDUAL + 4U,
+          "PAL_VIC_SPRITE_DMA_TIMER_8")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          delta_3 - (int)A64_VIC_SPRITE_DMA_DELTA_3_REF >= -4 &&
+              delta_3 - (int)A64_VIC_SPRITE_DMA_DELTA_3_REF <= 4,
+          "PAL_VIC_SPRITE_DMA_DELTA_3")) {
+    ok = 0;
+  }
+  if (!require_condition(
+          delta_8 - (int)A64_VIC_SPRITE_DMA_DELTA_8_REF >= -4 &&
+              delta_8 - (int)A64_VIC_SPRITE_DMA_DELTA_8_REF <= 4,
+          "PAL_VIC_SPRITE_DMA_DELTA_8")) {
+    ok = 0;
+  }
+
+  /* (3) Named-cycle structural assertions on the fixed window. */
+  if (!run_sprite_window(UINT8_C(0x01), 0U, "PAL_VIC_SPRITE_DMA_0",
+                         sprite0_ba, sizeof(sprite0_ba) / sizeof(sprite0_ba[0]),
+                         sprite0_aec,
+                         sizeof(sprite0_aec) / sizeof(sprite0_aec[0]), 54U)) {
+    ok = 0;
+  }
+  if (!run_sprite_window(UINT8_C(0x08), 3U, "PAL_VIC_SPRITE_DMA_3_WRAP",
+                         sprite3_ba, sizeof(sprite3_ba) / sizeof(sprite3_ba[0]),
+                         sprite3_aec,
+                         sizeof(sprite3_aec) / sizeof(sprite3_aec[0]), 60U)) {
+    ok = 0;
+  }
+  if (!run_ended_sprite_gate()) {
+    ok = 0;
+  }
+
+  if (ok != 0) {
+    (void)printf("pal_vic_sprite_dma: timer=ok windows=ok ended=ok "
+                 "result=pass\n");
+  }
+  return ok;
+}
+
 int main(int argc, char **argv) {
   uint8_t first_frame[FRAME_BYTES];
   uint8_t second_frame[FRAME_BYTES];
@@ -1742,6 +3102,9 @@ int main(int argc, char **argv) {
       (void)printf("pal_cpu_vic: reset/bus/raster/IRQ witnesses=pass\n");
     }
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--cpu-ba-aec") == 0) {
+    return run_cpu_ba_aec_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--vic-sprites") == 0) {
     return run_vic_sprites() ? 0 : 1;
@@ -1755,6 +3118,12 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--vic-sprite-timing") == 0) {
     return run_vic_sprite_timing() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--vic-badline-den") == 0) {
+    return run_vic_badline_den_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--vic-sprite-dma") == 0) {
+    return run_vic_sprite_dma_test() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--cia-sid") == 0) {
     const int result = run_cia_sid_test();
     if (result != 0) {
@@ -1762,9 +3131,24 @@ int main(int argc, char **argv) {
     }
     return result ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--sid-voices") == 0) {
+    return run_sid_voices_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-readback") == 0) {
+    return run_sid_readback_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-mix") == 0) {
+    return run_sid_mix_test() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--sid-noise") == 0) {
+    return run_sid_noise_test() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--partition") == 0) {
     const int result = run_partition_test();
     return result ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--instruction-retire") == 0) {
+    return run_instruction_retire_test() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--cpu-branch") == 0) {
     return run_nmos_branch_vectors() ? 0 : 1;

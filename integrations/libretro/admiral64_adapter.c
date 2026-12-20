@@ -12,7 +12,18 @@
 #include <unistd.h>
 
 #define A64_LIBRETRO_FRAME_CYCLES UINT64_C(19656)
-#define A64_LIBRETRO_RETURN_HOLD_CYCLES UINT64_C(10000)
+/* The KERNAL drives its jiffy clock and keyboard scan from CIA1 at 60 Hz
+ * (timer-A latch $4025 = 16421 cycles), independently of the PAL video frame.
+ * A RETURN hold shorter than one scan period is phase-dependent: if it starts
+ * just after a scan and ends before the next, the guest never reads it and the
+ * scheduled RUN is lost. Holding for exactly one scan period guarantees a scan
+ * falls inside the window from any boot phase, so the RETURN is never lost.
+ * The release still lands before the authored game first polls the matrix, so
+ * the game shows WAIT instead of starting immediately. */
+#define A64_LIBRETRO_KERNAL_SCAN_HZ UINT64_C(60)
+#define A64_LIBRETRO_RETURN_HOLD_CYCLES \
+  (((uint64_t)A64_GUEST_CLOCK_HZ + A64_LIBRETRO_KERNAL_SCAN_HZ - 1U) / \
+   A64_LIBRETRO_KERNAL_SCAN_HZ)
 #define A64_LIBRETRO_RUN_KEYS 4U
 #define A64_LIBRETRO_STARTUP_RUNS (A64_LIBRETRO_RUN_KEYS * 3U)
 #define A64_LIBRETRO_MAX_PRG_BYTES \
@@ -21,9 +32,33 @@
 #define A64_LIBRETRO_MAX_FIRMWARE_BYTES 8192U
 #define A64_LIBRETRO_CRT_HEADER_BYTES 64U
 #define A64_LIBRETRO_CRT_CHIP_HEADER_BYTES 16U
-#define A64_LIBRETRO_MAX_CRT_BYTES \
+#define A64_LIBRETRO_CRT_8K_BYTES \
   (A64_LIBRETRO_CRT_HEADER_BYTES + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + \
    A64_ROML_ROM_BYTES)
+#define A64_LIBRETRO_CRT_16K_BYTES                          \
+  (A64_LIBRETRO_CRT_HEADER_BYTES +                          \
+   2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
+#define A64_LIBRETRO_CRT_16K_SINGLE_BYTES                  \
+  (A64_LIBRETRO_CRT_HEADER_BYTES +                         \
+   A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
+#define A64_LIBRETRO_AUDIO_QUEUE_FRAMES 4096U
+
+/* a64_machine_advance_av returns A64_LIMIT_EXCEEDED when a frame's exact sample
+ * count exceeds the destination, so a successful advance can never report more
+ * samples than `mono` holds. Pin the scratch bound to one PAL frame at compile
+ * time so a timing or sample-rate change cannot quietly overflow it. */
+_Static_assert(((uint64_t)A64_PAL_CYCLES_PER_FRAME * A64_AUDIO_SAMPLE_RATE_HZ) /
+                       A64_GUEST_CLOCK_HZ + 1U <=
+                   (A64_LIBRETRO_MAX_FIRMWARE_BYTES / 8U),
+               "libretro audio scratch must hold one PAL frame of samples");
+
+/* The ABI test observes the drop counter through dlsym, so the accessor must
+ * stay in the dynamic symbol table despite the hidden visibility preset. */
+#if defined(__GNUC__) || defined(__clang__)
+#define A64_LIBRETRO_TEST_EXPORT __attribute__((visibility("default")))
+#else
+#define A64_LIBRETRO_TEST_EXPORT
+#endif
 
 typedef enum a64_libretro_media_kind {
   A64_LIBRETRO_MEDIA_NONE = 0,
@@ -47,6 +82,9 @@ struct a64_libretro_state {
   unsigned port_device[2];
   a64_libretro_media_kind media_kind;
   uint8_t cpu_halt_reported;
+  int16_t audio_queue[A64_LIBRETRO_AUDIO_QUEUE_FRAMES * 2U];
+  size_t audio_queue_count;
+  uint64_t audio_dropped_frames;
 };
 
 static struct a64_libretro_state a64_state;
@@ -61,6 +99,60 @@ static uint8_t a64_rgb24[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
 static uint32_t a64_xrgb8888[A64_FRAME_WIDTH * A64_FRAME_HEIGHT];
 
 static char a64_halt_message[96];
+
+/* Test-only diagnostic: how many frames the bounded queue had to drop. */
+A64_LIBRETRO_TEST_EXPORT uint64_t a64_libretro_audio_dropped_frames(void) {
+  return a64_state.audio_dropped_frames;
+}
+
+static void a64_audio_queue_reset(void) {
+  a64_state.audio_queue_count = 0U;
+  a64_state.audio_dropped_frames = 0U;
+}
+
+/* Append interleaved stereo frames, dropping the oldest on overflow. */
+static void a64_audio_queue_append(const int16_t *frames, size_t count) {
+  size_t excess;
+  if (count == 0U) {
+    return;
+  }
+  if (count >= (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) {
+    a64_state.audio_dropped_frames +=
+        (uint64_t)(a64_state.audio_queue_count + count -
+                   (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES);
+    memcpy(a64_state.audio_queue,
+           frames + (count - (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) * 2U,
+           (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count = (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES;
+    return;
+  }
+  if (a64_state.audio_queue_count + count >
+      (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES) {
+    excess = a64_state.audio_queue_count + count -
+             (size_t)A64_LIBRETRO_AUDIO_QUEUE_FRAMES;
+    memmove(a64_state.audio_queue, a64_state.audio_queue + excess * 2U,
+            (a64_state.audio_queue_count - excess) * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count -= excess;
+    a64_state.audio_dropped_frames += (uint64_t)excess;
+  }
+  memcpy(a64_state.audio_queue + a64_state.audio_queue_count * 2U, frames,
+         count * 2U * sizeof(int16_t));
+  a64_state.audio_queue_count += count;
+}
+
+/* Drop the accepted prefix so the remainder is retried on the next call. */
+static void a64_audio_queue_consume(size_t accepted) {
+  if (accepted == 0U || a64_state.audio_queue_count == 0U) {
+    return;
+  }
+  if (accepted < a64_state.audio_queue_count) {
+    memmove(a64_state.audio_queue, a64_state.audio_queue + accepted * 2U,
+            (a64_state.audio_queue_count - accepted) * 2U * sizeof(int16_t));
+    a64_state.audio_queue_count -= accepted;
+    return;
+  }
+  a64_state.audio_queue_count = 0U;
+}
 
 static void a64_report(enum retro_log_level level, const char *format, ...) {
   va_list arguments;
@@ -131,6 +223,8 @@ static const char *a64_firmware_issue_name(a64_firmware_issue issue) {
     return "malformed cartridge ROM";
   case A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT:
     return "cartridge cold-start entry timed out";
+  case A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR:
+    return "Ultimax reset vector is outside cartridge ROM";
   case A64_FIRMWARE_ISSUE_NONE:
   default:
     return "unknown";
@@ -348,31 +442,27 @@ static int a64_bytes_are_zero(const uint8_t *bytes, size_t size) {
   return 1;
 }
 
-static const char *a64_parse_crt(const uint8_t *data, size_t size,
-                                 const uint8_t **out_roml) {
-  static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
-      'C', '6', '4', ' ', 'C', 'A', 'R', 'T', 'R', 'I', 'D', 'G', 'E', ' ',
-      ' ', ' '};
+/* The decoder resolves the layout and the ROM spans the machine will borrow
+ * for the boot call; the spans stay file-local to the adapter. */
+typedef struct a64_crt_spans {
+  const uint8_t *roml;
+  const uint8_t *romh;
+  a64_cartridge_layout layout;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  size_t bank_count;
+} a64_crt_spans;
+
+/* EXROM low / GAME high: one 8 KiB ROML packet at $8000 in bank 0. */
+static const char *a64_parse_crt_8k(const uint8_t *data, size_t size,
+                                    a64_crt_spans *out) {
   static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t second_chip = A64_LIBRETRO_CRT_HEADER_BYTES +
+                             A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                             A64_ROML_ROM_BYTES;
   uint32_t chip_packet_size;
   uint16_t rom_size;
-  if (data == NULL || size < A64_LIBRETRO_CRT_HEADER_BYTES) {
-    return "header is truncated";
-  }
-  if (memcmp(data, signature, sizeof(signature)) != 0) {
-    return "header signature is invalid";
-  }
-  if (a64_read_be32(data + 0x10U) != A64_LIBRETRO_CRT_HEADER_BYTES) {
-    return "header size must be 64 bytes";
-  }
-  if (a64_read_be16(data + 0x14U) != UINT16_C(0x0100)) {
-    return "only CRT version 1.0 is supported";
-  }
   if (a64_read_be16(data + 0x16U) != 0U) {
     return "only normal hardware type 0 is supported";
-  }
-  if (data[0x18U] != 0U || data[0x19U] != 1U) {
-    return "normal 8 KiB mode requires EXROM low and GAME high";
   }
   if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
     return "reserved header bytes must be zero";
@@ -405,12 +495,327 @@ static const char *a64_parse_crt(const uint8_t *data, size_t size,
   if ((size_t)rom_size != A64_ROML_ROM_BYTES) {
     return "ROM CHIP image size must be 8192 bytes";
   }
-  if (size != A64_LIBRETRO_MAX_CRT_BYTES) {
+  /* A second CHIP header in the high slot means the file is a 16 KiB image:
+   * report the GAME-high cause rather than the trailing-data string. */
+  if (size >= second_chip + sizeof(chip_signature) &&
+      memcmp(data + second_chip, chip_signature, sizeof(chip_signature)) == 0) {
+    return "16 KiB mode requires EXROM low and GAME low";
+  }
+  if (size != A64_LIBRETRO_CRT_8K_BYTES) {
     return "expected one ROM CHIP packet and no trailing data";
   }
-  *out_roml = data + A64_LIBRETRO_CRT_HEADER_BYTES +
+  out->roml = data + A64_LIBRETRO_CRT_HEADER_BYTES +
               A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_ROML_8K;
   return NULL;
+}
+
+/* EXROM low / GAME low: one 16 KiB ROM CHIP packet at $8000. The first half
+ * is ROML and the second half is ROMH. The declared packet size, never the
+ * packet count, is what selects this shape: an 8 KiB GAME-low image declares
+ * 8208 bytes and stays refused by the two-packet branch. */
+static const char *a64_parse_crt_16k_single(const uint8_t *data, size_t size,
+                                            a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const uint32_t packet_size =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES;
+  if (size < A64_LIBRETRO_CRT_16K_SINGLE_BYTES) {
+    return "16 KiB single ROM CHIP packet is truncated";
+  }
+  if (memcmp(data + chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + chip + 4U) != packet_size) {
+    return "16 KiB single ROM CHIP packet is truncated";
+  }
+  if (a64_read_be16(data + chip + 8U) != 0U) {
+    return "ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + chip + 10U) != 0U) {
+    return "only ROM bank 0 is supported";
+  }
+  if (a64_read_be16(data + chip + 12U) != UINT16_C(0x8000)) {
+    return "16 KiB mode requires the single ROM CHIP at $8000";
+  }
+  if ((size_t)a64_read_be16(data + chip + 14U) !=
+      2U * A64_ROML_ROM_BYTES) {
+    return "16 KiB mode requires the single ROM CHIP to hold 16384 bytes";
+  }
+  if (size != A64_LIBRETRO_CRT_16K_SINGLE_BYTES) {
+    return "expected one 16 KiB ROM CHIP packet and no trailing data";
+  }
+  out->roml = data + chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh = out->roml + A64_ROML_ROM_BYTES;
+  out->layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
+  return NULL;
+}
+
+/* Magic Desk: hardware type 19 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The ROM CHIP packets are assembled into an ordered
+ * bank array indexed by the declared bank number, never by packet order. Every bound is checked before the fixed
+ * banks[] and seen[] arrays are touched: the machine's 64-bank cap runs only
+ * after the image exists, so this parser's own check is the load-bearing one.
+ * A declared bank of 63 is the highest accepted; 64 and above are refused. */
+static const char *a64_parse_crt_magic_desk(const uint8_t *data, size_t size,
+                                            a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const uint32_t packet_bytes =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset = header;
+  size_t highest = 0U;
+  size_t bank_count;
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Magic Desk reserved header bytes must be zero";
+  }
+  if (size < header + chip_header) {
+    return "Magic Desk cartridge is truncated";
+  }
+  memset(seen, 0, sizeof(seen));
+  while (offset + chip_header <= size) {
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "Magic Desk ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != packet_bytes) {
+      return "Magic Desk ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "Magic Desk ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    /* Check the declared bank before indexing the fixed arrays: a file could
+     * otherwise select seen[65535] or banks[65535]. */
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS) {
+      return "Magic Desk ROM CHIP bank must be below 64";
+    }
+    if (seen[bank] != 0U) {
+      return "Magic Desk ROM CHIP bank appears more than once";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES ||
+        offset + chip_header + A64_ROML_ROM_BYTES > size) {
+      return "Magic Desk ROM CHIP packet must hold 8192 bytes";
+    }
+    banks[bank].data = data + offset + chip_header;
+    banks[bank].size_bytes = A64_ROML_ROM_BYTES;
+    seen[bank] = 1U;
+    if ((size_t)bank > highest) {
+      highest = (size_t)bank;
+    }
+    offset += chip_header + A64_ROML_ROM_BYTES;
+  }
+  if (offset != size) {
+    return "expected Magic Desk ROM CHIP packets and no trailing data";
+  }
+  bank_count = highest + 1U;
+  if (bank_count < 2U) {
+    return "Magic Desk requires at least two ROM CHIP banks";
+  }
+  {
+    size_t index;
+    for (index = 0U; index < bank_count; ++index) {
+      if (seen[index] == 0U) {
+        return "Magic Desk ROM CHIP bank sequence has a gap";
+      }
+    }
+  }
+  out->roml = banks[0].data;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_MAGIC_DESK;
+  out->bank_count = bank_count;
+  {
+    size_t index;
+    for (index = 0U; index < bank_count; ++index) {
+      out->banks[index] = banks[index];
+    }
+  }
+  return NULL;
+}
+
+/* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
+static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
+                                     a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t low_chip = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t high_chip = A64_LIBRETRO_CRT_HEADER_BYTES +
+                           A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                           A64_ROML_ROM_BYTES;
+  const char *const two_packets =
+      "16 KiB mode requires exactly two ROM CHIP packets";
+  if (a64_read_be16(data + 0x16U) != 0U) {
+    return "bank-switched cartridge hardware types are not supported";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "reserved header bytes must be zero";
+  }
+  /* The declared packet size decides, and it is read only after the length
+   * check, so a short file never supplies it. The two-packet path below is
+   * untouched: an 8208-byte GAME-low image still reaches its refusal. */
+  if (size >= low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES &&
+      memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) == 0 &&
+      a64_read_be32(data + low_chip + 4U) ==
+          A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) {
+    return a64_parse_crt_16k_single(data, size, out);
+  }
+  if (size < low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES ||
+      memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + low_chip + 4U) !=
+          A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES ||
+      a64_read_be16(data + low_chip + 8U) != 0U) {
+    return two_packets;
+  }
+  if (a64_read_be16(data + low_chip + 10U) != 0U) {
+    return "16 KiB mode requires ROM bank 0 on both ROM CHIP packets";
+  }
+  if (a64_read_be16(data + low_chip + 12U) != UINT16_C(0x8000)) {
+    return "16 KiB mode requires the low ROM CHIP at $8000";
+  }
+  if ((size_t)a64_read_be16(data + low_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return two_packets;
+  }
+  if (size < high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES ||
+      memcmp(data + high_chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + high_chip + 4U) !=
+          A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES ||
+      a64_read_be16(data + high_chip + 8U) != 0U) {
+    return two_packets;
+  }
+  if (a64_read_be16(data + high_chip + 10U) != 0U) {
+    return "16 KiB mode requires ROM bank 0 on both ROM CHIP packets";
+  }
+  if (a64_read_be16(data + high_chip + 12U) != UINT16_C(0xA000)) {
+    return "16 KiB mode requires the high ROM CHIP at $A000";
+  }
+  if ((size_t)a64_read_be16(data + high_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return two_packets;
+  }
+  if (size != A64_LIBRETRO_CRT_16K_BYTES) {
+    return "expected two ROM CHIP packets and no trailing data";
+  }
+  out->roml =
+      data + low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh =
+      data + high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->layout = A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K;
+  return NULL;
+}
+
+/* EXROM high / GAME low: two 8 KiB ROM CHIP packets at $8000 (ROML) and
+ * $E000 (ROMH), the shape VICE's -cartultimax writes. A single 16 KiB CHIP
+ * encoding is refused by name. Every read is guarded by the length check that
+ * precedes it, and the total is a fixed constant, never a product of the
+ * file's declared sizes. */
+static const char *a64_parse_crt_ultimax(const uint8_t *data, size_t size,
+                                         a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t low_chip = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t high_chip = A64_LIBRETRO_CRT_HEADER_BYTES +
+                           A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                           A64_ROML_ROM_BYTES;
+  const uint32_t rom_packet =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  if (a64_read_be16(data + 0x16U) != 0U) {
+    return "Ultimax mode requires hardware type 0";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Ultimax reserved header bytes must be zero";
+  }
+  if (size < low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES) {
+    return "Ultimax cartridge is truncated";
+  }
+  if (memcmp(data + low_chip, chip_signature, sizeof(chip_signature)) != 0) {
+    return "Ultimax ROM CHIP packet is missing";
+  }
+  if (a64_read_be32(data + low_chip + 4U) ==
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) {
+    return "Ultimax requires two 8 KiB ROM CHIP packets, not one 16 KiB CHIP";
+  }
+  if (a64_read_be32(data + low_chip + 4U) != rom_packet) {
+    return "Ultimax ROM CHIP packet must contain exactly 8192 bytes";
+  }
+  if (a64_read_be16(data + low_chip + 8U) != 0U) {
+    return "Ultimax ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + low_chip + 10U) != 0U) {
+    return "Ultimax ROM CHIP packets must use bank 0";
+  }
+  if (a64_read_be16(data + low_chip + 12U) != UINT16_C(0x8000)) {
+    return "Ultimax ROM CHIP packet must load at $8000";
+  }
+  if ((size_t)a64_read_be16(data + low_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return "Ultimax ROM CHIP packet must contain exactly 8192 bytes";
+  }
+  if (size < high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES ||
+      memcmp(data + high_chip, chip_signature, sizeof(chip_signature)) != 0 ||
+      a64_read_be32(data + high_chip + 4U) != rom_packet) {
+    return "Ultimax high ROM CHIP packet is missing or wrong-sized";
+  }
+  if (a64_read_be16(data + high_chip + 8U) != 0U) {
+    return "Ultimax high ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + high_chip + 10U) != 0U) {
+    return "Ultimax ROM CHIP packets must use bank 0";
+  }
+  if (a64_read_be16(data + high_chip + 12U) != UINT16_C(0xE000)) {
+    return "Ultimax high ROM CHIP packet must load at $E000";
+  }
+  if ((size_t)a64_read_be16(data + high_chip + 14U) != A64_ROML_ROM_BYTES) {
+    return "Ultimax high ROM CHIP packet is missing or wrong-sized";
+  }
+  if (size != A64_LIBRETRO_CRT_HEADER_BYTES +
+                  2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES +
+                        A64_ROML_ROM_BYTES)) {
+    return "expected two Ultimax ROM CHIP packets and no trailing data";
+  }
+  out->roml = data + low_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->romh = data + high_chip + A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  out->layout = A64_CARTRIDGE_LAYOUT_ULTIMAX;
+  return NULL;
+}
+
+/* Every refusal names its own cause; hardware type 19 is resolved before the
+ * EXROM/GAME pair, and the remaining pair order keeps each existing 8 KiB
+ * string reachable. */
+static const char *a64_parse_crt(const uint8_t *data, size_t size,
+                                 a64_crt_spans *out) {
+  static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
+      'C', '6', '4', ' ', 'C', 'A', 'R', 'T', 'R', 'I', 'D', 'G', 'E', ' ',
+      ' ', ' '};
+  uint8_t exrom;
+  uint8_t game;
+  *out = (a64_crt_spans){0};
+  if (data == NULL || size < A64_LIBRETRO_CRT_HEADER_BYTES) {
+    return "header is truncated";
+  }
+  if (memcmp(data, signature, sizeof(signature)) != 0) {
+    return "header signature is invalid";
+  }
+  if (a64_read_be32(data + 0x10U) != A64_LIBRETRO_CRT_HEADER_BYTES) {
+    return "header size must be 64 bytes";
+  }
+  if (a64_read_be16(data + 0x14U) != UINT16_C(0x0100)) {
+    return "only CRT version 1.0 is supported";
+  }
+  /* Retail Magic Desk images declare (0,1), and VICE ignores the pair for
+   * hardware type 19, so the type must select the layout before the pair. */
+  if (a64_read_be16(data + 0x16U) == 19U) {
+    return a64_parse_crt_magic_desk(data, size, out);
+  }
+  exrom = data[0x18U];
+  game = data[0x19U];
+  if (exrom == 0U && game == 1U) {
+    return a64_parse_crt_8k(data, size, out);
+  }
+  if (exrom == 0U && game == 0U) {
+    return a64_parse_crt_16k(data, size, out);
+  }
+  if (exrom == 1U && game == 0U) {
+    return a64_parse_crt_ultimax(data, size, out);
+  }
+  return "normal 8 KiB mode requires EXROM low and GAME high";
 }
 
 static int a64_game_is_crt(const struct retro_game_info *game) {
@@ -520,6 +925,7 @@ static void a64_commit_session(a64_machine *machine, uint8_t *prg,
                                : 0U;
   a64_state.media_kind = media_kind;
   a64_state.cpu_halt_reported = 0U;
+  a64_audio_queue_reset();
 }
 
 static int16_t a64_key(unsigned key) {
@@ -647,6 +1053,7 @@ void retro_init(void) {
   a64_state.port_device[0] = RETRO_DEVICE_JOYPAD;
   a64_state.port_device[1] = RETRO_DEVICE_JOYPAD;
   a64_log = NULL;
+  a64_audio_queue_reset();
   if (a64_environment != NULL) {
     (void)a64_environment(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &a64_log);
   }
@@ -663,6 +1070,7 @@ void retro_deinit(void) {
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
   a64_state.cpu_halt_reported = 0U;
   a64_log = NULL;
+  a64_audio_queue_reset();
 }
 
 void retro_get_system_info(struct retro_system_info *info) {
@@ -700,6 +1108,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 void retro_reset(void) {
   a64_machine *candidate;
   uint8_t *prg_copy;
+  a64_audio_queue_reset();
   if (a64_state.machine == NULL) {
     return;
   }
@@ -761,11 +1170,12 @@ void retro_run(void) {
   }
   /* The halting frame is still presented; later frames keep it and are silent. */
   frozen = a64_state.cpu_halt_reported != 0U;
+  /* A successful advance guarantees produced <= capacity (see the static
+   * assert above), so only the failure and frame-validity cases are checked. */
   if (a64_machine_advance_av(a64_state.machine, A64_LIBRETRO_FRAME_CYCLES,
                              mono, sizeof(mono) / sizeof(mono[0]),
                              &result) != A64_OK ||
-      result.frame_valid == 0U || result.audio_samples_produced >
-                                      sizeof(mono) / sizeof(mono[0])) {
+      result.frame_valid == 0U) {
     a64_report(RETRO_LOG_ERROR,
                "admiral64: bounded PAL frame advance failed\n");
     return;
@@ -776,8 +1186,30 @@ void retro_run(void) {
     stereo[sample * 2U + 1U] = stereo[sample * 2U];
   }
   if (a64_audio_sample_batch != NULL) {
-    (void)a64_audio_sample_batch(stereo, result.audio_samples_produced);
+    if (a64_state.audio_queue_count == 0U) {
+      size_t accepted =
+          a64_audio_sample_batch(stereo, result.audio_samples_produced);
+      if (accepted > result.audio_samples_produced) {
+        accepted = result.audio_samples_produced;
+      }
+      a64_audio_queue_append(stereo + accepted * 2U,
+                             result.audio_samples_produced - accepted);
+    } else {
+      size_t accepted;
+      a64_audio_queue_append(stereo, result.audio_samples_produced);
+      accepted = a64_audio_sample_batch(a64_state.audio_queue,
+                                        a64_state.audio_queue_count);
+      if (accepted > a64_state.audio_queue_count) {
+        accepted = a64_state.audio_queue_count;
+      }
+      a64_audio_queue_consume(accepted);
+    }
   } else if (a64_audio_sample != NULL) {
+    /* The single-sample path drains the queue before the new frame. */
+    while (a64_state.audio_queue_count != 0U) {
+      a64_audio_sample(a64_state.audio_queue[0], a64_state.audio_queue[1]);
+      a64_audio_queue_consume(1U);
+    }
     for (sample = 0U; sample < result.audio_samples_produced; ++sample) {
       a64_audio_sample(stereo[sample * 2U], stereo[sample * 2U + 1U]);
     }
@@ -826,7 +1258,7 @@ bool retro_load_game(const struct retro_game_info *game) {
   a64_firmware_set firmware = {0};
   a64_machine *candidate = NULL;
   uint8_t *prg_copy;
-  const uint8_t *roml = NULL;
+  a64_crt_spans spans = {0};
   const int is_crt = a64_game_is_crt(game);
   if (game == NULL || game->data == NULL || game->size == 0U) {
     a64_report(RETRO_LOG_ERROR, "admiral64: bounded game data is required\n");
@@ -834,7 +1266,7 @@ bool retro_load_game(const struct retro_game_info *game) {
   }
   if (is_crt) {
     const char *parse_error = a64_parse_crt((const uint8_t *)game->data,
-                                            game->size, &roml);
+                                            game->size, &spans);
     if (parse_error != NULL) {
       a64_report(RETRO_LOG_ERROR, "admiral64: CRT refused: %s\n", parse_error);
       return false;
@@ -850,10 +1282,19 @@ bool retro_load_game(const struct retro_game_info *game) {
   if (is_crt) {
     a64_firmware_diagnostic diagnostic = {
         A64_FIRMWARE_ROLE_NONE, A64_FIRMWARE_ISSUE_NONE};
+    /* The bank views are passed only when the route assembled them: the 8 KiB,
+     * 16 KiB and Ultimax shape checks refuse a non-NULL banks pointer. */
+    const a64_rom_view *banks =
+        spans.bank_count != 0U ? spans.banks : NULL;
+    const a64_cartridge_image image = a64_cartridge_image_initialize(
+        spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+        (a64_rom_view){spans.romh,
+                       spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U},
+        banks, spans.bank_count);
     const a64_status status =
         a64_load_cartridge_firmware(&storage, &firmware)
-            ? a64_machine_boot_cartridge(&candidate, &firmware, roml,
-                                         A64_ROML_ROM_BYTES, &diagnostic)
+            ? a64_machine_boot_cartridge_image(&candidate, &firmware, &image,
+                                               &diagnostic)
             : A64_INVALID_ARGUMENT;
     if (status != A64_OK) {
       if (diagnostic.issue == A64_FIRMWARE_ISSUE_BAD_CARTRIDGE) {
@@ -912,6 +1353,7 @@ void retro_unload_game(void) {
   a64_state.startup_runs = 0U;
   a64_state.media_kind = A64_LIBRETRO_MEDIA_NONE;
   a64_state.cpu_halt_reported = 0U;
+  a64_audio_queue_reset();
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }

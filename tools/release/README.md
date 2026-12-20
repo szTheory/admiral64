@@ -1,4 +1,4 @@
-# admiral64 v0.2.0 (experimental prerelease)
+# admiral64 v0.5.0 (experimental prerelease)
 
 This file records no stock-firmware, frontend or Steam Deck acceptance.
 Qualification evidence is listed with the release.
@@ -20,7 +20,28 @@ tables of `candidate/BUILD.txt`. That file also records how the core was built.
 
 No firmware is included. You supply the system ROM `390852-01.u4` and the
 character ROM `901225-01.u5`, and place both in the `c64gs/` directory inside
-your frontend's system directory.
+your frontend's system directory. A `.prg` file also needs three generic ROMs
+in that same system directory: `basic_generic.rom`, `kernal_generic.rom` and
+`chargen_openroms.rom`. No compatibility is claimed for PRG content.
+
+## Sound and timing
+
+The sound here is audible, not chip-faithful: it is modelled to be pleasant and
+recognisable, not to match the chip measurement by measurement. This release
+changes:
+
+- the three-voice SID, with its pinned noise vector;
+- the BA/AEC bus-stall corrections;
+- the frame-latched DEN sampled on raster line $30;
+- sprite DMA timing.
+
+The remaining limits are:
+
+- unexpanded single-colour sprites;
+- sprite collisions are latched in $D01E but raise no interrupt, and $D01F is not modelled;
+- no SID filter;
+- combined waveforms unmodelled;
+- a simplified envelope.
 
 ## 1. Check the download
 
@@ -28,14 +49,14 @@ Run this beside the downloaded archive and its `.sha256` file, before you
 extract or run anything:
 
 ```sh
-sha256sum -c admiral64-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c admiral64-v0.5.0-linux-x86_64.tar.gz.sha256
 ```
 
 Then extract and check the files:
 
 ```sh
-tar -xzf admiral64-v0.2.0-linux-x86_64.tar.gz
-cd admiral64-v0.2.0-linux-x86_64
+tar -xzf admiral64-v0.5.0-linux-x86_64.tar.gz
+cd admiral64-v0.5.0-linux-x86_64
 sha256sum -c SHA256SUMS
 ```
 
@@ -44,16 +65,18 @@ file were not both replaced, so take the digest from the release itself.
 
 ## 2. Install
 
-Choose your frontend's core directory and the content directory for this
-system. Both must exist. Quit the frontend first.
+Choose your frontend's core directory, the content directory for this system
+and the core-info directory. All three must exist. Quit the frontend first.
 
 ```sh
-./install.sh --core-dir DIR --content-dir DIR
+./install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-The script writes `admiral64_libretro.so` to the core directory and
-`Beacon.crt` to the content directory. Files already at those two paths are
-backed up with the suffix `.a64-previous`.
+The script writes `admiral64_libretro.so` to the core directory, `Beacon.crt`
+to the content directory and `admiral64_libretro.info` to the core-info
+directory. Files already at those three paths are backed up with the suffix
+`.a64-previous`. The `.info` is the libretro core metadata, so the frontend
+shows the core name, the supported extensions and the firmware entries.
 
 ## 3. Play
 
@@ -68,12 +91,13 @@ backed up with the suffix `.a64-previous`.
 Quit the frontend, then run the rollback script with the same directories:
 
 ```sh
-./rollback.sh --core-dir DIR --content-dir DIR
+./rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-It restores the backed-up files and removes files that did not exist before the
-install. Keep this extracted bundle until you no longer need to roll back. It
-refuses to overwrite a core or cartridge that changed after the install.
+It restores the backed-up core, cartridge and `.info`, and removes the three
+files that did not exist before the install. Keep this extracted bundle until
+you no longer need to roll back. It refuses to overwrite a core, cartridge or
+`.info` that changed after the install.
 
 ## 5. Recover
 

@@ -4,11 +4,11 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 check="$root/tools/check-libretro.sh"
 case "${1:-}" in
-  --authored|--stock) mode=${1#--} ;;
+  --authored|--stock|--halt) mode=${1#--} ;;
   *) mode= ;;
 esac
 if [ "$#" -ne 2 ] || [ -z "$mode" ]; then
-  printf '%s\n' 'Usage: tools/check-c64gs.sh --authored|--stock CANDIDATE_DIR' >&2
+  printf '%s\n' 'Usage: tools/check-c64gs.sh --authored|--stock|--halt CANDIDATE_DIR' >&2
   exit 2
 fi
 
@@ -106,6 +106,9 @@ docker build $cache_args --platform linux/amd64 --iidfile "$work/image" "$root/t
 image=$(cat "$work/image")
 printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
   "$mode" "$manifest" "$revision" "$image"
+status=0
+# The authored route now makes four ES-DE launches (Beacon, 16 KiB, Ultimax and
+# Magic Desk), so the three-launch 240-second budget is deliberately raised.
 docker run --rm --init --cidfile "$work/container" --pull never --platform linux/amd64 \
   --network none --read-only --tmpfs /tmp:exec,size=768m \
   --user "$(id -u):$(id -g)" \
@@ -113,8 +116,43 @@ docker run --rm --init --cidfile "$work/container" --pull never --platform linux
   --mount "type=bind,source=$work/system,target=/firmware,readonly" \
   --mount "type=bind,source=$candidate,target=/candidate,readonly" \
   --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
-  "$image" timeout -k 5s 240s /smoke/run.sh "$mode"
+  "$image" timeout -k 5s 360s /smoke/run.sh "$mode" > "$work/run.log" 2>&1 ||
+  status=$?
+cat "$work/run.log"
+[ "$status" -eq 0 ] || fail "container route exited with status $status"
 "$check" --verify-candidate "$candidate"
+# A halt run is CI evidence, not stock or Deck evidence: it proves the core log
+# named the halt inside the real frontend, so it exits before the receipt block.
+if [ "$mode" = halt ]; then
+  printf 'check-c64gs: halt ABI and isolated ES-DE → RetroArch smoke passed\n'
+  exit 0
+fi
+# The 16 KiB, Ultimax and Magic Desk CRTs are generated inside the container,
+# so their digests come from the captured run log. Record only a parsed,
+# validated value.
+authored16=
+authored_ultimax=
+authored_magic_desk=
+if [ "$mode" = authored ]; then
+  authored16=$(sed -n 's/^authored16_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored16" in
+    ''|*[!0-9a-f]*) fail 'authored 16 KiB digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored16}" -eq 64 ] ||
+    fail 'authored 16 KiB digest must be 64 hex characters'
+  authored_ultimax=$(sed -n 's/^authored_ultimax_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_ultimax" in
+    ''|*[!0-9a-f]*) fail 'authored Ultimax digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_ultimax}" -eq 64 ] ||
+    fail 'authored Ultimax digest must be 64 hex characters'
+  authored_magic_desk=$(sed -n 's/^authored_magic_desk_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_magic_desk" in
+    ''|*[!0-9a-f]*) fail 'authored Magic Desk digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_magic_desk}" -eq 64 ] ||
+    fail 'authored Magic Desk digest must be 64 hex characters'
+fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
 receipt="$receipts/c64gs-$mode-$manifest.txt"
@@ -128,6 +166,11 @@ receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
     "$(awk '$2 == "admiral64_libretro.so" { print $1 }' "$candidate/SHA256SUMS")"
   printf 'beacon_crt_sha256=%s\n' \
     "$(awk '$2 == "beacon.crt" { print $1 }' "$candidate/SHA256SUMS")"
+  if [ "$mode" = authored ]; then
+    printf 'authored16_crt_sha256=%s\n' "$authored16"
+    printf 'authored_ultimax_crt_sha256=%s\n' "$authored_ultimax"
+    printf 'authored_magic_desk_crt_sha256=%s\n' "$authored_magic_desk"
+  fi
   printf 'source_revision=%s\n' "$revision"
   printf 'candidate_manifest=%s\n' "$manifest"
   printf 'frontend_image=%s\n' "$image"

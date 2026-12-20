@@ -281,7 +281,9 @@ make_candidate() {
   printf 'fake core\n' > "$build/$CORE"
   printf 'fake relay\n' > "$build/relay.prg"
   printf 'fake libretro license\n' > "$build/LIBRETRO-LICENSE.txt"
-  set -- "$1" "$2" "${3:-}" "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt
+  printf 'fake libretro info\n' > "$build/admiral64_libretro.info"
+  set -- "$1" "$2" "${3:-}" "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt \
+    admiral64_libretro.info
   {
     printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass'
     [ "$3" = uncartridged ] || printf '%s\n' 'abi_cartridge_authored=pass'
@@ -373,25 +375,31 @@ new_profile() {
   PROFILE="$CASE/profile"
   CORE_DIR="$PROFILE/core dir"
   CONTENT_DIR="$PROFILE/content dir"
-  mkdir -p "$CORE_DIR" "$CONTENT_DIR"
+  CORE_INFO_DIR="$PROFILE/core info dir"
+  mkdir -p "$CORE_DIR" "$CONTENT_DIR" "$CORE_INFO_DIR"
 }
 
 previous_files() {
   printf 'previous core\n' > "$CORE_DIR/$CORE"
   printf 'previous cartridge\n' > "$CONTENT_DIR/Beacon.crt"
+  printf 'previous info\n' > "$CORE_INFO_DIR/admiral64_libretro.info"
 }
 
 install_bundle() {
-  "$BUNDLE/install.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+  "$BUNDLE/install.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 rollback_bundle() {
-  "$BUNDLE/rollback.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+  "$BUNDLE/rollback.sh" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 is_installed() {
   cmp "$BUNDLE/candidate/$CORE" "$CORE_DIR/$CORE" || die 'core not installed'
   cmp "$BUNDLE/candidate/beacon.crt" "$CONTENT_DIR/Beacon.crt" || die 'cartridge not installed'
+  cmp "$BUNDLE/candidate/admiral64_libretro.info" \
+    "$CORE_INFO_DIR/admiral64_libretro.info" || die '.info not installed'
 }
 
 # Replaces one command for the script under test: $1 is cp or mv, $2 matches
@@ -440,10 +448,10 @@ case_bundle_layout() {
       install.sh rollback.sh \
       candidate/BEACON-LICENSE.txt candidate/BUILD.txt candidate/CORE-SHA256 \
       candidate/LIBRETRO-LICENSE.txt candidate/SHA256SUMS "candidate/$CORE" \
-      candidate/beacon.crt candidate/relay.prg; do
+      candidate/admiral64_libretro.info candidate/beacon.crt candidate/relay.prg; do
     grep -qx -- "$member" "$CASE/members" || die "missing member $member"
   done
-  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 16 ] || die 'unexpected members'
+  [ "$(wc -l < "$CASE/members" | tr -d ' ')" = 17 ] || die 'unexpected members'
   diff -r "$MASTER_CANDIDATE" "$PROFILE/candidate" || die 'candidate/ differs'
   for key in packaging_revision candidate_manifest candidate_source_revision \
       core_sha256 beacon_crt_sha256; do
@@ -484,14 +492,18 @@ case_round_trip_symlinked() {
   previous_files
   ln -s 'core dir' "$PROFILE/core link"
   ln -s 'content dir' "$PROFILE/content link"
+  ln -s 'core info dir' "$PROFILE/core info link"
   snapshot "$PROFILE" > "$CASE/start"
   succeeds "$BUNDLE/install.sh" --core-dir "$PROFILE/core link" \
-    --content-dir "$PROFILE/content link"
+    --content-dir "$PROFILE/content link" --core-info-dir "$PROFILE/core info link"
   is_installed
   grep -qx "content_dir=$CONTENT_DIR" "$CORE_DIR/admiral64-install.state" ||
     die 'the record does not hold the resolved content directory'
+  grep -qx "info_dir=$CORE_INFO_DIR" "$CORE_DIR/admiral64-install.state" ||
+    die 'the record does not hold the resolved core info directory'
   cd "$PROFILE"
-  succeeds "$BUNDLE/rollback.sh" --content-dir 'content dir' --core-dir 'core link'
+  succeeds "$BUNDLE/rollback.sh" --content-dir 'content dir' --core-dir 'core link' \
+    --core-info-dir 'core info link'
   same_as "$CASE/start"
 }
 
@@ -505,14 +517,29 @@ case_reinstall() {
   same_as "$CASE/installed"
 }
 
+case_reinstall_info() {
+  new_profile
+  previous_files
+  succeeds install_bundle
+  rm "$CORE_INFO_DIR/admiral64_libretro.info"
+  refuses 1 'an install of this bundle is incomplete or its files changed' install_bundle
+  "$REAL_CP" "$BUNDLE/candidate/admiral64_libretro.info" \
+    "$CORE_INFO_DIR/admiral64_libretro.info"
+  flip_byte "$CORE_INFO_DIR/admiral64_libretro.info"
+  refuses 1 'an install of this bundle is incomplete or its files changed' install_bundle
+}
+
 case_usage() {
   new_profile
   previous_files
   script="$BUNDLE/$1"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --other "$CONTENT_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --core-dir "$CONTENT_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir ''
+  # Each deep row passes exactly six arguments so it clears the arity guard
+  # and reaches its own option guard: an unknown option, a repeated
+  # --core-dir, and an empty --content-dir value.
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" --other "$CORE_INFO_DIR"
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --core-dir "$CONTENT_DIR" --content-dir "$CONTENT_DIR"
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir '' --core-info-dir "$CORE_INFO_DIR"
+  # The arity row still pins the six-argument guard.
   refuses 2 'Usage:' "$script"
 }
 
@@ -520,9 +547,14 @@ case_missing_directory() {
   new_profile
   previous_files
   refuses 1 'core directory does not exist' "$BUNDLE/$1" \
-    --core-dir "$PROFILE/absent" --content-dir "$CONTENT_DIR"
+    --core-dir "$PROFILE/absent" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'content directory does not exist' "$BUNDLE/$1" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/absent"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/absent" \
+    --core-info-dir "$CORE_INFO_DIR"
+  refuses 1 'core info directory does not exist' "$BUNDLE/$1" \
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$PROFILE/absent"
 }
 
 case_unwritable_directory() {
@@ -547,6 +579,7 @@ case_bundle() {
   previous_files
   case "$1" in
     missing) rm "$BUNDLE/candidate/beacon.crt" ;;
+    info-missing) rm "$BUNDLE/candidate/admiral64_libretro.info" ;;
     empty) : > "$BUNDLE/candidate/beacon.crt" ;;
     symlink)
       "$REAL_MV" "$BUNDLE/candidate/beacon.crt" "$CASE/elsewhere.crt"
@@ -594,6 +627,10 @@ case_stray_backup() {
   rm "$CORE_DIR/$CORE.a64-previous"
   ln -s "$PROFILE/nowhere" "$CONTENT_DIR/Beacon.crt.a64-previous"
   refuses 1 "stray backup exists: $CONTENT_DIR/Beacon.crt.a64-previous" install_bundle
+  rm "$CONTENT_DIR/Beacon.crt.a64-previous"
+  printf 'stray\n' > "$CORE_INFO_DIR/admiral64_libretro.info.a64-previous"
+  refuses 1 "stray backup exists: $CORE_INFO_DIR/admiral64_libretro.info.a64-previous" \
+    install_bundle
 }
 
 case_other_record() {
@@ -602,7 +639,8 @@ case_other_record() {
   succeeds install_bundle
   mkdir "$PROFILE/other"
   refuses 1 'a record of a different install exists' "$BUNDLE/install.sh" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/other"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/other" \
+    --core-info-dir "$CORE_INFO_DIR"
   grep -F 'rollback.sh' "$CASE/out" || die 'does not name rollback.sh'
 }
 
@@ -619,7 +657,8 @@ case_held_lock() {
   [ "$1" = install.sh ] || succeeds install_bundle
   mkdir "$CORE_DIR/admiral64-install.lock"
   refuses 1 'cannot take the lock' "$BUNDLE/$1" \
-    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   [ -d "$CORE_DIR/admiral64-install.lock" ] || die 'removed a lock it did not take'
 }
 
@@ -630,14 +669,18 @@ case_newline() {
   script="$BUNDLE/$1"
   mkdir "$PROFILE/bad${NEWLINE}name" "$CORE_DIR$NEWLINE" "$CONTENT_DIR$NEWLINE"
   refuses 1 'core directory path contains a newline' "$script" \
-    --core-dir "$PROFILE/bad${NEWLINE}name" --content-dir "$CONTENT_DIR"
+    --core-dir "$PROFILE/bad${NEWLINE}name" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'core directory path contains a newline' "$script" \
-    --core-dir "$CORE_DIR$NEWLINE" --content-dir "$CONTENT_DIR"
+    --core-dir "$CORE_DIR$NEWLINE" --content-dir "$CONTENT_DIR" \
+    --core-info-dir "$CORE_INFO_DIR"
   refuses 1 'content directory path contains a newline' "$script" \
-    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR$NEWLINE"
+    --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR$NEWLINE" \
+    --core-info-dir "$CORE_INFO_DIR"
   ln -s "content dir$NEWLINE" "$PROFILE/innocent"
   refuses 1 'content directory resolves to a path with a newline' "$script" \
-    --core-dir "$CORE_DIR" --content-dir "$PROFILE/innocent"
+    --core-dir "$CORE_DIR" --content-dir "$PROFILE/innocent" \
+    --core-info-dir "$CORE_INFO_DIR"
 }
 
 case_failure_before_record() {
@@ -1081,6 +1124,35 @@ case_ci_required_block_list() {
   refuses 1 'job two is missing' "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
 }
 
+# The real workflow gates libfuturo and speed before pal-native, and every job
+# stays wired: the exact needs order, the fingerprint control, both speed
+# scripts, and pal-native last so a job appended after it is caught.
+case_ci_needs_order() {
+  workflow="$PROJECT_ROOT/.github/workflows/public-history.yml"
+  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]'
+  grep -qxF -- "$need" "$workflow" ||
+    die 'the ci-required needs list is not the expected order'
+  last_job=$(grep -E '^  [A-Za-z_][A-Za-z0-9_-]*:$' "$workflow" |
+    sed -n '$p' | sed 's/^  //; s/:$//')
+  [ "$last_job" = 'pal-native' ] ||
+    die 'pal-native is not the last job of public-history.yml'
+  awk '/^  libfuturo:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- '--fingerprint-control' ||
+    die 'the libfuturo job does not run the fingerprint control'
+  awk '/^  speed:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-speed.sh' ||
+    die 'the speed job does not run tools/check-speed.sh'
+  awk '/^  speed:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-speed-mutant.sh' ||
+    die 'the speed job does not run tools/check-speed-mutant.sh'
+}
+
 case_promotion_blank_form() {
   new_release
   cp "$PROJECT_ROOT/tools/release/deck-receipt.txt" "$DECK"
@@ -1247,7 +1319,23 @@ case "$1" in
       [ "$1" != --iidfile ] || printf 'sha256:synthetic\n' > "$2"
       shift
     done ;;
-  run|rm) ;;
+  run)
+    # The authored route prints the fixture digest the receipt records; the
+    # stub must emit it or the gate rightly refuses the receipt.
+    previous=''
+    for argument in "$@"; do
+      if [ "$previous" = /smoke/run.sh ] && [ "$argument" = authored ]; then
+        printf 'authored16_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_ultimax_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_magic_desk_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        break
+      fi
+      previous=$argument
+    done ;;
+  rm) ;;
   *) exit 1 ;;
 esac
 SHIM
@@ -1532,11 +1620,11 @@ changed_revision() {
 }
 
 # A release whose Deck receipt is from an earlier candidate at revision $1, with
-# a passing replay receipt for this one.
+# a passing replay receipt for this one. The core and cartridge digests are left
+# as write_receipt wrote them, so the accept case proves digest equality.
 new_carried() {
   edit "$DECK" "s/^source_revision=.*/source_revision=$1/"
   edit "$DECK" "s/^candidate_manifest=.*/candidate_manifest=$HEX64/"
-  edit "$DECK" "s/^core_sha256=.*/core_sha256=$HEX64/"
   REPLAY="$PROFILE/replay.txt"
   write_replay "$REPLAY"
 }
@@ -1581,7 +1669,7 @@ case_carry_path() {
 case_carry_without_replay() {
   new_release
   new_carried "$HEAD_REVISION"
-  refuses 1 'deck receipt core_sha256 differs' promote
+  refuses 1 'candidate_manifest differs from the archive PROVENANCE.txt' promote
 }
 
 # $1 is replay or deck, $2 a sed expression, $3 the expected message.
@@ -1709,7 +1797,7 @@ case_version() {
   tree=$CASE/tree
   mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
   for path in CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
-      integrations/libretro/admiral64_adapter.c; do
+      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info; do
     cp "$PROJECT_ROOT/$path" "$tree/$path"
   done
   git init -q "$tree"
@@ -1721,10 +1809,29 @@ case_version() {
   refuses 1 "$3" "$PROJECT_ROOT/tools/check-version.sh" "$tree"
 }
 
+# A scratch tree of the gate constant, the checker and the checklist, then one
+# disagreement between the quoted floor and the gate's floor.
+case_speed_floor() {
+  tree=$CASE/tree
+  mkdir -p "$tree/tools" "$tree/docs"
+  for path in tools/check-speed.sh tools/check-speed-floor.sh \
+      docs/release-checklist.md; do
+    cp "$PROJECT_ROOT/$path" "$tree/$path"
+  done
+  "$PROJECT_ROOT/tools/check-speed-floor.sh" "$tree" > /dev/null ||
+    die 'the unchanged pair is refused'
+  edit "$tree/docs/release-checklist.md" \
+    's/rt_floor_percent=[0-9][0-9]*/rt_floor_percent=80/'
+  PROFILE=$tree
+  refuses 1 'rt_floor_percent=80 but the gate uses' \
+    "$PROJECT_ROOT/tools/check-speed-floor.sh" "$tree"
+}
+
 case_doc_runbook() {
   [ -s "$RUNBOOK" ] || die 'docs/deck-qualification.md is missing'
-  for needle in --core-dir --content-dir install.sh rollback.sh 'sha256sum -c' sha1sum \
-      'Commodore 64 Games System' Beacon.crt 'check-receipt deck' 'invalidates both'; do
+  for needle in --core-dir --content-dir --core-info-dir install.sh rollback.sh \
+      'sha256sum -c' sha1sum 'Commodore 64 Games System' Beacon.crt \
+      'check-receipt deck' 'invalidates both'; do
     grep -qF -- "$needle" "$RUNBOOK" || die "the runbook lacks $needle"
   done
   keys=$(sed -n "s/^COMMON_KEYS='\(.*\)'$/\1/p; s/^STOCK_KEYS='\(.*\)'$/\1/p; s/^DECK_KEYS='\(.*\)'$/\1/p" "$GATE")
@@ -1733,6 +1840,13 @@ case_doc_runbook() {
       frontend_image|rom_*) continue ;;
     esac
     grep -qF "\`$key\`" "$RUNBOOK" || die "the runbook does not name $key"
+  done
+  # The runbook's carry list and the gate's CARRY_PATHS must agree, so read the
+  # multi-line list out of the gate and require every path in the runbook.
+  carry=$(sed -n "/^CARRY_PATHS='/,/'/p" "$GATE" | tr '\n' ' ' |
+    sed "s/^CARRY_PATHS='//; s/'//g")
+  for path in $carry; do
+    grep -qF -- "$path" "$RUNBOOK" || die "the runbook does not name the carry path $path"
   done
   grep -qF rom_390852_01_u4_sha1 "$RUNBOOK" || die 'the runbook does not name the stock ROM key'
   confirm=$(line_of '## 2. Confirm the entry' "$RUNBOOK")
@@ -1747,7 +1861,8 @@ case_doc_checklist() {
   [ -s "$CHECKLIST" ] || die 'docs/release-checklist.md is missing'
   for needle in 'tools/check-public-tree.sh --history' tools/check-release-scripts.sh \
       tools/prepare-release.sh check-receipt 'tools/check-promotion.sh dist/' \
-      tar.gz.sha256 'diff -r'; do
+      tar.gz.sha256 'diff -r' admiral64_libretro.info tools/check-speed-floor.sh \
+      'check-speed-floor: ok 60'; do
     grep -qF -- "$needle" "$CHECKLIST" || die "the checklist lacks $needle"
   done
   [ "$(grep '^#' "$CHECKLIST" | tail -n 1)" = '## Authorize publication' ] ||
@@ -1795,6 +1910,141 @@ case_doc_links() {
       grep -qF "$target" "$PROJECT_ROOT/$doc" || die "$doc does not link $target"
     done
   done
+}
+
+# The shipped bundle README states the release claim and its limits, and no
+# document reintroduces the two disproven claims about sprite DMA and bad lines.
+case_doc_claims() {
+  readme="$PROJECT_ROOT/tools/release/README.md"
+  [ -s "$readme" ] || die 'tools/release/README.md is missing'
+  grep -qF -- 'audible, not chip-faithful' "$readme" ||
+    die 'the bundle README lacks the audible-not-chip-faithful claim'
+  for phrase in 'three-voice SID' 'pinned noise vector' 'BA/AEC' \
+      'frame-latched DEN' 'raster line $30' 'sprite DMA'; do
+    grep -qF -- "$phrase" "$readme" || die "the bundle README lacks $phrase"
+  done
+  for limit in 'unexpanded single-colour sprites' \
+      'sprite collisions are latched in $D01E' 'raise no interrupt' \
+      '$D01F is not modelled' 'no SID filter' 'combined waveforms unmodelled' \
+      'simplified envelope'; do
+    grep -qF -- "$limit" "$readme" || die "the bundle README lacks the limit: $limit"
+  done
+  if grep -rniE 'sprite DMA (stops|stopping|stop) the CPU|bad lines? (ignore|ignores|ignored|ignoring) display' \
+      "$PROJECT_ROOT/docs" "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/tools/release"; then
+    die 'a disproven claim about sprite DMA or bad lines is in the documents'
+  fi
+}
+
+# The play doc states both new layouts, the $DE00 latch and every remaining
+# refusal group, and names the full sweep core revision, so the public claim
+# cannot silently widen or narrow. It names no private corpus path.
+case_doc_play() {
+  doc="$PROJECT_ROOT/docs/c64gs-play.md"
+  [ -s "$doc" ] || die 'docs/c64gs-play.md is missing'
+  for needle in 'one 16384-byte ROM CHIP at' \
+      'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
+      '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
+      'Magic Desk' 'open bus' 'HIRAM' 'reset selects bank 0' \
+      'LORAM and CHAREN do not matter' 'hardware types 5, 15, 17 and 18' \
+      'other CRT versions' 'malformed shapes' \
+      'three 8 KiB images that also carry GAME low' \
+      'single 8 KiB Ultimax-pair image' \
+      'ROML vector or autostart signature'; do
+    grep -qF -- "$needle" "$doc" || die "the play doc lacks $needle"
+  done
+  grep -qE '[0-9a-f]{40}' "$doc" ||
+    die 'the play doc names no full 40-hex core revision'
+  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$doc"; then
+    die 'the play doc names a private corpus path'
+  fi
+}
+
+# The play doc's counts table and rung block are the committed sweep fixture,
+# not a hand transcription, so a changed count fails the suite. A planted
+# scratch copy with one count changed must fail the same comparison.
+case_sweep_counts() {
+  compare() {
+    root=$1
+    fixture="$root/tests/fixtures/cartridge_sweep_counts.txt"
+    doc="$root/docs/c64gs-play.md"
+    [ -s "$fixture" ] || return 1
+    [ -s "$doc" ] || return 1
+    sed -n 's/^layout \(.*\) fault \(.*\): \([0-9][0-9]*\)$/\1\t\2\t\3/p' \
+      "$fixture" > "$CASE/fixture-rows"
+    awk -F'|' '
+      /^\|/ {
+        layout = $2; fault = $3; count = $4
+        gsub(/^[ \t]+|[ \t]+$/, "", layout)
+        gsub(/^[ \t]+|[ \t]+$/, "", fault)
+        gsub(/^[ \t]+|[ \t]+$/, "", count)
+        if (layout == "layout" || layout ~ /^-+$/) next
+        printf "%s\t%s\t%s\n", layout, fault, count
+      }' "$doc" > "$CASE/doc-rows"
+    LC_ALL=C sort "$CASE/fixture-rows" > "$CASE/fixture-rows.sorted"
+    LC_ALL=C sort "$CASE/doc-rows" > "$CASE/doc-rows.sorted"
+    diff -u "$CASE/fixture-rows.sorted" "$CASE/doc-rows.sorted" || return 1
+    grep -E '^(cartridges: [0-9]+|rung [a-z-]+: [0-9]+)$' "$fixture" \
+      > "$CASE/fixture-block"
+    sed -n '/^```text$/,/^```$/p' "$doc" |
+      grep -E '^(cartridges: [0-9]+|rung [a-z-]+: [0-9]+)$' > "$CASE/doc-block"
+    diff -u "$CASE/fixture-block" "$CASE/doc-block" || return 1
+  }
+  compare "$PROJECT_ROOT" || die 'the play doc does not match the sweep fixture'
+  tree=$CASE/tree
+  mkdir -p "$tree/tests/fixtures" "$tree/docs"
+  cp "$PROJECT_ROOT/tests/fixtures/cartridge_sweep_counts.txt" \
+    "$tree/tests/fixtures/cartridge_sweep_counts.txt"
+  cp "$PROJECT_ROOT/docs/c64gs-play.md" "$tree/docs/c64gs-play.md"
+  edit "$tree/tests/fixtures/cartridge_sweep_counts.txt" \
+    's/: [0-9][0-9]*$/: 999/'
+  if compare "$tree"; then
+    die 'a scratch fixture with a changed count still passes'
+  fi
+}
+
+# The shipped bundle README must carry both exact three-target commands, and a
+# scratch copy with the third target deleted must fail the same check. A missing
+# or empty README fails rather than passing vacuously.
+case_bundle_readme() {
+  check_readme() {
+    [ -s "$1" ] || return 1
+    grep -qF -- './install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' \
+      "$1" || return 1
+    grep -qF -- './rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' \
+      "$1" || return 1
+  }
+  readme="$PROJECT_ROOT/tools/release/README.md"
+  check_readme "$readme" ||
+    die 'the bundle README lacks an exact three-target command'
+  tree=$CASE/tree
+  mkdir -p "$tree"
+  cp "$readme" "$tree/README.md"
+  edit "$tree/README.md" 's/ --core-info-dir DIR//g'
+  if check_readme "$tree/README.md"; then
+    die 'a scratch README without --core-info-dir DIR still passes'
+  fi
+}
+
+# ---- The c64gs halt smoke wiring ----
+
+# The halt smoke is only evidence if every link in its chain stays wired: the
+# mode whitelist, the cartridge emitter, the exact core-log assertion, and the
+# CI invocation. Removing any one must fail this case.
+case_c64gs_halt_mode() {
+  c64gs="$PROJECT_ROOT/tools/check-c64gs.sh"
+  run="$PROJECT_ROOT/tools/c64gs/run.sh"
+  frontend="$PROJECT_ROOT/tools/c64gs/frontend.py"
+  beacon="$PROJECT_ROOT/tools/check-beacon.sh"
+  grep -qF -- '--halt' "$c64gs" || die 'check-c64gs.sh usage does not list --halt'
+  grep -qF -- 'emit-halting-cartridge' "$run" ||
+    die 'run.sh does not emit the halting cartridge'
+  grep -qF -- 'CPU halted on undocumented opcode $02 at $8035' "$frontend" ||
+    die 'frontend.py lacks the exact halt log assertion'
+  grep -qF -- 'check-c64gs.sh --halt' "$beacon" ||
+    die 'check-beacon.sh does not invoke the halt smoke'
+  PROFILE="$CASE/profile"
+  mkdir -p "$PROFILE"
+  refuses 2 'Usage:' "$c64gs" --halt
 }
 
 cases=0
@@ -1880,6 +2130,7 @@ check 'round trip from empty directories' case_round_trip_absent
 check 'round trip with only a previous core' case_round_trip_core_only
 check 'round trip through symlinked and relative directories' case_round_trip_symlinked
 check 'reinstall changes nothing' case_reinstall
+check 'reinstall refuses a missing or altered installed .info' case_reinstall_info
 
 for script in install.sh rollback.sh; do
   check "$script refuses bad arguments" case_usage "$script"
@@ -1895,6 +2146,8 @@ fi
 
 check 'install refuses a missing bundle file' \
   case_bundle missing 'bundle file is missing: candidate/beacon.crt'
+check 'install refuses a missing core info file' \
+  case_bundle info-missing 'bundle file is missing: candidate/admiral64_libretro.info'
 check 'install refuses an empty bundle file' \
   case_bundle empty 'bundle file is empty: candidate/beacon.crt'
 check 'install refuses a symlinked bundle file' \
@@ -1965,9 +2218,9 @@ check 'packaging refuses a misnamed candidate' \
 check 'packaging refuses a candidate without the cartridge receipt' \
   case_package_refuses no-receipt 'candidate has no cartridge ABI receipt'
 check 'packaging refuses an extra file' \
-  case_package_refuses extra 'must hold exactly its eight files'
+  case_package_refuses extra 'must hold exactly its nine files'
 check 'packaging refuses an extra dotfile' \
-  case_package_refuses extra-dotfile 'must hold exactly its eight files'
+  case_package_refuses extra-dotfile 'must hold exactly its nine files'
 check 'packaging refuses an altered core' \
   case_package_refuses altered 'CORE-SHA256 differs'
 check 'packaging refuses an unlicensed source revision' \
@@ -2026,6 +2279,7 @@ check 'ci-required check refuses a workflow without the gate' \
 check 'ci-required check refuses a job line it cannot read' \
   case_ci_required_planted odd-job 'cannot read'
 check 'ci-required check reads a block needs list' case_ci_required_block_list
+check 'the CI needs list gates libfuturo and speed before pal-native' case_ci_needs_order
 check 'gate refuses an absent receipt file' case_promotion_missing absent-file
 for kind in stock deck; do
   check "gate refuses authored firmware in the $kind receipt" \
@@ -2147,9 +2401,10 @@ check 'replay leaves no pass without a ROM' \
 check 'replay keeps a file that is not a replay receipt' case_replay_keeps_other_file
 check 'replay waits for a line the harness prints' case_replay_line
 
-check 'gate carries a physical receipt past a machine change' case_carry_accepts src/machine.c
+check 'gate carries a physical receipt past a docs change' case_carry_accepts docs/c64gs-play.md
 check 'gate takes an exact Deck receipt beside a replay' case_carry_exact
-for path in integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
+for path in src/sid.c src/machine_internal.h src/machine.c src/cpu6510.c \
+    integrations/libretro/admiral64_adapter.c integrations/libretro/libretro.exports \
     tools/release/install.sh tools/release/rollback.sh tools/release/members.txt \
     tools/libretro-builder/Dockerfile games/beacon/build.py; do
   check "gate refuses to carry a physical receipt past $path" case_carry_path "$path"
@@ -2178,6 +2433,12 @@ check 'gate refuses to carry from a revision git does not know' \
 check 'gate refuses to carry from a malformed revision' \
   case_carry_receipt deck 's/^source_revision=.*/source_revision=HEAD/' \
   'deck receipt source_revision is not a commit ID'
+check 'gate refuses a carried receipt with a foreign core digest' \
+  case_carry_receipt deck "s/^core_sha256=.*/core_sha256=$HEX64/" \
+  'carried deck receipt core_sha256 differs from the archive core'
+check 'gate refuses a carried receipt with a foreign cartridge digest' \
+  case_carry_receipt deck "s/^beacon_crt_sha256=.*/beacon_crt_sha256=$HEX64/" \
+  'carried deck receipt beacon_crt_sha256 differs from the archive cartridge'
 check 'gate refuses to carry when git fails' case_carry_git_fails
 
 OTHER_VERSION=9.9.9
@@ -2191,12 +2452,19 @@ check 'the version check refuses a rights review without its title' \
 check 'the version check refuses a literal core version' \
   case_version integrations/libretro/admiral64_adapter.c \
     "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
+check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
 check 'the maintainer workflow documents the fast check, --case and the Docker cache' \
   case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths
 check 'every relative link in the documents resolves' case_doc_links
+check 'release notes state the claim and limits' case_doc_claims
+check 'the bundle README pins the three-target install' case_bundle_readme
+check 'c64gs play doc states the 16 KiB layout and its limits' case_doc_play
+check 'the counts table matches the sweep fixture' case_sweep_counts
+check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
+  case_c64gs_halt_mode
 
 check 'writer records every key the gate requires' case_writer_keys
 check 'authored run writes an authored receipt the gate refuses' case_receipt_written authored

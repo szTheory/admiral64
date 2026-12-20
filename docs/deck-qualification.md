@@ -26,9 +26,9 @@ Commands below run on the Deck unless a step says the maintainer machine.
 Copy the archive and its `.sha256` file to the Deck, then check and extract it.
 
 ```sh
-sha256sum -c admiral64-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -xzf admiral64-v0.2.0-linux-x86_64.tar.gz
-cd admiral64-v0.2.0-linux-x86_64
+sha256sum -c admiral64-v0.5.0-linux-x86_64.tar.gz.sha256
+tar -xzf admiral64-v0.5.0-linux-x86_64.tar.gz
+cd admiral64-v0.5.0-linux-x86_64
 sha256sum -c SHA256SUMS
 ```
 
@@ -45,23 +45,26 @@ entry in ES-DE and write down:
 - the content directory (ROM directory) of the system
 - the content file the Beacon entry points at, expected `Beacon.crt`
 
-The two directories are the `DIR` values for the next step. Record `entry` as
-the system, the game and the content file, for example
-`Commodore 64 Games System -> Beacon (Beacon.crt)`. If the file differs or
-either directory cannot be determined, stop and record a failure (step 8). The
+The core directory and the content directory are two of the three `DIR` values
+for the next step; the third is the frontend's core-info directory. Record
+`entry` as the system, the game and the content file, for example
+`Commodore 64 Games System -> Beacon (Beacon.crt)`. If the file differs or any
+directory cannot be determined, stop and record a failure (step 8). The
 [entry definition](c64gs-play.md#launch-through-es-de) shows what the entry
 looks like.
 
 ## 3. Install
 
-Pass the two directories you wrote down. They are never defaulted.
+Pass the two directories you wrote down and the frontend's core-info
+directory. They are never defaulted.
 
 ```sh
-./install.sh --core-dir DIR --content-dir DIR
+./install.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-It writes `admiral64_libretro.so` into the core directory and `Beacon.crt`
-into the content directory, and keeps a record so that step 9 can undo it.
+It writes `admiral64_libretro.so` into the core directory, `Beacon.crt` into
+the content directory and `admiral64_libretro.info` into the core-info
+directory, and keeps a record so that step 9 can undo it.
 
 ## 4. Check the firmware identities
 
@@ -125,11 +128,11 @@ validation command refuses a failed receipt, which is intended.
 ## 9. Roll back
 
 ```sh
-./rollback.sh --core-dir DIR --content-dir DIR
+./rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR
 ```
 
-with the same two directories. It puts back the files that were there before
-step 3, or removes the two it added.
+with the same three directories. It puts back the core, cartridge and `.info`
+that were there before step 3, or removes the three it added.
 
 ## 10. Requalification
 
@@ -140,7 +143,9 @@ receipts even when the bytes are equal. A rewrap of the same candidate does
 not. The gate compares exact digests, revision and manifest, and the
 [release checklist](release-checklist.md) runs it again on the final archive.
 The one exception is the earlier physical Deck receipt that step 11 carries
-forward. The stock receipt is never carried; write it again for each candidate.
+forward: it is reused only when its core and cartridge digests equal the
+archive's, so any source change that alters those bytes forces a fresh
+session. The stock receipt is never carried; write it again for each candidate.
 
 ## 11. Replay a later candidate
 
@@ -151,7 +156,7 @@ and run:
 
 ```sh
 ./deck-replay.sh ./libretro_abi_test \
-  admiral64-v0.2.0-linux-x86_64/candidate SYSTEM_DIR replay.txt
+  admiral64-v0.5.0-linux-x86_64/candidate SYSTEM_DIR replay.txt
 ```
 
 `SYSTEM_DIR` is the frontend system directory from step 4. The script installs
@@ -162,7 +167,7 @@ file back to `.local/receipts/replay-MANIFEST.txt` and pass it with `--replay`
 beside the earlier physical receipt:
 
 ```sh
-tools/check-promotion.sh dist/admiral64-v0.2.0-linux-x86_64.tar.gz \
+tools/check-promotion.sh dist/admiral64-v0.5.0-linux-x86_64.tar.gz \
   --stock .local/receipts/c64gs-stock-MANIFEST.txt \
   --deck .local/receipts/deck-EARLIER_MANIFEST.txt \
   --replay .local/receipts/replay-MANIFEST.txt \
@@ -171,12 +176,16 @@ tools/check-promotion.sh dist/admiral64-v0.2.0-linux-x86_64.tar.gz \
 
 The gate names the physical receipt it carried forward. It refuses when any of
 these differs between that receipt's `source_revision` and the candidate's, or
-when Git cannot compare them: `integrations/libretro/`,
+when Git cannot compare them: `integrations/libretro/`, `src/sid.c`,
+`src/machine_internal.h`, `src/machine.c`, `src/cpu6510.c`,
 `tools/release/install.sh`, `tools/release/rollback.sh`,
 `tools/release/members.txt`, `tools/libretro-builder/` and `games/beacon/`.
-Then run the physical session again. Run it again too after a change the gate
-cannot see, such as a new controller, audio device, ES-DE entry or RetroArch
-setup.
+It also refuses when the carried receipt's `core_sha256` or
+`beacon_crt_sha256` differs from the archive's: a carried receipt is reused
+only for the bytes it was made on, so any source change that alters those
+bytes forces a fresh session. Then run the physical session again. Run it
+again too after a change the gate cannot see, such as a new controller, audio
+device, ES-DE entry or RetroArch setup.
 
 The replay has a limit. Its PCM is what the core hands to a frontend, and its
 controller is a script. It does not prove that the speakers are audible, that a

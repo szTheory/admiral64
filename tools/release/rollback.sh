@@ -4,12 +4,14 @@ set -eu
 
 CORE=admiral64_libretro.so
 CRT=Beacon.crt
+INFO=admiral64_libretro.info
 BACKUP=.a64-previous
 NEWLINE='
 '
 lock_held=
 core_temp=
 crt_temp=
+info_temp=
 
 fail() {
   printf 'rollback: %s\n' "$*" >&2
@@ -17,7 +19,7 @@ fail() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: rollback.sh --core-dir DIR --content-dir DIR' >&2
+  printf '%s\n' 'Usage: rollback.sh --core-dir DIR --content-dir DIR --core-info-dir DIR' >&2
   exit 2
 }
 
@@ -27,6 +29,7 @@ cleanup() {
   trap '' HUP INT TERM PIPE
   [ -z "$core_temp" ] || rm -f -- "$core_temp" || :
   [ -z "$crt_temp" ] || rm -f -- "$crt_temp" || :
+  [ -z "$info_temp" ] || rm -f -- "$info_temp" || :
   [ -z "$lock_held" ] || rmdir -- "$lock_held" || :
 }
 
@@ -109,11 +112,13 @@ check_target() {
   fi
 }
 
-[ "$#" -eq 4 ] || usage
+[ "$#" -eq 6 ] || usage
 core_argument=
 content_argument=
+info_argument=
 have_core=
 have_content=
+have_info=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --core-dir)
@@ -126,11 +131,16 @@ while [ "$#" -gt 0 ]; do
       have_content=1
       content_argument=$2
       ;;
+    --core-info-dir)
+      [ -z "$have_info" ] || usage
+      have_info=1
+      info_argument=$2
+      ;;
     *) usage ;;
   esac
   shift 2
 done
-[ -n "$core_argument" ] && [ -n "$content_argument" ] || usage
+[ -n "$core_argument" ] && [ -n "$content_argument" ] && [ -n "$info_argument" ] || usage
 
 command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
   fail 'sha256sum or shasum is required'
@@ -138,9 +148,12 @@ resolve_directory core "$core_argument"
 core_dir=$resolved_dir
 resolve_directory content "$content_argument"
 content_dir=$resolved_dir
+resolve_directory 'core info' "$info_argument"
+info_dir=$resolved_dir
 
 core_target="$core_dir/$CORE"
 crt_target="$content_dir/$CRT"
+info_target="$info_dir/$INFO"
 state="$core_dir/admiral64-install.state"
 lock="$core_dir/admiral64-install.lock"
 
@@ -164,18 +177,30 @@ read_key crt_previous
 crt_previous=$value
 read_key crt_installed
 crt_installed=$value
+read_key info_previous
+info_previous=$value
+read_key info_installed
+info_installed=$value
 read_key content_dir
 recorded_content=$value
+read_key info_dir
+recorded_info=$value
 require_previous "$core_previous"
 require_previous "$crt_previous"
-is_digest "$core_installed" && is_digest "$crt_installed" ||
+require_previous "$info_previous"
+is_digest "$core_installed" && is_digest "$crt_installed" &&
+  is_digest "$info_installed" ||
   fail "state record has an invalid digest: $state"
 [ "$recorded_content" = "$content_dir" ] ||
   fail "the install record is for a different content directory: $recorded_content"
+[ "$recorded_info" = "$info_dir" ] ||
+  fail "the install record is for a different core info directory: $recorded_info"
 check_target "$core_target" "$core_previous" "$core_installed"
 core_restore=$restore
 check_target "$crt_target" "$crt_previous" "$crt_installed"
 crt_restore=$restore
+check_target "$info_target" "$info_previous" "$info_installed"
+info_restore=$restore
 
 # Sets temp_copy to a verified copy of the backup beside its target.
 copy_backup() {
@@ -209,10 +234,24 @@ if [ -n "$crt_restore" ]; then
     crt_temp=
   fi
 fi
+if [ -n "$info_restore" ]; then
+  if [ "$info_previous" = absent ]; then
+    rm -f -- "$info_target"
+  else
+    trap '' HUP INT TERM PIPE
+    info_temp=$(mktemp "$info_dir/.admiral64-old.XXXXXX")
+    arm_signals
+    temp_copy=$info_temp
+    copy_backup "$info_target" "$info_previous"
+    mv -f -- "$info_temp" "$info_target"
+    info_temp=
+  fi
+fi
 
 # Backups go next and the record last, so an interrupted run can be repeated.
-rm -f -- "$core_target$BACKUP" "$crt_target$BACKUP"
+rm -f -- "$core_target$BACKUP" "$crt_target$BACKUP" "$info_target$BACKUP"
 rm -f -- "$state"
 
 printf 'rollback: restored %s\n' "$core_target"
 printf 'rollback: restored %s\n' "$crt_target"
+printf 'rollback: restored %s\n' "$info_target"

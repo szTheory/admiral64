@@ -131,11 +131,15 @@ when the raster matches its Y register, shows its first row on the next line and
 runs for 21 lines, whatever Y and the enable bit say meanwhile. The
 `pal_vic_sprite_timing` test covers this.
 
+Bad lines follow the display-enable bit latched at raster cycle 1 of raster
+line `$30`, once per frame, so a mid-frame change waits for the next frame. A
+write later on line `$30` itself also waits for the next frame, and a bad line
+never opens only part of its DMA window: the latched bit gates the whole line.
+While a sprite is running, sprite DMA steals the documented bus cycles per
+active sprite, so the CPU stalls on lines with sprites.
+
 These are not modelled:
 
-- Bad lines stop the CPU even while the display is switched off (`$D011` bit 4).
-- Sprite DMA does not stop the CPU, so code runs a little early on lines with
-  sprites.
 - The pointer and row data are read column by column as the line is drawn, not
   latched once per line.
 - A sprite with X or Y expansion, multicolour or background priority set is not

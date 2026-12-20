@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(admiral64 VERSION 0.2.0 LANGUAGES C)
+project(admiral64 VERSION 0.5.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -7,12 +7,36 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 include(CTest)
 
+# Authored cartridge fixtures are committed so every platform reads the same
+# bytes. The shell generator cannot run reliably under the Windows job, where
+# it produced no files the native tests could open; the committed copies are
+# the build input, and tools/check-cartridge-fixtures.sh proves on Unix that
+# they still equal tools/make-cartridge-fixtures.sh's output.
+if(BUILD_TESTING)
+  set(A64_CARTRIDGE_FIXTURES_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/cartridge_fixtures")
+  file(MAKE_DIRECTORY "${A64_CARTRIDGE_FIXTURES_DIR}")
+  file(COPY
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-8k.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k-single.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ultimax.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-magic-desk.crt"
+    DESTINATION "${A64_CARTRIDGE_FIXTURES_DIR}")
+  add_custom_target(cartridge_fixtures)
+  if(NOT WIN32)
+    add_test(NAME cartridge_fixtures_repro
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-cartridge-fixtures.sh")
+    set_tests_properties(cartridge_fixtures_repro PROPERTIES TIMEOUT 30)
+  endif()
+endif()
+
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
   "External pinned firmware directory for opt-in Open ROM tests")
 option(A64_BUILD_SDL3 "Build the optional SDL3 desktop player" OFF)
 option(A64_BUILD_LIBRETRO "Build the opt-in libretro core for Linux x86_64 or macOS" OFF)
 
-add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c)
+add_library(admiral64_machine STATIC src/machine.c src/cpu6510.c src/sid.c)
 add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -81,6 +105,32 @@ if(A64_BUILD_LIBRETRO)
     add_test(NAME libretro_abi_pads
       COMMAND libretro_abi_test pads "$<TARGET_FILE:admiral64_libretro>")
     set_tests_properties(libretro_abi_pads PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_audio
+      COMMAND libretro_abi_test audio "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_audio PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_crt_layout
+      COMMAND libretro_abi_test crt-layout "$<TARGET_FILE:admiral64_libretro>")
+    set_tests_properties(libretro_abi_crt_layout PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_16k
+      COMMAND libretro_abi_test cartridge-16k "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+    set_tests_properties(libretro_abi_16k PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_16k_single
+      COMMAND libretro_abi_test cartridge-16k-single
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt")
+    set_tests_properties(libretro_abi_16k_single PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_ultimax
+      COMMAND libretro_abi_test cartridge-ultimax
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ultimax.crt")
+    set_tests_properties(libretro_abi_ultimax PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_magic_desk
+      COMMAND libretro_abi_test cartridge-magic-desk
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
+    set_tests_properties(libretro_abi_magic_desk PROPERTIES TIMEOUT 45)
+    add_dependencies(libretro_abi_test cartridge_fixtures)
     add_executable(cartridge_sweep tests/cartridge_sweep.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -90,10 +140,12 @@ if(A64_BUILD_LIBRETRO)
       target_compile_definitions(cartridge_sweep PRIVATE _DARWIN_C_SOURCE)
     endif()
     target_link_libraries(cartridge_sweep PRIVATE "${CMAKE_DL_LIBS}")
+    target_compile_definitions(cartridge_sweep PRIVATE
+      A64_CARTRIDGE_FIXTURES_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh")
     add_test(NAME cartridge_sweep_selftest
       COMMAND cartridge_sweep --self-test
         "$<TARGET_FILE:admiral64_libretro>")
-    set_tests_properties(cartridge_sweep_selftest PROPERTIES TIMEOUT 120)
+    set_tests_properties(cartridge_sweep_selftest PROPERTIES TIMEOUT 600)
     if(A64_TEST_ROM_DIR)
       add_test(NAME libretro_abi_tracer
         COMMAND libretro_abi_test tracer
@@ -152,6 +204,23 @@ if(BUILD_TESTING)
   set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
   add_test(NAME native_cartridge_halt COMMAND native_cartridge_test --halt)
   set_tests_properties(native_cartridge_halt PROPERTIES TIMEOUT 5)
+  add_test(NAME native_cartridge_image COMMAND native_cartridge_test --image)
+  set_tests_properties(native_cartridge_image PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_decode COMMAND native_cartridge_test --decode)
+  set_tests_properties(native_cartridge_decode PROPERTIES TIMEOUT 10)
+  add_dependencies(native_cartridge_test cartridge_fixtures)
+  add_test(NAME native_cartridge_16k
+    COMMAND native_cartridge_test --16k
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+  set_tests_properties(native_cartridge_16k PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_ultimax
+    COMMAND native_cartridge_test --ultimax
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ultimax.crt")
+  set_tests_properties(native_cartridge_ultimax PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_magic_desk
+    COMMAND native_cartridge_test --magic-desk
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
+  set_tests_properties(native_cartridge_magic_desk PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
@@ -172,6 +241,8 @@ if(BUILD_TESTING)
   set_tests_properties(pal_zero_page_indexed_stores PROPERTIES TIMEOUT 5)
   add_test(NAME pal_cpu_vic COMMAND pal_diagnostic_test --cpu-vic)
   set_tests_properties(pal_cpu_vic PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_cpu_ba_aec COMMAND pal_diagnostic_test --cpu-ba-aec)
+  set_tests_properties(pal_cpu_ba_aec PROPERTIES TIMEOUT 10)
   add_test(NAME pal_vic_sprites COMMAND pal_diagnostic_test --vic-sprites)
   set_tests_properties(pal_vic_sprites PROPERTIES TIMEOUT 5)
   add_test(NAME pal_vic_sprite_text_alignment
@@ -182,15 +253,53 @@ if(BUILD_TESTING)
   add_test(NAME pal_vic_sprite_timing
     COMMAND pal_diagnostic_test --vic-sprite-timing)
   set_tests_properties(pal_vic_sprite_timing PROPERTIES TIMEOUT 5)
+  add_test(NAME pal_vic_badline_den
+    COMMAND pal_diagnostic_test --vic-badline-den)
+  set_tests_properties(pal_vic_badline_den PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_vic_sprite_dma
+    COMMAND pal_diagnostic_test --vic-sprite-dma)
+  set_tests_properties(pal_vic_sprite_dma PROPERTIES TIMEOUT 15)
   add_test(NAME pal_cia_sid COMMAND pal_diagnostic_test --cia-sid)
   set_tests_properties(pal_cia_sid PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_sid_voices COMMAND pal_diagnostic_test --sid-voices)
+  set_tests_properties(pal_sid_voices PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_sid_readback COMMAND pal_diagnostic_test --sid-readback)
+  set_tests_properties(pal_sid_readback PROPERTIES TIMEOUT 10)
+  add_test(NAME pal_sid_mix COMMAND pal_diagnostic_test --sid-mix)
+  set_tests_properties(pal_sid_mix PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_sid_noise COMMAND pal_diagnostic_test --sid-noise)
+  set_tests_properties(pal_sid_noise PROPERTIES TIMEOUT 15)
   add_test(NAME pal_partition COMMAND pal_diagnostic_test --partition)
   set_tests_properties(pal_partition PROPERTIES TIMEOUT 15)
+  add_test(NAME pal_instruction_retire
+    COMMAND pal_diagnostic_test --instruction-retire)
+  set_tests_properties(pal_instruction_retire PROPERTIES TIMEOUT 10)
+
+  # Built and run in Release directly by tools/check-speed.sh; there is no
+  # CTest entry because a Debug speed number is meaningless. It measures with
+  # clock_gettime(CLOCK_MONOTONIC), so it is POSIX-only and the speed gate runs
+  # on Linux and macOS; MSVC has no equivalent constant in this form.
+  if(NOT MSVC)
+    add_executable(core_speed_test tests/core_speed.c)
+    target_include_directories(core_speed_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(core_speed_test PRIVATE -Wall -Wextra -Wpedantic)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+      target_compile_definitions(core_speed_test PRIVATE _DARWIN_C_SOURCE)
+    else()
+      target_compile_definitions(core_speed_test PRIVATE
+        _POSIX_C_SOURCE=200809L)
+    endif()
+    target_link_libraries(core_speed_test PRIVATE admiral64::machine)
+  endif()
 
   add_executable(open_firmware_test tests/open_firmware.c)
   target_include_directories(open_firmware_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(open_firmware_test PRIVATE admiral64::machine)
+  add_dependencies(open_firmware_test cartridge_fixtures)
   add_test(NAME open_firmware_cld COMMAND open_firmware_test --cld)
   set_tests_properties(open_firmware_cld PROPERTIES TIMEOUT 5)
   add_test(NAME open_firmware_txs COMMAND open_firmware_test --txs)
@@ -357,6 +466,14 @@ if(BUILD_TESTING)
     add_test(NAME open_firmware_ready
       COMMAND open_firmware_test --ready "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_ready PROPERTIES TIMEOUT 20)
+    add_test(NAME open_firmware_cartridge_16k
+      COMMAND open_firmware_test --cartridge-16k "${A64_TEST_ROM_DIR}"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt")
+    set_tests_properties(open_firmware_cartridge_16k PROPERTIES TIMEOUT 30)
+    add_test(NAME open_firmware_cartridge_16k_single
+      COMMAND open_firmware_test --cartridge-16k-single "${A64_TEST_ROM_DIR}"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt")
+    set_tests_properties(open_firmware_cartridge_16k_single PROPERTIES TIMEOUT 30)
     add_test(NAME open_firmware_typing
       COMMAND open_firmware_test --typing "${A64_TEST_ROM_DIR}")
     set_tests_properties(open_firmware_typing PROPERTIES TIMEOUT 30)

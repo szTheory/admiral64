@@ -9,6 +9,7 @@ candidate/BUILD.txt
 candidate/CORE-SHA256
 candidate/LIBRETRO-LICENSE.txt
 candidate/SHA256SUMS
+candidate/admiral64_libretro.info
 candidate/admiral64_libretro.so
 candidate/beacon.crt
 candidate/relay.prg

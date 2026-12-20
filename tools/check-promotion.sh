@@ -19,10 +19,14 @@ STOCK_KEYS='frontend_image rom_390852_01_u4_sha1 rom_901225_01_u5_sha1'
 DECK_KEYS='host mode entry launch xbox_input win_cue esde_version retroarch_version date'
 REPLAY_KEYS='host date rom_390852_01_u4_sha1 rom_901225_01_u5_sha1 harness_sha256'
 # A change to any of these since the physical session needs that session again:
-# the adapter (controller mapping and audio output), what installs the files,
-# the toolchain that decides where the core loads, and Beacon's controls and cue.
-CARRY_PATHS='integrations/libretro tools/release/install.sh tools/release/rollback.sh
-  tools/release/members.txt tools/libretro-builder games/beacon'
+# the adapter (controller mapping and audio output), the machine core and CPU
+# (the bytes the observation ran on), SID synthesis and its voice state (audio
+# output), what installs the files, the toolchain that decides where the core
+# loads, and Beacon's controls and cue.
+CARRY_PATHS='integrations/libretro src/sid.c src/machine_internal.h
+  src/machine.c src/cpu6510.c
+  tools/release/install.sh tools/release/rollback.sh tools/release/members.txt
+  tools/libretro-builder games/beacon'
 WORK_ROOT=
 CRT_CONTENT_NAME=Beacon.crt
 
@@ -169,6 +173,12 @@ check_carried_deck_receipt() {
   for key in core_sha256 beacon_crt_sha256; do
     is_hex "$(value "$key" "$1")" 64 || fail "deck receipt $key is not a digest"
   done
+  # A carried receipt is reused only for the bytes it was made on: its core and
+  # cartridge digests must equal the archive's, not merely look like digests.
+  [ "$(value core_sha256 "$1")" = "$core_digest" ] ||
+    fail 'carried deck receipt core_sha256 differs from the archive core'
+  [ "$(value beacon_crt_sha256 "$1")" = "$crt_digest" ] ||
+    fail 'carried deck receipt beacon_crt_sha256 differs from the archive cartridge'
   check_deck_observations "$1"
   repository="$SCRIPT_DIR/.."
   git -C "$repository" cat-file -e "$old_revision^{commit}" 2>/dev/null ||

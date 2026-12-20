@@ -265,11 +265,11 @@ static int cpu_read(a64_machine *machine, uint16_t address,
                     a64_cpu_phase phase, uint8_t ba_low, uint8_t aec_low,
                     uint8_t *value) {
   a64_cpu *cpu = &machine->cpu;
+  /* BA low no longer refuses the read: the cycle helper lets one access
+   * finish, then stalls. AEC low still blocks the cycle entirely. */
+  (void)ba_low;
   machine->current_trace.requested_phase = (uint8_t)phase;
-  if (aec_low != 0U || ba_low != 0U) {
-    if (aec_low == 0U && machine->current_trace.owner != A64_BUS_OWNER_VIC) {
-      machine->current_trace.address = address;
-    }
+  if (aec_low != 0U) {
     return 0;
   }
   machine->current_trace.address = address;
@@ -592,6 +592,22 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
     return;
   }
 
+  /* BA low lets this cycle's access finish, then stops the CPU before the
+   * next cycle; AEC low blocks the cycle entirely. The stall flag clears as
+   * soon as BA is released so the CPU can never stay stopped. */
+  if (ba_low == 0U) {
+    cpu->ba_stalled = 0U;
+  }
+  if (aec_low != 0U) {
+    return;
+  }
+  if (ba_low != 0U) {
+    if (cpu->ba_stalled != 0U) {
+      return;
+    }
+    cpu->ba_stalled = 1U;
+  }
+
   if (cpu->state == (uint8_t)A64_CPU_FETCH) {
     if (machine->nmi_pending != 0U) {
       machine->nmi_pending = 0U;
@@ -632,6 +648,7 @@ void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
       cpu->opcode = value;
       cpu->pc = (uint16_t)(cpu->pc + UINT16_C(1));
       decode_opcode(cpu);
+      ++machine->instructions_retired;
     }
     break;
   case A64_CPU_IMMEDIATE:

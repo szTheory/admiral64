@@ -36,7 +36,7 @@ sha256_file() {
 
 manifest() {
   manifest_dir=$1
-  set -- "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt
+  set -- "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt admiral64_libretro.info
   if [ -e "$manifest_dir/beacon.crt" ] ||
      grep -qx 'abi_cartridge_authored=pass' "$manifest_dir/BUILD.txt"; then
     set -- "$@" beacon.crt BEACON-LICENSE.txt
@@ -51,7 +51,8 @@ manifest() {
 
 verify_candidate() {
   candidate=$1
-  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256; do
+  for entry in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256 \
+      admiral64_libretro.info; do
     [ -f "$candidate/$entry" ] && [ ! -L "$candidate/$entry" ] &&
       [ -s "$candidate/$entry" ] || fail "candidate is missing a regular $entry"
   done
@@ -165,6 +166,7 @@ cmake --build /work/build --parallel 2
 candidate=/work/candidate
 core="$candidate/admiral64_libretro.so"
 cp /work/build/admiral64_libretro.so "$core"
+cp /src/integrations/libretro/admiral64_libretro.info "$candidate/admiral64_libretro.info"
 readelf --file-header "$core" > /work/elf.txt
 grep -Eq 'Class:[[:space:]]+ELF64' /work/elf.txt
 grep -Eq 'Type:[[:space:]]+DYN' /work/elf.txt
@@ -183,12 +185,23 @@ cmp "$candidate/beacon.crt" /work/beacon-rebuild.crt || {
   exit 1
 }
 crt_before=$(sha256sum < "$candidate/beacon.crt")
-timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt"
+if ! timeout 10s /work/build/native_cartridge_test "$candidate/beacon.crt" \
+    > /work/beacon-native.log 2>&1; then
+  cat /work/beacon-native.log
+  printf '%s\n' 'check-libretro: Beacon native test failed' >&2
+  exit 1
+fi
+cat /work/beacon-native.log
+beacon_golden=pass
+if grep -q 'golden comparison skipped' /work/beacon-native.log; then
+  beacon_golden=skipped
+fi
 timeout 45s /work/build/libretro_abi_test tracer "$core" /inputs --emit-relay "$candidate/relay.prg"
 timeout 45s /work/build/libretro_abi_test lifecycle "$core" /inputs
 mkdir /work/cartridge-system
 /work/build/libretro_abi_test emit-cartridge-firmware /work/cartridge-system
 timeout 45s /work/build/libretro_abi_test cartridge "$core" /work/cartridge-system "$candidate/beacon.crt"
+timeout 45s /work/build/libretro_abi_test crt-layout "$core"
 timeout 45s /work/build/libretro_abi_test halt "$core"
 timeout 45s /work/build/libretro_abi_test pads "$core"
 timeout 120s /work/build/cartridge_sweep --self-test "$core"
@@ -219,7 +232,8 @@ compiler=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' /work/build/CMakeCache.txt)
   (cd /work/cartridge-system && sha256sum c64gs/390852-01.u4 c64gs/901225-01.u5) |
     sed 's|  c64gs/|  authored/c64gs/|'
   printf '%s\n' 'abi_tracer=pass' 'abi_lifecycle=pass' 'abi_cartridge_authored=pass' \
-    'abi_halt=pass' 'abi_pads=pass'
+    'abi_crt_layout=pass' 'abi_halt=pass' 'abi_pads=pass'
+  printf 'beacon_golden=%s\n' "$beacon_golden"
 } > "$candidate/BUILD.txt"
 LINUX
 

@@ -24,6 +24,11 @@
 #define MAX_RELAY_BYTES 512U
 #define KEY_CAPACITY 512U
 #define BEACON_CRT_BYTES (80U + A64_ROML_ROM_BYTES)
+#define CRT_16K_BYTES (64U + 2U * (16U + A64_ROML_ROM_BYTES))
+#define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
+#define CRT_16K_SINGLE_BYTES (64U + 16U + 2U * A64_ROML_ROM_BYTES)
+#define CRT_MAGIC_DESK_BYTES (64U + 3U * (16U + A64_ROML_ROM_BYTES))
+#define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
   unsigned (*api_version)(void);
@@ -51,6 +56,7 @@ typedef struct abi_api {
   unsigned (*get_region)(void);
   void *(*get_memory_data)(unsigned);
   size_t (*get_memory_size)(unsigned);
+  uint64_t (*audio_dropped_frames)(void);
 } abi_api;
 
 static abi_api api;
@@ -204,6 +210,179 @@ static size_t audio_batch_callback(const int16_t *data, size_t frames) {
   return frames;
 }
 
+/* Audio-delivery mode: a fake frontend that accepts part of a batch, none of
+ * it, or a hostile count, and records what it actually consumed. */
+#define AUDIO_STREAM_FRAMES 20000U
+#define AUDIO_BASELINE_RUNS 12U
+#define AUDIO_QUEUE_CAPACITY 4096U
+
+static int16_t audio_delivered[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_delivered_frames;
+static int16_t audio_baseline[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_baseline_frames;
+static int16_t audio_snapshot[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_snapshot_frames;
+static int16_t audio_overflow_baseline[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_overflow_baseline_frames;
+static int16_t audio_overflow[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_overflow_frames;
+static int16_t audio_scalar[AUDIO_STREAM_FRAMES * 2U];
+static size_t audio_scalar_frames;
+static uint64_t audio_produced_total;
+static unsigned audio_zero_calls;
+static int audio_hostile_armed;
+static size_t audio_hostile_offered;
+static size_t audio_hostile_returned;
+static unsigned audio_overflow_remaining;
+static int audio_overflow_accepted_any;
+static size_t audio_offered_calls[32];
+static unsigned audio_offered_call_count;
+static int audio_track_offered;
+static int audio_strict_pacing;
+
+static int audio_stream_append(int16_t *buffer, size_t *used,
+                               const int16_t *data, size_t frames) {
+  size_t index;
+  if (frames > AUDIO_STREAM_FRAMES - *used) {
+    return 0;
+  }
+  for (index = 0U; index < frames; ++index) {
+    if (data[index * 2U] != data[index * 2U + 1U]) {
+      return 0;
+    }
+  }
+  if (frames != 0U) {
+    memcpy(buffer + *used * 2U, data, frames * 2U * sizeof(int16_t));
+  }
+  *used += frames;
+  return 1;
+}
+
+static size_t audio_batch_record_full(const int16_t *data, size_t frames) {
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+    return frames;
+  }
+  ++batch_count;
+  audio_produced_total += frames;
+  if (audio_strict_pacing != 0 && (frames < 957U || frames > 958U)) {
+    callback_error = 1;
+  }
+  if (audio_track_offered != 0 && audio_offered_call_count < 32U) {
+    audio_offered_calls[audio_offered_call_count++] = frames;
+  }
+  return frames;
+}
+
+static size_t audio_batch_partial(const int16_t *data, size_t frames) {
+  const size_t accepted = frames > 3U ? frames - 3U : 0U;
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           accepted)) {
+    callback_error = 1;
+  }
+  ++batch_count;
+  return accepted;
+}
+
+static size_t audio_batch_zero_then_full(const int16_t *data, size_t frames) {
+  ++batch_count;
+  if (audio_zero_calls > 0U) {
+    --audio_zero_calls;
+    audio_snapshot_frames = 0U;
+    if (!audio_stream_append(audio_snapshot, &audio_snapshot_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+    return 0U;
+  }
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+  }
+  return frames;
+}
+
+static size_t audio_batch_hostile_once(const int16_t *data, size_t frames) {
+  if (audio_hostile_armed != 0) {
+    audio_hostile_armed = 0;
+    audio_hostile_offered = frames;
+    audio_hostile_returned = frames + 1U;
+    if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+    ++batch_count;
+    return frames + 1U;
+  }
+  if (!audio_stream_append(audio_delivered, &audio_delivered_frames, data,
+                           frames)) {
+    callback_error = 1;
+  }
+  ++batch_count;
+  if (audio_strict_pacing != 0 && (frames < 957U || frames > 958U)) {
+    callback_error = 1;
+  }
+  return frames;
+}
+
+static size_t audio_batch_overflow(const int16_t *data, size_t frames) {
+  ++batch_count;
+  if (audio_overflow_remaining > 0U) {
+    --audio_overflow_remaining;
+    return 0U;
+  }
+  if (audio_overflow_accepted_any == 0) {
+    audio_overflow_accepted_any = 1;
+    audio_overflow_frames = 0U;
+    if (!audio_stream_append(audio_overflow, &audio_overflow_frames, data,
+                             frames)) {
+      callback_error = 1;
+    }
+  }
+  return frames;
+}
+
+static void audio_scalar_record(int16_t left, int16_t right) {
+  if (left != right) {
+    callback_error = 1;
+  }
+  if (audio_scalar_frames >= AUDIO_STREAM_FRAMES) {
+    callback_error = 1;
+    return;
+  }
+  audio_scalar[audio_scalar_frames * 2U] = left;
+  audio_scalar[audio_scalar_frames * 2U + 1U] = right;
+  ++audio_scalar_frames;
+}
+
+static void reset_audio_streams(void) {
+  audio_delivered_frames = 0U;
+  audio_snapshot_frames = 0U;
+  audio_overflow_frames = 0U;
+  audio_scalar_frames = 0U;
+  audio_produced_total = 0U;
+  audio_zero_calls = 0U;
+  audio_hostile_armed = 0;
+  audio_hostile_offered = 0U;
+  audio_hostile_returned = 0U;
+  audio_overflow_remaining = 0U;
+  audio_overflow_accepted_any = 0;
+  audio_offered_call_count = 0U;
+  audio_track_offered = 0;
+  audio_strict_pacing = 0;
+  callback_error = 0;
+}
+
+static int audio_reload(const struct retro_game_info *game) {
+  api.unload_game();
+  if (!api.load_game(game)) {
+    return 0;
+  }
+  reset_audio_streams();
+  return 1;
+}
+
 static void input_poll_callback(void) {
   ++poll_count;
   memcpy(delivered_joypad, polled_joypad, sizeof(delivered_joypad));
@@ -275,6 +454,7 @@ static int load_api(const char *path) {
   LOAD_FUNCTION(get_region, "retro_get_region");
   LOAD_FUNCTION(get_memory_data, "retro_get_memory_data");
   LOAD_FUNCTION(get_memory_size, "retro_get_memory_size");
+  LOAD_FUNCTION(audio_dropped_frames, "a64_libretro_audio_dropped_frames");
   {
     struct retro_system_info info = {0};
     api.get_system_info(&info);
@@ -621,6 +801,23 @@ static int read_exact_asset(const char *directory, const char *name,
     return 0;
   }
   file = fopen(path, "rb");
+  if (file == NULL) {
+    return 0;
+  }
+  count = fread(destination, 1U, expected_size, file);
+  extra = fgetc(file);
+  if (fclose(file) != 0) {
+    return 0;
+  }
+  return count == expected_size && extra == EOF;
+}
+
+/* Same bounded read as read_exact_asset, for a caller-supplied absolute path. */
+static int read_exact_path(const char *path, uint8_t *destination,
+                           size_t expected_size) {
+  FILE *file = fopen(path, "rb");
+  size_t count;
+  int extra;
   if (file == NULL) {
     return 0;
   }
@@ -1089,7 +1286,8 @@ static int write_new_file(const char *path, const uint8_t *bytes, size_t size) {
   return 1;
 }
 
-static int write_cartridge_firmware(const char *directory) {
+static int write_cartridge_firmware_with(
+    void (*initialize)(uint8_t *, uint8_t *), const char *directory) {
   char subdir[4096];
   char system_path[4096];
   char character_path[4096];
@@ -1106,7 +1304,7 @@ static int write_cartridge_firmware(const char *directory) {
       mkdir(subdir, 0700) != 0) {
     return 0;
   }
-  a64_cartridge_firmware_initialize(system, character);
+  initialize(system, character);
   if (write_new_file(system_path, system, sizeof(system)) &&
       write_new_file(character_path, character, sizeof(character))) {
     return 1;
@@ -1115,6 +1313,18 @@ static int write_cartridge_firmware(const char *directory) {
   (void)unlink(character_path);
   (void)rmdir(subdir);
   return 0;
+}
+
+static int write_cartridge_firmware(const char *directory) {
+  return write_cartridge_firmware_with(a64_cartridge_firmware_initialize,
+                                       directory);
+}
+
+/* The text-output ABI is additive: the reset witness above stays byte-identical,
+ * so the Beacon golden frames and every existing ABI mode keep their bytes. */
+static int write_cartridge_firmware_text(const char *directory) {
+  return write_cartridge_firmware_with(a64_cartridge_firmware_initialize_text,
+                                       directory);
 }
 
 static uint32_t beacon_pixel(unsigned row, unsigned column,
@@ -1144,7 +1354,7 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
       {0x13U, 0x3FU, "header size"},
       {0x15U, 1U, "version 1.0"},
       {0x17U, 15U, "type 0"},
-      {0x19U, 0U, "GAME high"},
+      {0x19U, 0U, "exactly two ROM CHIP packets"},
       {64U, 'X', "ROM CHIP"},
       {0x4BU, 1U, "bank 0"},
       {0x4CU, 0xA0U, "load at"},
@@ -1282,6 +1492,132 @@ static void build_halting_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
   memcpy(cartridge + 80U, roml, sizeof(roml));
 }
 
+/* The normal 16 KiB header and ROML payload, shared by both encodings: the
+ * two-CHIP form and the single-CHIP form the retail corpus uses. */
+static const uint8_t normal_16k_header[] = {
+    'C',   '6',   '4',   ' ',   'C',   'A',   'R',   'T',
+    'R',   'I',   'D',   'G',   'E',   ' ',   ' ',   ' ',
+    0x00U, 0x00U, 0x00U, 0x40U, 0x01U, 0x00U, 0x00U, 0x00U,
+    0x00U, 0x00U};
+static const uint8_t normal_16k_roml[] = {
+    /* $8000: cold and warm vectors, CBM80 */
+    0x09U, 0x80U, 0x09U, 0x80U, 0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U,
+    /* $8009: screen on, blue background */
+    0xA9U, 0x1BU, 0x8DU, 0x11U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U,
+    /* $8013: mirror $A000 into the border forever */
+    0xADU, 0x00U, 0xA0U, 0x8DU, 0x20U, 0xD0U, 0x4CU, 0x13U, 0x80U};
+
+/* Normal 16 KiB cartridge, EXROM low / GAME low: two 8 KiB ROM CHIP packets
+ * at $8000 and $A000. Screen on, then a loop mirroring $A000 into the border. */
+static void build_normal_16k_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
+  static const uint8_t low_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                     0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                     0x80U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t high_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                      0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                      0xA0U, 0x00U, 0x20U, 0x00U};
+  memset(cartridge, 0, CRT_16K_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  memcpy(cartridge + 64U, low_chip, sizeof(low_chip));
+  memcpy(cartridge + 80U, normal_16k_roml, sizeof(normal_16k_roml));
+  memcpy(cartridge + SECOND_CHIP_OFFSET, high_chip, sizeof(high_chip));
+  cartridge[SECOND_CHIP_OFFSET + 16U] = 0x02U;
+}
+
+/* The same layout in one 16400-byte ROM CHIP at $8000: the first half is
+ * ROML and the second half is ROMH. */
+static void build_normal_16k_single_cartridge(
+    uint8_t cartridge[CRT_16K_SINGLE_BYTES]) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x40U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x40U, 0x00U};
+  memset(cartridge, 0, CRT_16K_SINGLE_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  memcpy(cartridge + 64U, chip, sizeof(chip));
+  memcpy(cartridge + 80U, normal_16k_roml, sizeof(normal_16k_roml));
+  cartridge[80U + A64_ROML_ROM_BYTES] = 0x02U;
+}
+
+/* Ultimax, EXROM high / GAME low: a ROML CHIP at $8000 and a ROMH CHIP at
+ * $E000. ROMH[0] is SEI and the reset vector points back at it, so the shape
+ * parses and would boot. */
+static void build_ultimax_cartridge(uint8_t cartridge[CRT_16K_BYTES]) {
+  static const uint8_t low_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                     0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                     0x80U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t high_chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                      0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                      0xE0U, 0x00U, 0x20U, 0x00U};
+  static const uint8_t romh_program[] = {0x78U, 0x4CU, 0x01U, 0xE0U};
+  memset(cartridge, 0, CRT_16K_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  cartridge[0x18U] = 1U;
+  cartridge[0x19U] = 0U;
+  memcpy(cartridge + 64U, low_chip, sizeof(low_chip));
+  cartridge[80U] = 0x09U;
+  memcpy(cartridge + SECOND_CHIP_OFFSET, high_chip, sizeof(high_chip));
+  memcpy(cartridge + SECOND_CHIP_OFFSET + 16U, romh_program,
+         sizeof(romh_program));
+  cartridge[SECOND_CHIP_OFFSET + 16U + 0x1FFCU] = 0x00U;
+  cartridge[SECOND_CHIP_OFFSET + 16U + 0x1FFCU + 1U] = 0xE0U;
+}
+
+/* Magic Desk, EXROM low / GAME low with hardware type 19: three 8 KiB ROM CHIP
+ * packets declaring banks 1, 0 and 2, deliberately out of packet order. Bank 0
+ * carries the normal 16 KiB ROML payload so a valid image would boot; the other
+ * two banks carry distinct marker bytes at $8000 and $8200. */
+static void build_magic_desk_cartridge(uint8_t cartridge[CRT_MAGIC_DESK_BYTES]) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  const size_t bank_1 = 64U;
+  const size_t bank_0 = bank_1 + 16U + A64_ROML_ROM_BYTES;
+  const size_t bank_2 = bank_0 + 16U + A64_ROML_ROM_BYTES;
+  memset(cartridge, 0, CRT_MAGIC_DESK_BYTES);
+  memcpy(cartridge, normal_16k_header, sizeof(normal_16k_header));
+  cartridge[0x17U] = 0x13U;
+  memcpy(cartridge + bank_1, chip, sizeof(chip));
+  cartridge[bank_1 + 11U] = 1U;
+  cartridge[bank_1 + 16U] = 0x11U;
+  cartridge[bank_1 + 16U + 0x200U] = 0x20U;
+  memcpy(cartridge + bank_0, chip, sizeof(chip));
+  cartridge[bank_0 + 11U] = 0U;
+  memcpy(cartridge + bank_0 + 16U, normal_16k_roml, sizeof(normal_16k_roml));
+  memcpy(cartridge + bank_2, chip, sizeof(chip));
+  cartridge[bank_2 + 11U] = 2U;
+  cartridge[bank_2 + 16U] = 0x12U;
+  cartridge[bank_2 + 16U + 0x200U] = 0x36U;
+}
+
+/* A contiguous Magic Desk image whose packets declare banks 0..bank_count-1.
+ * Bank 0 carries the normal 16 KiB ROML payload so a 64-bank image is bootable;
+ * the other banks are zero. Heap-allocated because the boundary images are far
+ * too large for the stack. */
+static uint8_t *build_banked_magic_desk(size_t bank_count, size_t *out_size) {
+  static const uint8_t chip[] = {'C',   'H',   'I',   'P',   0x00U, 0x00U,
+                                 0x20U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U,
+                                 0x80U, 0x00U, 0x20U, 0x00U};
+  const size_t packet = 16U + A64_ROML_ROM_BYTES;
+  const size_t size = 64U + bank_count * packet;
+  uint8_t *image = (uint8_t *)malloc(size);
+  size_t bank;
+  if (image == NULL) {
+    return NULL;
+  }
+  memset(image, 0, size);
+  memcpy(image, normal_16k_header, sizeof(normal_16k_header));
+  image[0x17U] = 0x13U;
+  for (bank = 0U; bank < bank_count; ++bank) {
+    const size_t offset = 64U + bank * packet;
+    memcpy(image + offset, chip, sizeof(chip));
+    image[offset + 10U] = (uint8_t)((bank >> 8U) & 0xFFU);
+    image[offset + 11U] = (uint8_t)(bank & 0xFFU);
+  }
+  memcpy(image + 64U + 16U, normal_16k_roml, sizeof(normal_16k_roml));
+  *out_size = size;
+  return image;
+}
+
 static int fire_until_halt(unsigned expected_messages) {
   unsigned frame;
   joypad[0][RETRO_DEVICE_ID_JOYPAD_B] = 1;
@@ -1344,10 +1680,621 @@ static int test_halt(const char *core_path, const char *directory) {
   return 1;
 }
 
-/* Normal 8 KiB cartridge that shows both joystick ports as four border bands,
- * top to bottom: port 1 directions, port 1 fire, port 2 directions, port 2
- * fire. Each port is read just before its band is written. The wait lines are
- * above 55, so each matches only once in a 312-line frame. */
+static int test_crt_layout(const char *core_path, const char *directory) {
+  /* One single- or double-field mutation per unsupported layout, each named
+   * by its own refusal. The legacy mode string stays reachable for its real
+   * cause. `base` selects the image each row mutates: 0 the 16 KiB two-CHIP
+   * form, 1 the 16 KiB single-CHIP form, 2 the Ultimax two-CHIP form, 3 the
+   * three-bank Magic Desk form.
+   */
+  static const struct {
+    int base;
+    size_t offset;
+    uint8_t value;
+    size_t second_offset;
+    uint8_t second_value;
+    size_t size;
+    const char *error;
+  } invalid[] = {
+      {0, 0x19U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires EXROM low and GAME low"},
+      {0, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
+       "16 KiB mode requires exactly two ROM CHIP packets"},
+      {0, SECOND_CHIP_OFFSET + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires the high ROM CHIP at $A000"},
+      {0, SECOND_CHIP_OFFSET + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "16 KiB mode requires ROM bank 0 on both ROM CHIP packets"},
+      {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax high ROM CHIP packet must load at $E000"},
+      {0, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "bank-switched cartridge hardware types are not supported"},
+      {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
+       "normal 8 KiB mode requires EXROM low and GAME high"},
+      {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
+       "expected two ROM CHIP packets and no trailing data"},
+      {1, 64U + 12U, 0xA0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES,
+       "16 KiB mode requires the single ROM CHIP at $8000"},
+      {1, 64U + 14U, 0x20U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES,
+       "16 KiB mode requires the single ROM CHIP to hold 16384 bytes"},
+      {1, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U + 16U + A64_ROML_ROM_BYTES,
+       "16 KiB single ROM CHIP packet is truncated"},
+      {1, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES + 1U,
+       "expected one 16 KiB ROM CHIP packet and no trailing data"},
+      {2, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax mode requires hardware type 0"},
+      {2, 0x1AU, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax reserved header bytes must be zero"},
+      {2, NO_OFFSET, 0U, NO_OFFSET, 0U, 79U,
+       "Ultimax cartridge is truncated"},
+      {2, 64U, 'X', NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet is missing"},
+      {2, 64U + 4U, 0x20U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must contain exactly 8192 bytes"},
+      {2, 64U + 9U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must use ROM type"},
+      {2, 64U + 11U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packets must use bank 0"},
+      {2, 64U + 13U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax ROM CHIP packet must load at $8000"},
+      {2, SECOND_CHIP_OFFSET, 'X', NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax high ROM CHIP packet is missing or wrong-sized"},
+      {2, SECOND_CHIP_OFFSET + 9U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Ultimax high ROM CHIP packet must use ROM type"},
+      {2, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
+       "expected two Ultimax ROM CHIP packets and no trailing data"},
+      {2, 64U + 6U, 0x40U, 64U + 7U, 0x10U, CRT_16K_BYTES,
+       "Ultimax requires two 8 KiB ROM CHIP packets, not one 16 KiB CHIP"},
+      /* Magic Desk rows: base 3 declares banks 1, 0, 2 out of packet order, so
+       * the second CHIP is bank 0 and the third is bank 2. Every refusal string
+       * appears exactly once inside this table. */
+      {3, 0x1AU, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk reserved header bytes must be zero"},
+      {3, NO_OFFSET, 0U, NO_OFFSET, 0U, 64U,
+       "Magic Desk cartridge is truncated"},
+      {3, 64U, 'X', NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet is missing"},
+      {3, 64U + 7U, 0x11U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must declare 8192 bytes"},
+      {3, 64U + 9U, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must use ROM type"},
+      {3, 64U + 11U, 64U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP bank must be below 64"},
+      {3, 64U + 15U, 1U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES,
+       "Magic Desk ROM CHIP packet must hold 8192 bytes"},
+      {3, 64U + 16U + A64_ROML_ROM_BYTES + 11U, 1U, NO_OFFSET, 0U,
+       CRT_MAGIC_DESK_BYTES, "Magic Desk ROM CHIP bank appears more than once"},
+      {3, 64U + 2U * (16U + A64_ROML_ROM_BYTES) + 11U, 3U, NO_OFFSET, 0U,
+       CRT_MAGIC_DESK_BYTES, "Magic Desk ROM CHIP bank sequence has a gap"},
+      {3, 64U + 11U, 0U, NO_OFFSET, 0U,
+       64U + 16U + A64_ROML_ROM_BYTES,
+       "Magic Desk requires at least two ROM CHIP banks"},
+      {3, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_MAGIC_DESK_BYTES + 1U,
+       "expected Magic Desk ROM CHIP packets and no trailing data"},
+  };
+  const size_t case_count = sizeof(invalid) / sizeof(invalid[0]);
+  uint8_t cartridge[CRT_16K_BYTES];
+  uint8_t mutated[CRT_16K_BYTES + 1U];
+  uint8_t single_cartridge[CRT_16K_SINGLE_BYTES];
+  uint8_t single_mutated[CRT_16K_SINGLE_BYTES + 1U];
+  uint8_t ultimax_cartridge[CRT_16K_BYTES];
+  uint8_t ultimax_mutated[CRT_16K_BYTES + 1U];
+  uint8_t magic_cartridge[CRT_MAGIC_DESK_BYTES];
+  uint8_t magic_mutated[CRT_MAGIC_DESK_BYTES + 1U];
+  char messages[sizeof(invalid) / sizeof(invalid[0])][256];
+  struct retro_game_info bad = {
+      .path = "layout.crt", .data = mutated, .size = CRT_16K_BYTES};
+  const struct retro_game_info game = {.path = "normal-16k.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t live;
+  build_normal_16k_cartridge(cartridge);
+  build_normal_16k_single_cartridge(single_cartridge);
+  build_ultimax_cartridge(ultimax_cartridge);
+  build_magic_desk_cartridge(magic_cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core");
+  CHECK(api.load_game(&game), "plain 16 KiB normal cartridge boots");
+  CHECK(run_frames(2U), "the 16 KiB session advances two PAL frames");
+  live = frame_hash();
+  CHECK(run_frames(1U) && frame_hash() == live,
+        "the 16 KiB border loop presents a stable frame");
+  for (size_t i = 0U; i < case_count; ++i) {
+    uint8_t *const base = invalid[i].base == 1   ? single_cartridge
+                          : invalid[i].base == 2 ? ultimax_cartridge
+                          : invalid[i].base == 3 ? magic_cartridge
+                                                 : cartridge;
+    uint8_t *const target = invalid[i].base == 1   ? single_mutated
+                            : invalid[i].base == 2 ? ultimax_mutated
+                            : invalid[i].base == 3 ? magic_mutated
+                                                   : mutated;
+    const size_t base_size =
+        invalid[i].base == 1 ? CRT_16K_SINGLE_BYTES
+        : invalid[i].base == 3 ? CRT_MAGIC_DESK_BYTES
+                               : CRT_16K_BYTES;
+    memcpy(target, base, base_size);
+    target[base_size] = 0U;
+    if (invalid[i].offset != NO_OFFSET) {
+      target[invalid[i].offset] = invalid[i].value;
+    }
+    if (invalid[i].second_offset != NO_OFFSET) {
+      target[invalid[i].second_offset] = invalid[i].second_value;
+    }
+    bad.data = target;
+    bad.size = invalid[i].size;
+    CHECK(cartridge_refuses(&bad, invalid[i].error), invalid[i].error);
+    (void)snprintf(messages[i], sizeof(messages[i]), "%s", last_core_error);
+  }
+  {
+    int distinct = 1;
+    for (size_t i = 0U; i < case_count; ++i) {
+      if (messages[i][0] == '\0') {
+        distinct = 0;
+      }
+      for (size_t j = i + 1U; j < case_count; ++j) {
+        if (strcmp(messages[i], messages[j]) == 0) {
+          distinct = 0;
+        }
+      }
+    }
+    CHECK(distinct, "every refusal names a distinct, non-empty cause");
+  }
+  /* The 16 KiB pair routes to Magic Desk once its hardware type is 19. Its two
+   * CHIPs both declare bank 0, so the type-19 dispatch is witnessed outside the
+   * table without sharing a row with the base-3 duplicate. */
+  memcpy(mutated, cartridge, CRT_16K_BYTES);
+  mutated[0x17U] = 19U;
+  bad.data = mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad, "Magic Desk ROM CHIP bank appears more than once"),
+        "a type-19 16 KiB image routes to the Magic Desk duplicate-bank refusal");
+  /* Two faults at once on the Magic Desk base: the fixed check order names the
+   * first CHIP's packet size before the second CHIP's type. */
+  memcpy(magic_mutated, magic_cartridge, CRT_MAGIC_DESK_BYTES);
+  magic_mutated[64U + 7U] = 0x11U;
+  magic_mutated[64U + 16U + A64_ROML_ROM_BYTES + 9U] = 1U;
+  bad.data = magic_mutated;
+  bad.size = CRT_MAGIC_DESK_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Magic Desk ROM CHIP packet must declare 8192 bytes"),
+        "the fixed check order names the packet size before the next CHIP's "
+        "type");
+  /* A zero-byte game is refused by the core's bounded-data guard, not by a
+   * layout parser. */
+  bad.data = magic_mutated;
+  bad.size = 0U;
+  CHECK(cartridge_refuses(&bad, "bounded game data is required"),
+        "a zero-byte game is refused by the bounded-data guard");
+  /* One byte short of three full packets: the third payload cannot fit. */
+  memcpy(magic_mutated, magic_cartridge, CRT_MAGIC_DESK_BYTES);
+  bad.data = magic_mutated;
+  bad.size = CRT_MAGIC_DESK_BYTES - 1U;
+  CHECK(cartridge_refuses(&bad,
+                          "Magic Desk ROM CHIP packet must hold 8192 bytes"),
+        "a one-byte-short Magic Desk image names the payload size");
+  /* The high bank shares the low bank's reason, so it is proven outside the
+   * table where the distinctness check cannot see a duplicate. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[SECOND_CHIP_OFFSET + 11U] = 1U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad, "Ultimax ROM CHIP packets must use bank 0"),
+        "the high ROM CHIP bank is refused by the shared bank reason");
+  /* Two faults at once: the fixed check order names the low packet size
+   * before the high load. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[64U + 4U] = 0x20U;
+  ultimax_mutated[SECOND_CHIP_OFFSET + 13U] = 0xA0U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Ultimax ROM CHIP packet must contain exactly 8192 bytes"),
+        "the fixed check order names the low packet-size fault before the "
+        "high load");
+  /* A ROMH reset vector into RAM ($0400) is refused by name at the adapter
+   * boundary, so the new issue never logs as "unknown". This row stays
+   * outside messages[] because its reason is not one of the malformed-shape
+   * strings the distinctness check compares. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[SECOND_CHIP_OFFSET + 16U + 0x1FFCU] = 0x00U;
+  ultimax_mutated[SECOND_CHIP_OFFSET + 16U + 0x1FFDU] = 0x04U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad,
+                          "Ultimax reset vector is outside cartridge ROM"),
+        "the adapter names an out-of-range Ultimax reset vector");
+  /* The 64-bank cap is proven on both sides. The 65th CHIP declares bank 64,
+   * which the adapter refuses before indexing the fixed arrays. */
+  {
+    size_t sixty_five_size = 0U;
+    uint8_t *const sixty_five = build_banked_magic_desk(65U, &sixty_five_size);
+    CHECK(sixty_five != NULL, "the 65-bank image is allocated");
+    if (sixty_five != NULL) {
+      bad.data = sixty_five;
+      bad.size = sixty_five_size;
+      CHECK(cartridge_refuses(&bad,
+                              "Magic Desk ROM CHIP bank must be below 64"),
+            "a 65-bank image is refused by the below-64 reason");
+      free(sixty_five);
+    }
+  }
+  CHECK(run_frames(1U) && frame_hash() == live,
+        "the refused loads leave the 16 KiB session playable");
+  /* An accepted load replaces the live machine, so the 64-bank image is loaded
+   * only after the 16 KiB frame-hash assertion above. */
+  {
+    size_t sixty_four_size = 0U;
+    uint8_t *const sixty_four = build_banked_magic_desk(64U, &sixty_four_size);
+    const struct retro_game_info wide = {.path = "wide-magic-desk.crt",
+                                         .data = sixty_four,
+                                         .size = sixty_four_size};
+    CHECK(sixty_four != NULL, "the 64-bank image is allocated");
+    if (sixty_four != NULL) {
+      CHECK(api.load_game(&wide),
+            "a 64-bank Magic Desk image is accepted and boots");
+      free(sixty_four);
+    }
+  }
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored 16 KiB fixture is a KERNAL text boot: it requires $A000 == $02
+ * and prints "16K OK". The three sampled cells distinguish the success line
+ * from the failure line "16K NO" at the same origin. */
+static int test_cartridge_16k(const char *core_path, const char *directory,
+                              const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_BYTES];
+  const struct retro_game_info game = {.path = "normal-16k.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored 16 KiB fixture is exactly 16480 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored 16 KiB normal cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the 16 KiB text boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored single-CHIP 16 KiB fixture is the same KERNAL text boot in the
+ * corpus encoding: one 16400-byte CHIP at $8000. It must reach the same
+ * "16K OK" first screen and produce PCM. */
+static int test_cartridge_16k_single(const char *core_path,
+                                     const char *directory,
+                                     const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_SINGLE_BYTES];
+  const struct retro_game_info game = {.path = "normal-16k-single.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored single-CHIP 16 KiB fixture is exactly 16464 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game),
+        "authored single-CHIP 16 KiB normal cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U),
+        "the single-CHIP 16 KiB text boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the single-CHIP fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Ultimax fixture boots from its ROMH vector and paints the same
+ * "16K OK" first screen, because it reuses the authored text firmware's
+ * glyphs. It must also produce PCM through the core. */
+static int test_cartridge_ultimax(const char *core_path, const char *directory,
+                                  const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_16K_BYTES];
+  const struct retro_game_info game = {.path = "normal-ultimax.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Ultimax fixture is exactly 16480 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Ultimax cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Ultimax boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "the 16K OK line's leading 1 is rendered white");
+  CHECK(beacon_pixel(0U, 3U, 3U, 2U) != white,
+        "the space between 16K and OK stays blank");
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) == white,
+        "the success O at column 4 is rendered white");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Ultimax fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Magic Desk fixture boots through the $DE00 latch and paints
+ * three bank codes at $0400-$0402: 0x31, 0x20 and 0x36. The text firmware
+ * renders 0x31 and 0x36 white and 0x20 as a blank cell, so the three sampled
+ * columns identify which bank is live. */
+static int test_cartridge_magic_desk(const char *core_path,
+                                     const char *directory,
+                                     const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_MAGIC_DESK_BYTES];
+  const struct retro_game_info game = {.path = "normal-magic-desk.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Magic Desk fixture is exactly 24688 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Magic Desk cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Magic Desk boot advances six PAL frames");
+  CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+        "bank 0's 0x31 renders white at column 0");
+  CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+        "bank 1's 0x20 renders blank at column 1");
+  CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+        "bank 2's 0x36 renders white at column 2");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Magic Desk fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  /* Packet order is irrelevant: reorder the same three packets into declared
+   * order 0, 1, 2 while each keeps its declared bank byte, and require the same
+   * first screen. The authored fixture declares 1, 0, 2, so this proves the
+   * independence rather than assuming it. */
+  api.unload_game();
+  {
+    const size_t packet = 16U + A64_ROML_ROM_BYTES;
+    const size_t bank_1 = 64U;
+    const size_t bank_0 = bank_1 + packet;
+    const size_t bank_2 = bank_0 + packet;
+    uint8_t reordered[CRT_MAGIC_DESK_BYTES];
+    const struct retro_game_info ordered = {.path = "ordered-magic-desk.crt",
+                                            .data = reordered,
+                                            .size = sizeof(reordered)};
+    memcpy(reordered, cartridge, 64U);
+    memcpy(reordered + 64U, cartridge + bank_0, packet);
+    memcpy(reordered + 64U + packet, cartridge + bank_1, packet);
+    memcpy(reordered + 64U + 2U * packet, cartridge + bank_2, packet);
+    before_audio = nonzero_audio_samples;
+    CHECK(api.load_game(&ordered),
+          "the declared-order Magic Desk image boots");
+    CHECK(run_frames(6U), "the declared-order boot advances six PAL frames");
+    CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+          "the declared-order image paints bank 0's 0x31 at column 0");
+    CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+          "the declared-order image paints bank 1's 0x20 at column 1");
+    CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+          "the declared-order image paints bank 2's 0x36 at column 2");
+    CHECK(nonzero_audio_samples > before_audio,
+          "the declared-order image produces nonzero PCM through the core");
+  }
+  api.unload_game();
+  /* Retail Magic Desk images declare EXROM low / GAME high. Hardware type 19
+   * selects the layout before the pair, so the same three banks must paint the
+   * same first screen rather than being refused as an 8 KiB image. */
+  {
+    uint8_t game_high[CRT_MAGIC_DESK_BYTES];
+    const struct retro_game_info pair = {.path = "magic-desk-game-high.crt",
+                                         .data = game_high,
+                                         .size = sizeof(game_high)};
+    memcpy(game_high, cartridge, sizeof(game_high));
+    game_high[0x19U] = 1U;
+    before_audio = nonzero_audio_samples;
+    CHECK(api.load_game(&pair),
+          "the EXROM-low GAME-high type-19 image boots");
+    CHECK(run_frames(6U),
+          "the EXROM-low GAME-high boot advances six PAL frames");
+    CHECK(beacon_pixel(0U, 0U, 3U, 2U) == white,
+          "the EXROM-low GAME-high image paints bank 0's 0x31 at column 0");
+    CHECK(beacon_pixel(0U, 1U, 3U, 2U) != white,
+          "the EXROM-low GAME-high image paints bank 1's 0x20 at column 1");
+    CHECK(beacon_pixel(0U, 2U, 3U, 2U) == white,
+          "the EXROM-low GAME-high image paints bank 2's 0x36 at column 2");
+    CHECK(nonzero_audio_samples > before_audio,
+          "the EXROM-low GAME-high image produces nonzero PCM through the core");
+  }
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* Fake frontend that proves partial, zero, overflow and scalar audio delivery. */
+static int test_audio(const char *core_path, const char *directory) {
+  uint8_t cartridge[BEACON_CRT_BYTES];
+  const struct retro_game_info game = {.data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t baseline_produced;
+  build_halting_cartridge(cartridge);
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the core for audio delivery");
+  CHECK(api.load_game(&game), "halting cartridge boots for audio delivery");
+  reset_audio_streams();
+  api.set_audio_sample_batch(audio_batch_record_full);
+  audio_strict_pacing = 1;
+  audio_track_offered = 1;
+  CHECK(run_frames(AUDIO_BASELINE_RUNS),
+        "full acceptance advances twelve PAL frames");
+  {
+    unsigned call;
+    int paced = audio_offered_call_count == AUDIO_BASELINE_RUNS;
+    for (call = 0U; call < audio_offered_call_count; ++call) {
+      if (audio_offered_calls[call] < 957U || audio_offered_calls[call] > 958U) {
+        paced = 0;
+      }
+    }
+    CHECK(paced, "every clean batch offers 957 or 958 PAL frames");
+  }
+  {
+    const uint64_t expected =
+        (uint64_t)AUDIO_BASELINE_RUNS * A64_AUDIO_SAMPLE_RATE_HZ *
+        A64_PAL_CYCLES_PER_FRAME / A64_GUEST_CLOCK_HZ;
+    uint64_t difference = audio_produced_total > expected
+                              ? audio_produced_total - expected
+                              : expected - audio_produced_total;
+    CHECK(difference <= 1U,
+          "baseline cumulative audio pacing stays within one sample");
+  }
+  baseline_produced = audio_produced_total;
+  audio_baseline_frames = audio_delivered_frames;
+  memcpy(audio_baseline, audio_delivered,
+         audio_delivered_frames * 2U * sizeof(int16_t));
+  CHECK(audio_baseline_frames == (size_t)baseline_produced &&
+            audio_baseline_frames >= 957U * AUDIO_BASELINE_RUNS,
+        "baseline records the whole twelve-frame stereo stream");
+
+  CHECK(audio_reload(&game), "reload restages before the partial phase");
+  api.set_audio_sample_batch(audio_batch_partial);
+  CHECK(run_frames(6U), "partial acceptance returns every retro_run");
+  api.set_audio_sample_batch(audio_batch_record_full);
+  CHECK(run_frames(6U), "full acceptance drains the partial remainder");
+  {
+    const size_t shorter = audio_delivered_frames < audio_baseline_frames
+                               ? audio_delivered_frames
+                               : audio_baseline_frames;
+    const size_t difference = audio_delivered_frames > audio_baseline_frames
+                                  ? audio_delivered_frames - audio_baseline_frames
+                                  : audio_baseline_frames - audio_delivered_frames;
+    CHECK(difference <= 1U,
+          "partial acceptance delivers the baseline frame total within one");
+    CHECK(memcmp(audio_delivered, audio_baseline,
+                 shorter * 2U * sizeof(int16_t)) == 0,
+          "partial acceptance delivers every frame once in baseline order");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the zero-accept phase");
+  audio_zero_calls = 3U;
+  api.set_audio_sample_batch(audio_batch_zero_then_full);
+  {
+    const int batches_before = batch_count;
+    CHECK(run_frames(8U),
+          "zero acceptance returns every retro_run and retries next call");
+    CHECK(batch_count - batches_before == 8,
+          "zero acceptance makes exactly one batch call per retro_run");
+  }
+  CHECK(audio_snapshot_frames > 0U,
+        "the zero-accept runs leave a non-empty frame snapshot");
+  CHECK(audio_delivered_frames >= 8U * 957U - 1U &&
+            audio_delivered_frames <= 8U * 958U + 1U &&
+            audio_delivered_frames <= audio_baseline_frames &&
+            memcmp(audio_delivered, audio_baseline,
+                   audio_delivered_frames * 2U * sizeof(int16_t)) == 0,
+        "zero acceptance delivers the baseline prefix with no skipped frame");
+
+  CHECK(audio_reload(&game),
+        "reload restages before the overflow baseline");
+  api.set_audio_sample_batch(audio_batch_record_full);
+  CHECK(run_frames(9U), "nine-frame full acceptance records the overflow baseline");
+  baseline_produced = audio_produced_total;
+  audio_overflow_baseline_frames = audio_delivered_frames;
+  memcpy(audio_overflow_baseline, audio_delivered,
+         audio_delivered_frames * 2U * sizeof(int16_t));
+  CHECK(baseline_produced > AUDIO_QUEUE_CAPACITY,
+        "nine PAL frames produce more than the queue capacity");
+
+  CHECK(audio_reload(&game), "reload restages before the overflow phase");
+  CHECK(api.audio_dropped_frames() == 0U,
+        "a reload clears the observed drop counter");
+  audio_overflow_remaining = 8U;
+  api.set_audio_sample_batch(audio_batch_overflow);
+  CHECK(run_frames(9U), "overflowing acceptance returns every retro_run");
+  CHECK(api.audio_dropped_frames() > 0U,
+        "overflow counts the oldest frames it drops");
+  CHECK(audio_overflow_frames > 0U &&
+            audio_overflow_frames <= AUDIO_QUEUE_CAPACITY,
+        "the first accepted overflow batch is bounded by the queue capacity");
+  {
+    const size_t start = (size_t)baseline_produced - audio_overflow_frames;
+    CHECK(start + audio_overflow_frames <= audio_overflow_baseline_frames &&
+              memcmp(audio_overflow, audio_overflow_baseline + start * 2U,
+                     audio_overflow_frames * 2U * sizeof(int16_t)) == 0,
+          "overflow delivers the newest baseline suffix, proving drop-oldest");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the hostile-return phase");
+  audio_strict_pacing = 1;
+  audio_hostile_armed = 1;
+  api.set_audio_sample_batch(audio_batch_hostile_once);
+  CHECK(run_frames(AUDIO_BASELINE_RUNS),
+        "a hostile accepted count still returns every retro_run");
+  CHECK(audio_hostile_returned == audio_hostile_offered + 1U,
+        "the hostile callback really returned one frame more than offered");
+  {
+    const size_t shorter = audio_delivered_frames < audio_baseline_frames
+                               ? audio_delivered_frames
+                               : audio_baseline_frames;
+    const size_t difference = audio_delivered_frames > audio_baseline_frames
+                                  ? audio_delivered_frames - audio_baseline_frames
+                                  : audio_baseline_frames - audio_delivered_frames;
+    CHECK(difference <= 1U &&
+              memcmp(audio_delivered, audio_baseline,
+                     shorter * 2U * sizeof(int16_t)) == 0,
+          "the accepted clamp keeps the baseline stream byte for byte");
+  }
+
+  CHECK(audio_reload(&game), "reload restages before the scalar-drain phase");
+  audio_zero_calls = 3U;
+  api.set_audio_sample_batch(audio_batch_zero_then_full);
+  CHECK(run_frames(1U), "one zero-accept frame queues the offered frames");
+  CHECK(audio_snapshot_frames > 0U,
+        "the scalar phase has a queued remainder to compare");
+  api.set_audio_sample_batch(NULL);
+  api.set_audio_sample(audio_scalar_record);
+  api.run();
+  CHECK(audio_scalar_frames >= audio_snapshot_frames &&
+            memcmp(audio_scalar, audio_snapshot,
+                   audio_snapshot_frames * 2U * sizeof(int16_t)) == 0,
+        "the scalar path drains the queue before the new frame");
+  api.set_audio_sample(audio_callback);
+  api.set_audio_sample_batch(audio_batch_callback);
+  CHECK(callback_error == 0,
+        "every audio callback saw matched stereo channels");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
 static void build_pads_cartridge(uint8_t cartridge[BEACON_CRT_BYTES]) {
   static const uint8_t roml[] = {
       /* $8000: cold and warm vectors, CBM80 */
@@ -1592,11 +2539,50 @@ static int run_with_firmware(int (*test)(const char *, const char *),
   return result;
 }
 
+/* Same staged scratch firmware, but the test also takes the fixture path. */
+static int run_with_firmware_path(
+    int (*test)(const char *, const char *, const char *), const char *core_path,
+    const char *crt_path) {
+  static const char *const created[] = {"c64gs/390852-01.u4",
+                                        "c64gs/901225-01.u5", "c64gs", ""};
+  const char *temporary = getenv("TMPDIR");
+  char directory[1024];
+  char path[1100];
+  const int length = snprintf(
+      directory, sizeof(directory), "%s/a64-abi.XXXXXX",
+      temporary != NULL && temporary[0] != '\0' ? temporary : "/tmp");
+  if (length <= 0 || (size_t)length >= sizeof(directory) ||
+      mkdtemp(directory) == NULL) {
+    (void)fprintf(stderr, "FAIL: scratch directory\n");
+    return 0;
+  }
+  const int result = write_cartridge_firmware_text(directory) &&
+                     test(core_path, directory, crt_path);
+  if (core_handle != NULL) {
+    api.deinit();
+    (void)dlclose(core_handle);
+    core_handle = NULL;
+  }
+  for (size_t i = 0U; i < sizeof(created) / sizeof(created[0]); ++i) {
+    (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
+    (void)remove(path);
+  }
+  return result;
+}
+
 int main(int argc, char **argv) {
   const char *emit_path = NULL;
   if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware") == 0) {
     if (!write_cartridge_firmware(argv[2])) {
       (void)fprintf(stderr, "FAIL: emit firmware into a fresh c64gs subdirectory\n");
+      return 1;
+    }
+    return 0;
+  }
+  if (argc == 3 && strcmp(argv[1], "emit-cartridge-firmware-text") == 0) {
+    if (!write_cartridge_firmware_text(argv[2])) {
+      (void)fprintf(stderr,
+                    "FAIL: emit text firmware into a fresh c64gs subdirectory\n");
       return 1;
     }
     return 0;
@@ -1615,6 +2601,34 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "pads") == 0) {
     return run_with_firmware(test_pads, argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "audio") == 0) {
+    return run_with_firmware(test_audio, argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "crt-layout") == 0) {
+    return run_with_firmware(test_crt_layout, argv[2]) != 0 ? 0 : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-16k") == 0) {
+    return run_with_firmware_path(test_cartridge_16k, argv[2], argv[3]) != 0 ? 0
+                                                                            : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-16k-single") == 0) {
+    return run_with_firmware_path(test_cartridge_16k_single, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-ultimax") == 0) {
+    return run_with_firmware_path(test_cartridge_ultimax, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-magic-desk") == 0) {
+    return run_with_firmware_path(test_cartridge_magic_desk, argv[2], argv[3]) !=
+                   0
+               ? 0
+               : 1;
   }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
@@ -1642,9 +2656,16 @@ int main(int argc, char **argv) {
                   "usage: libretro_abi_test tracer CORE ROM_DIR [--emit-relay FILE]\n"
                   "       libretro_abi_test lifecycle CORE ROM_DIR\n"
                   "       libretro_abi_test cartridge CORE SYSTEM_DIR CRT\n"
+                  "       libretro_abi_test cartridge-16k CORE CRT\n"
+                  "       libretro_abi_test cartridge-16k-single CORE CRT\n"
+                  "       libretro_abi_test cartridge-ultimax CORE CRT\n"
+                  "       libretro_abi_test cartridge-magic-desk CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
+                  "       libretro_abi_test audio CORE\n"
+                  "       libretro_abi_test crt-layout CORE\n"
                   "       libretro_abi_test emit-cartridge-firmware SYSTEM_DIR\n"
+                  "       libretro_abi_test emit-cartridge-firmware-text SYSTEM_DIR\n"
                   "       libretro_abi_test emit-halting-cartridge FILE\n");
     return 2;
   }

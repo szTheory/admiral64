@@ -34,8 +34,11 @@ stage_source_tree() {
   ln -s "$PROJECT_ROOT/CMakeLists.txt" "$source_root/CMakeLists.txt"
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
+  # CMakeLists names the committed fixture script, so the staged tree needs it.
+  ln -s "$PROJECT_ROOT/tools" "$source_root/tools"
   ln -s "$machine_file" "$source_root/src/machine.c"
   ln -s "$PROJECT_ROOT/src/cpu6510.c" "$source_root/src/cpu6510.c"
+  ln -s "$PROJECT_ROOT/src/sid.c" "$source_root/src/sid.c"
   ln -s "$PROJECT_ROOT/src/machine_internal.h" \
     "$source_root/src/machine_internal.h"
 }

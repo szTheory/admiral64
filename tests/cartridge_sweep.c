@@ -40,7 +40,15 @@
 #define FAULT_BYTES 256U
 #define HASH_SEED UINT64_C(1469598103934665603)
 #define HASH_PRIME UINT64_C(1099511628211)
-#define CRT_BYTES (80U + A64_ROML_ROM_BYTES)
+#define CRT_CHIP_HEADER_BYTES 16U
+#define CRT_BYTES (64U + CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define SECOND_CHIP_OFFSET (64U + CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define CRT_16K_BYTES \
+  (64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
+#define CRT_16K_SINGLE_BYTES \
+  (64U + CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
+#define CRT_MAGIC_DESK_BYTES \
+  (64U + 3U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 #define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
 
 #define PAD(id) (1U << RETRO_DEVICE_ID_JOYPAD_##id)
@@ -57,6 +65,7 @@ typedef struct outcome {
   int input;
   uint64_t video_hash;
   uint64_t audio_hash;
+  char layout[24];
   char fault[FAULT_BYTES];
 } outcome;
 
@@ -99,6 +108,10 @@ static const char *planted_status;
  * has observed sound. */
 static const char *planted_control[2];
 static int planted_in_control;
+/* Set only by the self-test: a cartridge whose classified layout is
+ * deliberately wrong, proving the layout assertion reads the classifier. */
+static const char *planted_layout_name;
+static const char *planted_layout;
 
 static void log_callback(enum retro_log_level level, const char *format, ...) {
   if (level == RETRO_LOG_ERROR) {
@@ -267,6 +280,170 @@ static uint8_t *read_cartridge(const char *path, size_t *size) {
   return bytes;
 }
 
+static uint16_t read_be16(const uint8_t *bytes) {
+  return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
+}
+
+static uint32_t read_be32(const uint8_t *bytes) {
+  return ((uint32_t)bytes[0] << 24U) | ((uint32_t)bytes[1] << 16U) |
+         ((uint32_t)bytes[2] << 8U) | (uint32_t)bytes[3];
+}
+
+/* One CHIP packet header at OFFSET matches the authored shape and loads at
+ * LOAD. Every field is checked against the file length before it is read. */
+static int chip_matches(const uint8_t *bytes, size_t size, size_t offset,
+                        uint16_t load) {
+  const uint8_t *chip;
+  if (size < offset + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + offset;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
+         read_be16(chip + 12U) == load &&
+         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
+}
+
+/* One 16 KiB ROM CHIP packet at OFFSET: it declares 16 + 16384 bytes, uses
+ * ROM type 0 and bank 0, loads at $8000 and holds both 8192-byte halves. */
+static int chip_matches_16k_single(const uint8_t *bytes, size_t size) {
+  const uint8_t *chip;
+  if (size < 64U + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + 64U;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
+         read_be16(chip + 12U) == UINT16_C(0x8000) &&
+         read_be16(chip + 14U) == (uint16_t)(2U * A64_ROML_ROM_BYTES);
+}
+
+/* True when every one of the COUNT bytes at BYTES is zero. */
+static int bytes_are_zero(const uint8_t *bytes, size_t count) {
+  for (size_t i = 0U; i < count; ++i) {
+    if (bytes[i] != 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* The exact accepted Ultimax shape: 16480 bytes with one CHIP at $8000 and a
+ * second at $E000. A single 16 KiB CHIP or any other layout is not Ultimax. */
+static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
+  return size == CRT_16K_BYTES &&
+         chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+         chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
+}
+
+/* Mirror the decoder's acceptance: hardware type 19 selects Magic Desk and the
+ * EXROM/GAME pair is ignored, matching VICE. Zero reserved header bytes and a
+ * contiguous run of distinct 8208-byte ROM CHIP packets declaring banks 0..N-1
+ * for 2 <= N <= 64, in any packet order and at any load address, are required.
+ * Keeping this in step with a64_parse_crt_magic_desk is what lets the sweep
+ * name the layout the core actually plays; an exact-shape-only match would
+ * report a playable 2-bank or 4-bank cartridge as `refused-chip`. */
+static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset = 64U;
+  size_t highest = 0U;
+  unsigned count = 0U;
+  if (read_be16(bytes + 0x16U) != UINT16_C(19) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  memset(seen, 0, sizeof(seen));
+  while (offset + chip <= size) {
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if (memcmp(bytes + offset, chip_signature, sizeof(chip_signature)) != 0 ||
+        read_be32(bytes + offset + 4U) !=
+            (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) ||
+        read_be16(bytes + offset + 8U) != 0U ||
+        (size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
+        read_be16(bytes + offset + 14U) != (uint16_t)A64_ROML_ROM_BYTES) {
+      return 0;
+    }
+    seen[bank] = 1U;
+    count += 1U;
+    if ((size_t)bank > highest) {
+      highest = (size_t)bank;
+    }
+    offset += chip;
+  }
+  if (offset != size || count < 2U) {
+    return 0;
+  }
+  for (size_t index = 0U; index <= highest; ++index) {
+    if (seen[index] == 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Classify a cartridge from its raw header in the parent, never from the core
+ * log or the child, so a killed child cannot erase or forge the layout. The
+ * order matches the decoder's precedence. */
+static void classify_file(const char *path, char *out, size_t capacity) {
+  static const char signature[] = "C64 CARTRIDGE   ";
+  const char *name = strrchr(path, '/');
+  const char *tag = "refused-header";
+  size_t size = 0U;
+  uint8_t *bytes = read_cartridge(path, &size);
+  name = name == NULL ? path : name + 1;
+  if (bytes != NULL && size >= 64U && memcmp(bytes, signature, 16U) == 0 &&
+      read_be32(bytes + 0x10U) == 64U) {
+    const uint8_t exrom = bytes[0x18U];
+    const uint8_t game = bytes[0x19U];
+    if (read_be16(bytes + 0x14U) != UINT16_C(0x0100)) {
+      tag = "refused-version";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(19)) {
+      tag = magic_desk_shape_matches(bytes, size) ? "magic-desk"
+                                                  : "refused-chip";
+    } else if (exrom == 1U && game == 0U) {
+      if (read_be16(bytes + 0x16U) != 0U) {
+        tag = "bank-switched";
+      } else {
+        tag = size == CRT_16K_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
+                      chip_matches_ultimax(bytes, size)
+                  ? "ultimax"
+                  : "refused-chip";
+      }
+    } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
+      tag = "refused-mode";
+    } else if (read_be16(bytes + 0x16U) != 0U) {
+      tag = "bank-switched";
+    } else if (exrom == 0U && game == 1U) {
+      tag = size == CRT_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
+                    chip_matches(bytes, size, 64U, UINT16_C(0x8000))
+                ? "roml-8k"
+                : "refused-chip";
+    } else {
+      tag = bytes_are_zero(bytes + 0x1AU, 6U) &&
+                    ((size == CRT_16K_BYTES &&
+                      chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
+                      chip_matches(bytes, size, SECOND_CHIP_OFFSET,
+                                   UINT16_C(0xA000))) ||
+                     (size == CRT_16K_SINGLE_BYTES &&
+                      chip_matches_16k_single(bytes, size)))
+                ? "roml-romh-16k"
+                : "refused-chip";
+    }
+  }
+  free(bytes);
+  if (planted_layout_name != NULL && planted_layout != NULL &&
+      strcmp(name, planted_layout_name) == 0) {
+    tag = planted_layout;
+  }
+  (void)snprintf(out, capacity, "%s", tag);
+}
+
 /* Cold-load the cartridge and run every frame, either following the schedule
  * or with the pad always released. */
 static int run_pass(const struct retro_game_info *game, unsigned long frames) {
@@ -420,12 +597,37 @@ static void write_row(FILE *results, const char *path, const outcome *result) {
   for (name = name == NULL ? path : name + 1; *name != '\0'; ++name) {
     (void)fputc(*name == '\t' || *name == '\n' ? ' ' : *name, results);
   }
-  (void)fprintf(results, "\t%s\t%s\t%016llx\t%016llx\t%d\t%d\t%d\t%d\t%d\n",
-                rung_names[highest_rung(result)], result->fault,
-                (unsigned long long)result->video_hash,
+  (void)fprintf(results, "\t%s\t%s\t%s\t%016llx\t%016llx\t%d\t%d\t%d\t%d\t%d\n",
+                result->layout, rung_names[highest_rung(result)],
+                result->fault, (unsigned long long)result->video_hash,
                 (unsigned long long)result->audio_hash, result->admitted,
                 result->video, result->nonuniform, result->audio,
                 result->input);
+}
+
+/* Each (layout, first fault) group in first-seen order. This is the only
+ * output that names a first-fault group by layout (CART-06). */
+static void print_cross_tab(FILE *out, const outcome *outcomes, size_t count) {
+  for (size_t i = 0U; i < count; ++i) {
+    size_t first = i;
+    for (size_t j = 0U; j < i; ++j) {
+      if (strcmp(outcomes[j].layout, outcomes[i].layout) == 0 &&
+          strcmp(outcomes[j].fault, outcomes[i].fault) == 0) {
+        first = j;
+        break;
+      }
+    }
+    if (first != i) {
+      continue;
+    }
+    size_t total = 0U;
+    for (size_t j = i; j < count; ++j) {
+      total += strcmp(outcomes[j].layout, outcomes[i].layout) == 0 &&
+               strcmp(outcomes[j].fault, outcomes[i].fault) == 0;
+    }
+    (void)fprintf(out, "layout %s fault %s: %zu\n", outcomes[i].layout,
+                  outcomes[i].fault, total);
+  }
 }
 
 static void print_counts(const outcome *outcomes, size_t count) {
@@ -451,6 +653,24 @@ static void print_counts(const outcome *outcomes, size_t count) {
     }
     (void)printf("fault %s: %zu\n", outcomes[i].fault, total);
   }
+  for (size_t i = 0U; i < count; ++i) {
+    size_t first = i;
+    for (size_t j = 0U; j < i; ++j) {
+      if (strcmp(outcomes[j].layout, outcomes[i].layout) == 0) {
+        first = j;
+        break;
+      }
+    }
+    if (first != i) {
+      continue;
+    }
+    size_t total = 0U;
+    for (size_t j = i; j < count; ++j) {
+      total += strcmp(outcomes[j].layout, outcomes[i].layout) == 0;
+    }
+    (void)printf("layout %s: %zu\n", outcomes[i].layout, total);
+  }
+  print_cross_tab(stdout, outcomes, count);
 }
 
 static int sweep(const sweep_options *options) {
@@ -476,10 +696,12 @@ static int sweep(const sweep_options *options) {
     (void)fprintf(stderr, "cartridge_sweep: cannot start the results\n");
     return 2;
   }
-  (void)fprintf(results, "name\trung\tfault\tvideo_hash\taudio_hash\tadmitted\t"
-                         "video\tnonuniform\taudio\tinput\n");
+  (void)fprintf(results, "name\tlayout\trung\tfault\tvideo_hash\taudio_hash\t"
+                         "admitted\tvideo\tnonuniform\taudio\tinput\n");
   for (size_t i = 0U; i < options->count; ++i) {
     sweep_one(options, options->cartridges[i], shared);
+    classify_file(options->cartridges[i], shared->layout,
+                  sizeof(shared->layout));
     outcomes[i] = *shared;
     write_row(results, options->cartridges[i], shared);
     (void)fflush(results);
@@ -557,18 +779,44 @@ static int expect(int condition, const char *description) {
   return condition;
 }
 
-static int row_has(const char *directory, const char *name, const char *rung,
-                   const char *fault, const char *flags) {
+static int row_has(const char *directory, const char *name,
+                   const char *layout, const char *rung, const char *fault,
+                   const char *flags) {
   char row[1024];
   char start[FAULT_BYTES + 128U];
   if (!read_row(directory, name, row, sizeof(row))) {
     return 0;
   }
-  (void)snprintf(start, sizeof(start), "%s\t%s\t%s\t", name, rung, fault);
+  (void)snprintf(start, sizeof(start), "%s\t%s\t%s\t%s\t", name, layout, rung,
+                 fault);
   const size_t length = strlen(row);
   const size_t flag_length = strlen(flags);
   return strncmp(row, start, strlen(start)) == 0 && length > flag_length &&
          strcmp(row + length - flag_length, flags) == 0;
+}
+
+static int row_has_layout(const char *directory, const char *name,
+                          const char *layout) {
+  char row[1024];
+  char start[FAULT_BYTES + 128U];
+  if (!read_row(directory, name, row, sizeof(row))) {
+    return 0;
+  }
+  (void)snprintf(start, sizeof(start), "%s\t%s\t", name, layout);
+  return strncmp(row, start, strlen(start)) == 0;
+}
+
+/* A row whose rung column is anything but "refused". */
+static int row_is_not_refused(const char *directory, const char *name) {
+  char row[1024];
+  const char *first;
+  const char *second;
+  if (!read_row(directory, name, row, sizeof(row))) {
+    return 0;
+  }
+  first = strchr(row, '\t');
+  second = first == NULL ? NULL : strchr(first + 1, '\t');
+  return second != NULL && strncmp(second + 1, "refused\t", 8U) != 0;
 }
 
 static int same_file(const char *first, const char *second) {
@@ -600,7 +848,8 @@ enum {
   EXITS,
   CONTROL_CRASH,
   HALT_CRASH,
-  CASE_COUNT
+  CASE_COUNT,
+  FIXTURE_CASES = 5
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -669,20 +918,232 @@ static int sweep_with_full_results(const sweep_options *options) {
              : -1;
 }
 
+/* Run the committed fixture builder through /bin/sh. No shell string is built,
+ * so a caller directory with spaces stays a single argv element. */
+static int run_fixture_script(const char *script, const char *directory) {
+  int status = 0;
+  (void)fflush(NULL);
+  const pid_t child = fork();
+  if (child == 0) {
+    (void)execl("/bin/sh", "sh", script, directory, (char *)NULL);
+    _exit(127);
+  }
+  return child > 0 && waitpid(child, &status, 0) == child &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static int self_test_cases(const char *core_path, const char *directory) {
+  static const char *const fixture_names[FIXTURE_CASES] = {
+      "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
+      "normal-magic-desk.crt", "normal-ultimax.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
-  char *cartridges[CASE_COUNT];
+  char *cartridges[CASE_COUNT + FIXTURE_CASES];
+  char fixtures[PATH_BYTES];
+  char fixtures_again[PATH_BYTES];
+  char fixture_files[FIXTURE_CASES][PATH_BYTES];
+  char fixture_again_files[FIXTURE_CASES][PATH_BYTES];
+  char planted[PATH_BYTES];
+  char planted_ultimax[PATH_BYTES];
+  char planted_magic[PATH_BYTES];
   char again[PATH_BYTES];
   char first_results[PATH_BYTES + 16U];
   char second_results[PATH_BYTES + 16U];
   int passed = 1;
+#ifdef A64_CARTRIDGE_FIXTURES_SCRIPT
+  const char *const script = A64_CARTRIDGE_FIXTURES_SCRIPT;
+#else
+  const char *const script = "tools/make-cartridge-fixtures.sh";
+#endif
   if (!write_cases(directory)) {
     return expect(0, "authored cartridges are written");
+  }
+  (void)snprintf(fixtures, sizeof(fixtures), "%s/fixtures", directory);
+  (void)snprintf(fixtures_again, sizeof(fixtures_again), "%s/fixtures-again",
+                 directory);
+  if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
+                  run_fixture_script(script, fixtures) &&
+                  run_fixture_script(script, fixtures_again),
+              "the fixture script writes all five cartridges twice")) {
+    return 0;
+  }
+  for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+    (void)snprintf(fixture_files[i], sizeof(fixture_files[i]), "%s/%s",
+                   fixtures, fixture_names[i]);
+    (void)snprintf(fixture_again_files[i], sizeof(fixture_again_files[i]),
+                   "%s/%s", fixtures_again, fixture_names[i]);
+  }
+  {
+    int identical = 1;
+    for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+      identical &= same_file(fixture_files[i], fixture_again_files[i]);
+    }
+    passed &= expect(identical,
+                     "two runs of the fixture script are byte-identical");
+  }
+  /* The classifier must accept only the exact two-CHIP shape. A broken CHIP
+   * signature is refused, and a type-19 image whose packets both declare bank
+   * 0 is refused as Magic Desk rather than tagged bank-switched, both proven
+   * directly rather than through a child process. */
+  {
+    size_t ultimax_size = 0U;
+    uint8_t *ultimax =
+        read_cartridge(fixture_files[FIXTURE_CASES - 1U], &ultimax_size);
+    uint8_t *copy = ultimax == NULL ? NULL : malloc(ultimax_size);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = ultimax != NULL && copy != NULL;
+    if (ok) {
+      memcpy(copy, ultimax, ultimax_size);
+      copy[64] = 'X';
+      (void)snprintf(path, sizeof(path), "%s/ultimax-malformed.crt", fixtures);
+      ok = write_file(fixtures, "ultimax-malformed.crt", copy, ultimax_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    if (ok) {
+      copy[64] = ultimax[64];
+      copy[0x17U] = 19U;
+      (void)snprintf(path, sizeof(path), "%s/ultimax-type19.crt", fixtures);
+      ok = write_file(fixtures, "ultimax-type19.crt", copy, ultimax_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    passed &= expect(ok, "a malformed Ultimax shape is refused and a type-19 "
+                         "image with two bank-0 packets is refused-chip");
+    free(copy);
+    free(ultimax);
+  }
+  /* The legacy bank-switched string must stay reachable: a genuine type-5
+   * image is still tagged bank-switched, not routed to a layout parser. */
+  {
+    size_t eight_size = 0U;
+    uint8_t *eight = read_cartridge(fixture_files[0], &eight_size);
+    uint8_t *copy = eight == NULL ? NULL : malloc(eight_size);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = eight != NULL && copy != NULL;
+    if (ok) {
+      memcpy(copy, eight, eight_size);
+      copy[0x17U] = 5U;
+      (void)snprintf(path, sizeof(path), "%s/normal-type5.crt", fixtures);
+      ok = write_file(fixtures, "normal-type5.crt", copy, eight_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "bank-switched") == 0;
+    }
+    passed &= expect(ok, "a genuine type-5 image stays bank-switched");
+    free(copy);
+    free(eight);
+  }
+  /* W-1: the decoder refuses a non-zero reserved header byte on every plain
+   * arm, so the classifier must not tag such an image as a layout. */
+  {
+    static const char *const reserved_names[] = {
+        "reserved-8k.crt", "reserved-16k.crt", "reserved-16k-single.crt"};
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok = 1;
+    for (size_t i = 0U; i < ARRAY_LENGTH(reserved_names); ++i) {
+      size_t size = 0U;
+      uint8_t *image = read_cartridge(fixture_files[i], &size);
+      uint8_t *copy = image == NULL ? NULL : malloc(size);
+      ok = ok && image != NULL && copy != NULL;
+      if (ok) {
+        memcpy(copy, image, size);
+        copy[0x1AU] = 1U;
+        (void)snprintf(path, sizeof(path), "%s/%s", fixtures,
+                       reserved_names[i]);
+        ok = write_file(fixtures, reserved_names[i], copy, size);
+        classify_file(path, tag, sizeof(tag));
+        ok = ok && strcmp(tag, "refused-chip") == 0;
+      }
+      free(copy);
+      free(image);
+    }
+    passed &= expect(ok, "a non-zero reserved header byte is refused on the "
+                         "8 KiB, 16 KiB and single-CHIP 16 KiB arms");
+  }
+  /* The magic-desk tag follows the decoder's acceptance, not the authored
+   * shape: a broken CHIP signature, a repeated declared bank and a bank gap
+   * are each refused, while a contiguous two-bank image is admitted. All are
+   * proven directly rather than through a child process. */
+  {
+    const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+    size_t magic_size = 0U;
+    uint8_t *magic = read_cartridge(fixture_files[3], &magic_size);
+    uint8_t *copy = magic == NULL ? NULL : malloc(magic_size);
+    char tag[24];
+    char path[PATH_BYTES];
+    int ok =
+        magic != NULL && copy != NULL && magic_size == CRT_MAGIC_DESK_BYTES;
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[64] = 'X';
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-malformed.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-malformed.crt", copy, magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[16480U + 11U] = 1U;
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-duplicate-bank.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-duplicate-bank.crt", copy,
+                      magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    /* The authored fixture declares banks 1, 0, 2. Keeping its first two
+     * packets leaves banks 0 and 1, which is a valid two-bank cartridge, so
+     * the classifier must admit it — an exact-shape-only match would wrongly
+     * report it as refused. */
+    if (ok) {
+      memcpy(copy, magic, 64U);
+      memcpy(copy + 64U, magic + 64U, 2U * chip);
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-two-bank.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-two-bank.crt", copy, 64U + 2U * chip);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "magic-desk") == 0;
+    }
+    /* Dropping the middle packet leaves banks 0 and 2: a gap the decoder
+     * refuses, so the classifier must refuse it too. */
+    if (ok) {
+      memcpy(copy, magic, 64U);
+      memcpy(copy + 64U, magic + 64U + chip, chip);
+      memcpy(copy + 64U + chip, magic + 64U + 2U * chip, chip);
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-bank-gap.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-bank-gap.crt", copy, 64U + 2U * chip);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "refused-chip") == 0;
+    }
+    /* Retail Magic Desk images declare EXROM 0 / GAME 1. Hardware type 19
+     * selects the layout and the pair is ignored, so the same packets must
+     * still classify as magic-desk rather than as an 8 KiB refusal. */
+    if (ok) {
+      memcpy(copy, magic, magic_size);
+      copy[0x19U] = 1U;
+      (void)snprintf(path, sizeof(path), "%s/magic-desk-game-high.crt",
+                     fixtures);
+      ok = write_file(fixtures, "magic-desk-game-high.crt", copy, magic_size);
+      classify_file(path, tag, sizeof(tag));
+      ok = ok && strcmp(tag, "magic-desk") == 0;
+    }
+    passed &= expect(ok, "a broken CHIP signature, a repeated declared bank "
+                         "and a bank gap are refused, and contiguous type-19 "
+                         "images with either EXROM/GAME pair are admitted");
+    free(copy);
+    free(magic);
   }
   for (size_t i = 0U; i < CASE_COUNT; ++i) {
     (void)snprintf(paths[i], sizeof(paths[i]), "%s/%s", directory,
                    case_names[i]);
     cartridges[i] = paths[i];
+  }
+  for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
+    cartridges[CASE_COUNT + i] = fixture_files[i];
   }
   sweep_options options = {.core_path = core_path,
                            .system_directory = directory,
@@ -690,37 +1151,55 @@ static int self_test_cases(const char *core_path, const char *directory) {
                            .timeout = 60UL,
                            .frames = 300UL,
                            .cartridges = cartridges,
-                           .count = CASE_COUNT};
+                           .count = CASE_COUNT + FIXTURE_CASES};
   planted_signal = case_names[SIGNALS];
   planted_status = case_names[EXITS];
   planted_control[0] = case_names[CONTROL_CRASH];
   planted_control[1] = case_names[HALT_CRASH];
   passed &= expect(sweep(&options) == 0, "the authored set is swept");
-  passed &= expect(row_has(directory, "stick.crt", "input", "none",
+  passed &= expect(row_has_layout(directory, "normal-8k.crt", "roml-8k") &&
+                       row_is_not_refused(directory, "normal-8k.crt"),
+                   "the 8 KiB fixture is admitted as roml-8k");
+  passed &= expect(row_has_layout(directory, "normal-16k.crt",
+                                  "roml-romh-16k") &&
+                       row_is_not_refused(directory, "normal-16k.crt"),
+                   "the 16 KiB fixture is admitted as roml-romh-16k");
+  passed &= expect(row_has_layout(directory, "normal-16k-single.crt",
+                                  "roml-romh-16k") &&
+                       row_is_not_refused(directory, "normal-16k-single.crt"),
+                   "the single-CHIP 16 KiB fixture is admitted as "
+                   "roml-romh-16k");
+  passed &= expect(row_has_layout(directory, "normal-ultimax.crt", "ultimax") &&
+                       row_is_not_refused(directory, "normal-ultimax.crt"),
+                   "the Ultimax fixture is admitted as ultimax");
+  passed &= expect(
+      row_has_layout(directory, "normal-magic-desk.crt", "magic-desk") &&
+          row_is_not_refused(directory, "normal-magic-desk.crt"),
+      "the Magic Desk fixture is admitted as magic-desk");
+  passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
-  passed &= expect(row_has(directory, "animates.crt", "non-uniform", "none",
-                           "\t1\t1\t1\t0\t0"),
+  passed &= expect(row_has(directory, "animates.crt", "roml-8k", "non-uniform",
+                           "none", "\t1\t1\t1\t0\t0"),
                    "a cartridge that only animates does not reach input");
-  passed &= expect(row_has(directory, "halts.crt", "input",
+  passed &= expect(row_has(directory, "halts.crt", "roml-8k", "input",
                            "halted $02@$8035", "\t1\t1\t1\t1\t1"),
                    "a planted halt is reported with opcode and address");
   passed &= expect(
-      row_has(directory, "bad-header.crt", "refused",
-              "refused: header signature is invalid",
-              "\t0\t0\t0\t0\t0"),
+      row_has(directory, "bad-header.crt", "refused-header", "refused",
+              "refused: header signature is invalid", "\t0\t0\t0\t0\t0"),
       "a refused file is reported with the core's reason");
-  passed &= expect(row_has(directory, "crash-signal.crt", "refused", "crash",
-                           "\t0\t0\t0\t0\t0"),
+  passed &= expect(row_has(directory, "crash-signal.crt", "roml-8k", "refused",
+                           "crash", "\t0\t0\t0\t0\t0"),
                    "a child ended by a signal is a crash");
-  passed &= expect(row_has(directory, "crash-status.crt", "refused", "crash",
-                           "\t0\t0\t0\t0\t0"),
+  passed &= expect(row_has(directory, "crash-status.crt", "roml-8k", "refused",
+                           "crash", "\t0\t0\t0\t0\t0"),
                    "a child with a non-zero status is a crash");
 
-  passed &= expect(row_has(directory, "crash-control.crt", "non-uniform",
-                           "crash", "\t1\t1\t1\t0\t0"),
+  passed &= expect(row_has(directory, "crash-control.crt", "roml-8k",
+                           "non-uniform", "crash", "\t1\t1\t1\t0\t0"),
                    "the control pass adds nothing to the row");
-  passed &= expect(row_has(directory, "crash-halted.crt", "audio",
+  passed &= expect(row_has(directory, "crash-halted.crt", "roml-8k", "audio",
                            "halted $02@$8035", "\t1\t1\t1\t1\t0"),
                    "a halt stays the fault when the child is then killed");
 
@@ -733,6 +1212,92 @@ static int self_test_cases(const char *core_path, const char *directory) {
   passed &= expect(mkdir(again, 0700) == 0 && sweep(&options) == 0 &&
                        same_file(first_results, second_results),
                    "two runs of one set give identical results");
+
+  /* A planted wrong label must appear in the row and make the true-layout
+   * assertion false, proving the classifier output is load-bearing. */
+  planted_layout_name = "normal-16k.crt";
+  planted_layout = "roml-8k";
+  (void)snprintf(planted, sizeof(planted), "%s/planted", directory);
+  options.out_directory = planted;
+  passed &= expect(mkdir(planted, 0700) == 0 && sweep(&options) == 0 &&
+                       row_has_layout(planted, "normal-16k.crt", "roml-8k") &&
+                       !row_has_layout(planted, "normal-16k.crt",
+                                       "roml-romh-16k"),
+                   "a planted wrong layout is visible and fails the assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
+  /* The same proof for the Ultimax fixture: a planted wrong label must appear
+   * in the row and make the true-layout assertion false, so the ultimax tag is
+   * computed from the shape rather than assumed from the EXROM/GAME pair. */
+  planted_layout_name = "normal-ultimax.crt";
+  planted_layout = "refused-chip";
+  (void)snprintf(planted_ultimax, sizeof(planted_ultimax), "%s/planted-ultimax",
+                 directory);
+  options.out_directory = planted_ultimax;
+  passed &= expect(mkdir(planted_ultimax, 0700) == 0 && sweep(&options) == 0 &&
+                       row_has_layout(planted_ultimax, "normal-ultimax.crt",
+                                      "refused-chip") &&
+                       !row_has_layout(planted_ultimax, "normal-ultimax.crt",
+                                       "ultimax"),
+                   "a planted wrong Ultimax layout is visible and fails the "
+                   "assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
+  /* The same proof for the Magic Desk fixture: the tag must be computed from
+   * the exact shape rather than assumed from the hardware type. */
+  planted_layout_name = "normal-magic-desk.crt";
+  planted_layout = "refused-chip";
+  (void)snprintf(planted_magic, sizeof(planted_magic), "%s/planted-magic-desk",
+                 directory);
+  options.out_directory = planted_magic;
+  passed &= expect(
+      mkdir(planted_magic, 0700) == 0 && sweep(&options) == 0 &&
+          row_has_layout(planted_magic, "normal-magic-desk.crt",
+                         "refused-chip") &&
+          !row_has_layout(planted_magic, "normal-magic-desk.crt", "magic-desk"),
+      "a planted wrong Magic Desk layout is visible and fails the assertion");
+  planted_layout_name = NULL;
+  planted_layout = NULL;
+  options.out_directory = again;
+
+  /* The cross-tab groups by (layout, fault), not by layout alone, and keeps
+   * first-seen order. A four-row synthetic set spans two layouts and two
+   * faults, with one pair repeated so a counting or grouping regression fails. */
+  {
+    static const outcome cross[] = {
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "ultimax", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k", "none"},
+        {0, 0, 0, 0, 0, 0U, 0U, "roml-8k",
+         "refused: 16 KiB mode requires exactly two ROM CHIP packets"},
+    };
+    static const char expected[] =
+        "layout roml-8k fault none: 2\n"
+        "layout ultimax fault none: 1\n"
+        "layout roml-8k fault refused: 16 KiB mode requires exactly two ROM "
+        "CHIP packets: 1\n";
+    char captured[sizeof(expected) + 64U];
+    FILE *stream = tmpfile();
+    int ok = stream != NULL;
+    if (ok) {
+      print_cross_tab(stream, cross, ARRAY_LENGTH(cross));
+      ok = fflush(stream) == 0 && fseek(stream, 0L, SEEK_SET) == 0;
+    }
+    if (ok) {
+      const size_t bytes = fread(captured, 1U, sizeof(captured), stream);
+      ok = bytes == sizeof(expected) - 1U &&
+           memcmp(captured, expected, sizeof(expected) - 1U) == 0;
+    }
+    if (stream != NULL) {
+      ok &= fclose(stream) == 0;
+    }
+    passed &= expect(ok, "the cross-tab prints each layout and fault group in "
+                         "first-seen order");
+  }
 
   char *const slow[] = {cartridges[STICK], cartridges[BAD_SIGNATURE]};
   options.cartridges = slow;
@@ -781,6 +1346,35 @@ static int self_test(const char *core_path) {
   static const char *const created[] = {"c64gs/390852-01.u4",
                                         "c64gs/901225-01.u5",
                                         "c64gs",
+                                        "fixtures/normal-8k.crt",
+                                        "fixtures/normal-16k.crt",
+                                        "fixtures/normal-16k-single.crt",
+                                        "fixtures/normal-magic-desk.crt",
+                                        "fixtures/normal-ultimax.crt",
+                                        "fixtures/ultimax-malformed.crt",
+                                        "fixtures/ultimax-type19.crt",
+                                        "fixtures/normal-type5.crt",
+                                        "fixtures/magic-desk-malformed.crt",
+                                        "fixtures/magic-desk-duplicate-bank.crt",
+                                        "fixtures/magic-desk-two-bank.crt",
+                                        "fixtures/magic-desk-bank-gap.crt",
+                                        "fixtures/magic-desk-game-high.crt",
+                                        "fixtures/reserved-8k.crt",
+                                        "fixtures/reserved-16k.crt",
+                                        "fixtures/reserved-16k-single.crt",
+                                        "fixtures-again/normal-8k.crt",
+                                        "fixtures-again/normal-16k.crt",
+                                        "fixtures-again/normal-16k-single.crt",
+                                        "fixtures-again/normal-magic-desk.crt",
+                                        "fixtures-again/normal-ultimax.crt",
+                                        "fixtures",
+                                        "fixtures-again",
+                                        "planted/results.tsv",
+                                        "planted",
+                                        "planted-ultimax/results.tsv",
+                                        "planted-ultimax",
+                                        "planted-magic-desk/results.tsv",
+                                        "planted-magic-desk",
                                         "again/results.tsv",
                                         "again",
                                         "results.tsv"};
@@ -798,7 +1392,7 @@ static int self_test(const char *core_path) {
     return 1;
   }
   (void)snprintf(path, sizeof(path), "%s/c64gs", directory);
-  a64_cartridge_firmware_initialize(system, character);
+  a64_cartridge_firmware_initialize_text(system, character);
   const int passed =
       mkdir(path, 0700) == 0 &&
       write_file(path, "390852-01.u4", system, sizeof(system)) &&

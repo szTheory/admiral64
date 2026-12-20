@@ -23,6 +23,8 @@ extern "C" {
 #define A64_KERNAL_ROM_BYTES ((size_t)8192U)
 #define A64_CHARACTER_ROM_BYTES ((size_t)4096U)
 #define A64_ROML_ROM_BYTES ((size_t)8192U)
+#define A64_ROMH_ROM_BYTES ((size_t)8192U)
+#define A64_CARTRIDGE_MAX_BANKS ((size_t)64U)
 #define A64_BASIC_PRG_LOAD_ADDRESS UINT16_C(0x0801)
 #define A64_BASIC_PRG_RAM_END UINT16_C(0xA000)
 /* Maximum guest work for qualified boot, measured in complete PAL frames. */
@@ -71,13 +73,53 @@ typedef enum a64_firmware_issue {
   A64_FIRMWARE_ISSUE_READY_NOT_VISIBLE,
   A64_FIRMWARE_ISSUE_READY_TIMEOUT,
   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE,
-  A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT
+  A64_FIRMWARE_ISSUE_CARTRIDGE_ENTRY_TIMEOUT,
+  /* The ROMH reset vector of an Ultimax image is outside cartridge ROM:
+   * neither ROML ($8000-$9FFF) nor ROMH ($E000-$FFFF). */
+  A64_FIRMWARE_ISSUE_ULTIMAX_VECTOR
 } a64_firmware_issue;
 
 typedef struct a64_firmware_diagnostic {
   a64_firmware_role role;
   a64_firmware_issue issue;
 } a64_firmware_diagnostic;
+
+/* Cartridge layouts the machine accepts. The layout implies the EXROM/GAME
+ * pair: EXROM low and GAME high for the 8 KiB route, both low for the 16 KiB
+ * route, EXROM high and GAME low for Ultimax, and both low for Magic Desk.
+ * Magic Desk shares the 16 KiB pair; hardware type 19, not the pair,
+ * distinguishes it. */
+typedef enum a64_cartridge_layout {
+  A64_CARTRIDGE_LAYOUT_ROML_8K = 0,
+  A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
+  A64_CARTRIDGE_LAYOUT_ULTIMAX,
+  A64_CARTRIDGE_LAYOUT_MAGIC_DESK
+} a64_cartridge_layout;
+
+/* Cartridge views are caller-owned and remain borrowed for the call only. */
+typedef struct a64_rom_view {
+  const uint8_t *data;
+  size_t size_bytes;
+} a64_rom_view;
+
+typedef struct a64_cartridge_image {
+  a64_cartridge_layout layout;
+  uint8_t exrom;
+  uint8_t game;
+  a64_rom_view roml;
+  a64_rom_view romh;
+  /* Caller-owned, ordered by bank number, and borrowed for the call only. */
+  const a64_rom_view *banks;
+  size_t bank_count;
+} a64_cartridge_image;
+
+/* Build an image whose EXROM/GAME pair is derived from the layout in one
+ * place. The ROM and bank views are borrowed for the call only, and the bank
+ * array is ordered by bank number. a64_machine_boot_cartridge_image re-derives
+ * the pair and refuses a contradictory image before creating a candidate. */
+a64_cartridge_image a64_cartridge_image_initialize(
+    a64_cartridge_layout layout, a64_rom_view roml, a64_rom_view romh,
+    const a64_rom_view *banks, size_t bank_count);
 
 typedef enum a64_media_issue {
   A64_MEDIA_ISSUE_NONE = 0,
@@ -153,6 +195,22 @@ a64_status a64_machine_boot_cartridge(a64_machine **owned_machine,
                                       const a64_firmware_set *firmware,
                                       const uint8_t *roml, size_t roml_size,
                                       a64_firmware_diagnostic *out_diagnostic);
+/* Qualify a borrowed cartridge image by booting the KERNAL from reset and
+ * observing its dispatch via the cartridge cold vector. The described spans
+ * are borrowed for the call and copied on success; a 16 KiB image keeps its
+ * own copy of both ROML and ROMH across resets. Both spans must be exactly
+ * A64_ROML_ROM_BYTES and A64_ROMH_ROM_BYTES, and the 8 KiB layout must carry
+ * an empty ROMH view; any other shape is refused as a bad cartridge before a
+ * candidate is created. A Magic Desk image carries an ordered banks array of
+ * bank_count 8 KiB views; bank_count is between 1 and A64_CARTRIDGE_MAX_BANKS,
+ * every bank view must be non-NULL and exactly A64_ROML_ROM_BYTES, and a
+ * banked image keeps its banks across reset. The stored EXROM/GAME pair must
+ * match the layout. Success replaces the machine. Failure leaves the
+ * previously owned machine and its state intact. */
+a64_status a64_machine_boot_cartridge_image(
+    a64_machine **owned_machine, const a64_firmware_set *firmware,
+    const a64_cartridge_image *image,
+    a64_firmware_diagnostic *out_diagnostic);
 /* Load one linked BASIC SYS line into a fresh compatible READY session. The borrowed
  * PRG span is copied on success; execution still requires the guest to run
  * BASIC RUN. Reset clears the loaded RAM program, so callers reload it after

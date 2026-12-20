@@ -31,6 +31,7 @@ require() {
 require tools/release/README.md "# admiral64 v$version (experimental prerelease)"
 require tools/release/RIGHTS.md "# Rights review for admiral64 v$version"
 require integrations/libretro/admiral64_adapter.c '  info->library_version = A64_VERSION;'
+require integrations/libretro/admiral64_libretro.info "display_version = \"$version\""
 # shellcheck disable=SC2016 # the CMake variable is literal text
 require CMakeLists.txt '  target_compile_definitions(admiral64_libretro PRIVATE A64_VERSION="${PROJECT_VERSION}")'
 

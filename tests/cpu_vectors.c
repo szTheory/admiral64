@@ -213,25 +213,31 @@ static int labels_allowed(const a64_cpu_vector *vector) {
 
 /*
  * One real CPU cycle behind VIC stalls. With BA and AEC low nothing may reach
- * the bus. With only BA low a write may, and that is then the real cycle.
+ * the bus. With only BA low the cycle's access completes (read or write), then
+ * the CPU stalls before the next cycle. Each probe is an isolated cycle, so the
+ * previous probe's stall is released first with AEC keeping the bus idle.
  */
 static int stalled_cycle(a64_machine *machine, const a64_cpu_vector *vector) {
   size_t before = access_count;
 
+  a64_cpu6510_cycle(machine, 0U, 1U);
+  if (access_count != before) {
+    return mismatch(vector, "release_access", (unsigned)before,
+                    (unsigned)access_count);
+  }
   a64_cpu6510_cycle(machine, 1U, 1U);
   if (access_count != before) {
     return mismatch(vector, "aec_access", (unsigned)before,
                     (unsigned)access_count);
   }
   a64_cpu6510_cycle(machine, 1U, 0U);
-  if (access_count == before) {
-    a64_cpu6510_cycle(machine, 0U, 0U);
-    return 1;
+  if (access_count != before + 1U) {
+    return mismatch(vector, "ba_access", (unsigned)(before + 1U),
+                    (unsigned)access_count);
   }
-  if (access_count != before + 1U || access_log[before].write == 0U) {
-    return mismatch(vector, "ba_access", 1U, 0U);
+  if (access_log[before].write != 0U) {
+    ++stalled_writes;
   }
-  ++stalled_writes;
   return 1;
 }
 

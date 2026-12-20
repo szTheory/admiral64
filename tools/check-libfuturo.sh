@@ -154,6 +154,7 @@ ln -s "$PROJECT_ROOT/include/admiral64/machine.h" \
   "$SDK_SOURCE/include/admiral64/machine.h"
 ln -s "$PROJECT_ROOT/src/machine.c" "$MACHINE_LINK"
 ln -s "$PROJECT_ROOT/src/cpu6510.c" "$SDK_SOURCE/src/admiral64/cpu6510.c"
+ln -s "$PROJECT_ROOT/src/sid.c" "$SDK_SOURCE/src/admiral64/sid.c"
 ln -s "$PROJECT_ROOT/src/machine_internal.h" \
   "$SDK_SOURCE/src/admiral64/machine_internal.h"
 ln -s "$PROJECT_ROOT/integrations/libfuturo/admiral64_adapter.c" \
@@ -168,6 +169,7 @@ printf '%s\n' \
   '  src/admiral64/adapter.c' \
   '  src/admiral64/machine.c' \
   '  src/admiral64/cpu6510.c' \
+  '  src/admiral64/sid.c' \
   '  src/admiral64/machine_internal.h'
 
 configure_started=$(date +%s)

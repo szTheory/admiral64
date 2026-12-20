@@ -10,7 +10,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
    option(LIBFUTURO_NESTURBATOR_EXPERIMENTAL_PACKAGE
      "Use the exact Nesturbator v0.1.35 macOS arm64 release package experimentally" OFF)
    set(LIBFUTURO_NESTURBATOR_PACKAGE_ARCHIVE "" CACHE FILEPATH
-@@ -1569,6 +1571,14 @@ target_include_directories(libfuturo PUBLIC
+@@ -1569,6 +1571,15 @@ target_include_directories(libfuturo PUBLIC
  )
  target_compile_definitions(libfuturo PRIVATE
    "LF_NESTURBATOR_SOURCE_REVISION=\"${_nesturbator_verified_revision}\"")
@@ -19,6 +19,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 +    src/admiral64/adapter.c
 +    src/admiral64/machine.c
 +    src/admiral64/cpu6510.c
++    src/admiral64/sid.c
 +    src/admiral64/machine_internal.h)
 +  target_compile_definitions(libfuturo PRIVATE LF_HAS_ADMIRAL64=1)
 +endif()

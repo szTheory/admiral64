@@ -47,6 +47,7 @@ typedef struct a64_trace_event {
   uint8_t owner;
   uint8_t ba_low;
   uint8_t aec_low;
+  uint8_t sprite_dma;
   uint8_t irq_asserted;
   uint8_t nmi_pending;
   uint16_t cia1_timer_a;
@@ -152,6 +153,8 @@ typedef struct a64_cpu {
   uint8_t nmi_seen;
   /* The B bit of the next interrupt-sequence status push: 1 for BRK. */
   uint8_t push_break;
+  /* BA low finished one cycle and stopped the CPU before the next access. */
+  uint8_t ba_stalled;
 } a64_cpu;
 
 typedef struct a64_cia {
@@ -165,16 +168,24 @@ typedef struct a64_cia {
   uint8_t irq;
 } a64_cia;
 
-typedef struct a64_sid {
-  uint8_t registers[32];
+typedef struct a64_sid_voice {
   uint32_t phase;
+  uint32_t noise_lfsr;
   uint16_t frequency;
   uint16_t envelope;
+  uint16_t noise_reset;   /* TEST shift-register fade countdown */
   uint8_t gate;
   uint8_t attack;
   uint8_t release;
   uint8_t waveform;
   uint8_t envelope_stage;
+  uint8_t test;
+  uint8_t noise_pipeline; /* reSID's two-cycle shift pipeline */
+} a64_sid_voice;
+
+typedef struct a64_sid {
+  uint8_t registers[32];
+  a64_sid_voice voices[3];
 } a64_sid;
 
 typedef struct a64_bus {
@@ -182,6 +193,12 @@ typedef struct a64_bus {
   uint8_t *kernal_rom;
   uint8_t *character_rom;
   uint8_t *roml;
+  uint8_t *romh;
+  uint8_t *cartridge_banks; /* one contiguous bank_count * 8192 block */
+  size_t cartridge_bank_count;
+  size_t cartridge_bank_selected;
+  a64_cartridge_layout cartridge_layout;
+  uint8_t cartridge_present;
   uint8_t ram[65536];
   uint8_t color_ram[1024];
   uint8_t cpu_port_ddr;
@@ -197,6 +214,8 @@ typedef struct a64_vic {
   uint8_t matrix_color[40];
   uint8_t sprite_active; /* One bit per sprite between start and last row. */
   uint8_t sprite_row[8]; /* Row shown on this line, below 21 while active. */
+  uint8_t den_latched; /* Display-enable bit sampled at raster cycle 1 of
+                          line $30, once per frame. */
   uint8_t frame[A64_FRAME_WIDTH * A64_FRAME_HEIGHT * 3U];
   uint16_t raster_line;
   uint8_t raster_irq_latched;
@@ -214,6 +233,7 @@ struct a64_machine {
   uint8_t palette[16][3];
   a64_sid sid;
   uint64_t guest_cycles;
+  uint64_t instructions_retired;
   uint32_t frame_cycle;
   uint64_t cpu_halt_cycle;
   uint8_t cpu_halt_observed;
@@ -234,6 +254,7 @@ struct a64_machine {
 
 uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address);
 void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value);
+const uint8_t *a64_bus_cartridge_last_bank(const a64_bus *bus);
 uint8_t a64_bus_read_vic(a64_machine *machine, uint16_t address);
 void a64_cpu6510_cycle(a64_machine *machine, uint8_t ba_low,
                        uint8_t aec_low);
@@ -242,6 +263,9 @@ void a64_cia_tick(a64_machine *machine);
 void a64_palette_rgb(unsigned color, uint8_t rgb[3]);
 uint16_t a64_sid_attack_step(unsigned rate);
 uint16_t a64_sid_decay_step(unsigned rate);
+void a64_sid_reset(a64_sid *sid);
+void a64_sid_write(a64_machine *machine, uint8_t reg, uint8_t value);
+uint8_t a64_sid_read(const a64_machine *machine, uint8_t reg);
 void a64_sid_tick(a64_machine *machine);
 int16_t a64_sid_sample(const a64_machine *machine);
 void a64_machine_trace_commit(a64_machine *machine);
@@ -251,5 +275,6 @@ void a64_machine_trace_commit(a64_machine *machine);
 size_t a64_machine_test_trace_count(const a64_machine *machine);
 int a64_machine_test_trace_get(const a64_machine *machine, size_t index,
                                a64_trace_event *out_event);
+uint64_t a64_machine_test_instructions_retired(const a64_machine *machine);
 
 #endif

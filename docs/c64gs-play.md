@@ -5,6 +5,57 @@ a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
 `$8000`. The KERNAL starts from its reset vector and dispatches through the
 cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
 
+The decoder accepts four layouts, in dispatch order: Magic Desk (hardware type
+19), the 8 KiB layout, the plain 16 KiB normal layout, and Ultimax. The 8 KiB
+layout has EXROM low and GAME high. The plain 16 KiB normal layout has EXROM
+low and GAME low and arrives in two encodings:
+two 8 KiB ROM CHIP packets in bank 0 at `$8000` and `$A000`, or
+one 16384-byte ROM CHIP at `$8000` whose 16384 bytes are split into ROML and
+ROMH, the form the retail corpus uses.
+Under the 16 KiB layout, ROMH at `$A000` replaces BASIC across `$A000-$BFFF`
+when HIRAM is set, and LORAM and CHAREN do not matter; EXROM and GAME select
+the layout at decode time. Ultimax has EXROM high and GAME low: two 8 KiB ROM
+CHIP packets at `$8000` and `$E000`, the reset vector read from ROMH `$1FFC`,
+and `$A000-$BFFF` reads open bus. Magic Desk (hardware type 19) carries 2 to 64
+ordered banks; the selected bank answers at `$8000-$9FFF` and `$A000-$BFFF`
+stays BASIC. A write to `$DE00` selects the bank, `$DE00-$DFFF` reads return
+`$FF`, and reset selects bank 0. The 8 KiB Beacon route is unchanged.
+
+The remaining limits are named as counts only. The decoder refuses the
+bank-switched mappers (hardware types 5, 15, 17 and 18), other CRT versions,
+malformed shapes, the three 8 KiB images that also carry GAME low,
+the single 8 KiB Ultimax-pair image, and the 16 KiB image rejected on its
+ROML vector or autostart signature. Those groups stay unresolved until a later
+compatibility milestone.
+
+## Cartridge sweep
+
+The private 36-cartridge sweep was re-run at 1800 frames on the core built at
+revision b7498d3ae745366a64568329c4d846983aa3266f. It reports counts only: no
+title, byte or owner path is recorded here.
+
+```text
+cartridges: 36
+rung refused: 12
+rung admitted: 0
+rung video: 0
+rung non-uniform: 13
+rung audio: 4
+rung input: 7
+```
+
+| layout | first fault | count |
+|--------|-------------|-------|
+| bank-switched | refused: only normal hardware type 0 is supported | 6 |
+| magic-desk | none | 3 |
+| refused-chip | refused: Ultimax ROM CHIP packet must load at $8000 | 1 |
+| ultimax | none | 1 |
+| bank-switched | refused: bank-switched cartridge hardware types are not supported | 1 |
+| roml-8k | none | 9 |
+| roml-romh-16k | none | 11 |
+| refused-chip | refused: 16 KiB mode requires exactly two ROM CHIP packets | 3 |
+| roml-romh-16k | refused: machine rejected ROML vector or autostart signature | 1 |
+
 ## Check Beacon with authored firmware
 
 From a committed, clean checkout, run:

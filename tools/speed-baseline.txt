@@ -1,0 +1,10 @@
+# admiral64 speed baseline. rt_multiple values are milli-units: guest_us * 1000 / wall_us.
+baseline_revision=38c78d7e48bac74c71dd72760b69787d46f26ee5
+frames=600
+baseline_instructions_per_frame=4805
+baseline_rt_multiple=60884
+host=Darwin arm64
+recorded=2026-12-18T04:43:10Z
+accepted_revision=382cb86dc367905f031493505472b43fbf481f04
+accepted_instructions_per_frame=4812
+accepted_rt_multiple=54316

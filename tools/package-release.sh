@@ -81,9 +81,9 @@ esac
 git -C "$PROJECT_ROOT" cat-file -e "$revision:LICENSE" 2>/dev/null ||
   fail "candidate source revision has no root LICENSE: $revision"
 entries=$(find "$candidate/." -mindepth 1 | wc -l | tr -d '[:space:]')
-[ "$entries" = 8 ] || fail 'candidate must hold exactly its eight files'
+[ "$entries" = 9 ] || fail 'candidate must hold exactly its nine files'
 for file in "$CORE" relay.prg BUILD.txt LIBRETRO-LICENSE.txt SHA256SUMS CORE-SHA256 \
-    beacon.crt BEACON-LICENSE.txt; do
+    beacon.crt BEACON-LICENSE.txt admiral64_libretro.info; do
   [ -f "$candidate/$file" ] && [ ! -L "$candidate/$file" ] && [ -s "$candidate/$file" ] ||
     fail "candidate is missing a regular $file"
 done
@@ -131,6 +131,7 @@ cp -- "$candidate/SHA256SUMS" "$stage/candidate/SHA256SUMS"
 cp -- "$candidate/CORE-SHA256" "$stage/candidate/CORE-SHA256"
 cp -- "$candidate/beacon.crt" "$stage/candidate/beacon.crt"
 cp -- "$candidate/BEACON-LICENSE.txt" "$stage/candidate/BEACON-LICENSE.txt"
+cp -- "$candidate/admiral64_libretro.info" "$stage/candidate/admiral64_libretro.info"
 
 {
   printf 'packaging_revision=%s\n' "$packaging_revision"
