@@ -156,7 +156,7 @@ jobs:
           cd source
           version=$(tools/version.sh)
           archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
-          receipts="$GITHUB_WORKSPACE/evidence/release/receipts/$TAG"
+          receipts="$GITHUB_WORKSPACE/evidence/release/receipts/v$version"
           [ -d "$receipts" ] || { echo "no receipts at $receipts" >&2; exit 1; }
           tools/check-receipts-sanitized.sh \
             "$receipts/stock.txt" "$receipts/deck.txt" "$receipts/platforms.txt"
@@ -169,8 +169,10 @@ jobs:
           tar -xzf "$archive" -C "$work"
           bundle="$work/admiral64-v$version-linux-x86_64"
           tools/check-rights-coverage.sh "$bundle"
-          git tag -f "$TAG" "$SHA"
-          tools/check-release-binding.sh "$TAG" "$archive"
+          binding_tag="$TAG"
+          [ "$TAG" = "v$version" ] || binding_tag="v$version"
+          git tag -f "$binding_tag" "$SHA"
+          tools/check-release-binding.sh "$binding_tag" "$archive"
       - name: Assemble the exact release assets
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -182,10 +184,10 @@ jobs:
           out="$GITHUB_WORKSPACE/assets"
           rm -rf "$out"; mkdir -p "$out"
           cp "$archive" "$archive.sha256" "$out/"
-          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/stock.txt" "$out/"
-          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/deck.txt" "$out/"
-          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/platforms.txt" "$out/"
-          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/EVIDENCE.md" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/v$version/stock.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/v$version/deck.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/v$version/platforms.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/v$version/EVIDENCE.md" "$out/"
           (
             cd "$out"
             sha256sum "admiral64-v$version-linux-x86_64.tar.gz" \
