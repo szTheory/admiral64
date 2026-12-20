@@ -97,7 +97,7 @@ release-please needs a GitHub App token: a PR or tag created with
 issues write. Set it once:
 
 ```sh
-gh variable set RELEASE_APP_ID --body <client-id>
+gh variable set RELEASE_APP_CLIENT_ID --body <client-id>
 gh secret set RELEASE_APP_PRIVATE_KEY < app-private-key.pem
 ```
 

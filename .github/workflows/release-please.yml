@@ -9,6 +9,12 @@ name: Release please
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Mint the token and read the config without opening a release PR"
+        required: false
+        default: false
+        type: boolean
   # push:
   #   branches: [main]
 
@@ -35,16 +41,16 @@ jobs:
     steps:
       - name: Require the release App configuration
         env:
-          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
           APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           set -eu
-          if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
+          if [ -z "$APP_CLIENT_ID" ] || [ -z "$APP_KEY" ]; then
             printf '%s\n' \
               'Release automation needs a GitHub App.' \
               'Create or install the release App on this repository, then run:' \
               '' \
-              '  gh variable set RELEASE_APP_ID --body <client-id>' \
+              '  gh variable set RELEASE_APP_CLIENT_ID --body <client-id>' \
               '  gh secret set RELEASE_APP_PRIVATE_KEY < app-private-key.pem' \
               '' \
               'The App needs contents, pull-requests and issues write.' >&2
@@ -54,7 +60,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
@@ -70,6 +76,8 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: ${{ inputs.dry_run }}
+          skip-github-release: ${{ inputs.dry_run }}
 
   sync:
     needs: release-please
@@ -84,7 +92,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
