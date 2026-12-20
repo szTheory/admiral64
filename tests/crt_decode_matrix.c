@@ -110,16 +110,26 @@ static void crt_set_chip_declared_size(crt_builder *builder, size_t offset,
   put_be32(builder->bytes + offset + 4U, value);
 }
 
-/* Field knobs for the CHIP packet at OFFSET: ROM type and load address. Each
- * mirrors the header layout the decoder reads. */
+/* Field knobs for the CHIP packet at OFFSET: ROM type, declared bank and load
+ * address. Each mirrors the header layout the decoder reads. */
 static void crt_set_chip_rom_type(crt_builder *builder, size_t offset,
                                   uint16_t value) {
   put_be16(builder->bytes + offset + 8U, value);
 }
 
+static void crt_set_chip_bank(crt_builder *builder, size_t offset,
+                              uint16_t value) {
+  put_be16(builder->bytes + offset + 10U, value);
+}
+
 static void crt_set_chip_load(crt_builder *builder, size_t offset,
                               uint16_t value) {
   put_be16(builder->bytes + offset + 12U, value);
+}
+
+/* A hardware-type knob for the header's type field. */
+static void crt_set_hardware_type(crt_builder *builder, uint16_t value) {
+  put_be16(builder->bytes + 0x16U, value);
 }
 
 /* The exact file length and the trailing-byte knob. */
@@ -476,7 +486,9 @@ int main(void) {
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("trailing-byte", builder.bytes, builder.size);
 
-  /* Types 5, 15, 17 and 18 stay refused on every pair route in Phase 26: the
+  /* Types 5 and 15 now reach their own parsers on every pair value, so a
+   * one-CHIP type-5 or type-15 image is refused by the Ocean/GS3 count reason
+   * and tagged refused-chip. Types 17 and 18 still reach the pair routes: the
    * (0,1) route names the type, the (0,0) route names bank-switched, the (1,0)
    * route refuses at the Ultimax parser, and the classifier tags all three
    * bank-switched. */
@@ -634,6 +646,44 @@ int main(void) {
   build_gs3(&builder, 0U, 1U);
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("gs3-trailing-byte", builder.bytes, builder.size);
+
+  /* Truncation boundaries: a type-5 image cut inside the first CHIP header and
+   * a type-15 image one byte short of the exact 64-bank length. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_size(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_HEADER_BYTES);
+  passed &= matrix_case("ocean-truncated-80", builder.bytes, builder.size);
+  build_gs3(&builder, 0U, 1U);
+  crt_set_size(&builder, 525375U);
+  passed &= matrix_case("gs3-truncated-525375", builder.bytes, builder.size);
+
+  /* An Ocean packet at $A000 is refused: the project accepts $8000 only. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_chip_load(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                    UINT16_C(0xA000));
+  passed &= matrix_case("ocean-load-a000", builder.bytes, builder.size);
+
+  /* One declared packet size of 8193 in a four-bank Ocean image is refused. */
+  build_ocean(&builder, 4U, 0U, 1U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES,
+                             (uint32_t)MATRIX_CHIP_PACKET_BYTES + 1U);
+  passed &= matrix_case("ocean-declared-8193", builder.bytes, builder.size);
+
+  /* A type-15 image declaring bank 64 indexes past the 64-bank cap and is
+   * refused before the parser writes the fixed array. */
+  build_gs3(&builder, 0U, 1U);
+  crt_set_chip_bank(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                    (uint16_t)A64_CARTRIDGE_MAX_BANKS);
+  passed &= matrix_case("gs3-bank-64", builder.bytes, builder.size);
+
+  /* Legacy type-5 anchors: a 16 KiB two-packet base and an Ultimax base
+   * mutated to hardware type 5 both reach the Ocean parser, which refuses the
+   * two-bank count, and the classifier tags refused-chip. */
+  build_16k_two(&builder);
+  crt_set_hardware_type(&builder, 5U);
+  passed &= matrix_case("legacy-16k-as-type5", builder.bytes, builder.size);
+  build_ultimax(&builder);
+  crt_set_hardware_type(&builder, 5U);
+  passed &= matrix_case("legacy-ultimax-as-type5", builder.bytes, builder.size);
 
   /* Type-first dispatch for the two new arms: a type-5 or type-15 image
    * declaring pair (0,1) is Ocean or GS3, not the 8 KiB route. */
