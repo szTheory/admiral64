@@ -1322,6 +1322,9 @@ static int latch(void) {
   uint8_t roml[A64_ROML_ROM_BYTES];
   uint8_t bank_bytes[MAPPER_TEST_MAX_BANKS][A64_ROML_ROM_BYTES];
   a64_rom_view banks[MAPPER_TEST_MAX_BANKS];
+  /* GS3 has exactly 64 banks; a 512 KiB block must not be a stack local. */
+  static uint8_t gs3_bank_bytes[GS3_BANK_COUNT][A64_ROML_ROM_BYTES];
+  a64_rom_view gs3_banks[GS3_BANK_COUNT];
   const a64_cartridge_descriptor ocean = ocean_descriptor();
   const a64_cartridge_descriptor gs3 = gs3_descriptor();
   const a64_cartridge_descriptor dinamic = dinamic_descriptor();
@@ -1336,6 +1339,8 @@ static int latch(void) {
   mapper_roml_initialize(roml, sizeof(roml));
   build_bank_bytes(bank_bytes, banks, MAPPER_TEST_MAX_BANKS);
   memcpy(bank_bytes[0], roml, sizeof(roml)); /* boot view and bank 0 agree */
+  build_bank_bytes(gs3_bank_bytes, gs3_banks, GS3_BANK_COUNT);
+  memcpy(gs3_bank_bytes[0], roml, sizeof(roml));
 
   /* Ocean: a write value selects through the VICE mask (3 banks). */
   image = a64_cartridge_image_initialize_banked(
@@ -1393,23 +1398,52 @@ static int latch(void) {
   }
   a64_machine_destroy(&machine);
 
-  /* GS3: the write address selects, not the value (8 banks). */
+  /* GS3: the write address selects, not the value (64 banks). */
   image = a64_cartridge_image_initialize_banked(
-      A64_CARTRIDGE_LAYOUT_GS3, (a64_rom_view){roml, sizeof(roml)}, banks, 8U,
-      &gs3);
+      A64_CARTRIDGE_LAYOUT_GS3, (a64_rom_view){roml, sizeof(roml)},
+      gs3_banks, GS3_BANK_COUNT, &gs3);
   if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
                                                 NULL) == A64_OK,
                "MAPPER_LATCH_GS3_ADDRESS")) {
     goto done;
   }
   a64_bus_write_cpu(machine, 0x0001U, 0x37U);
-  a64_bus_write_cpu(machine, 0xDE05U, 0U);
+  a64_bus_write_cpu(machine, 0xDE05U, 0x00U);
   if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
                "MAPPER_LATCH_GS3_ADDRESS")) {
     goto done;
   }
+  /* The written value is ignored: $FF still selects bank 5 by address. */
   a64_bus_write_cpu(machine, 0xDE45U, 0xFFU);
   if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_GS3_VALUE_IGNORED")) {
+    goto done;
+  }
+  /* $DE40-$DEFF mirror the $DE00-$DE3F device through addr & 0x3f. */
+  a64_bus_write_cpu(machine, 0xDE40U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "MAPPER_LATCH_GS3_MIRROR")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE7FU, 0x00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "MAPPER_LATCH_GS3_MIRROR")) {
+    goto done;
+  }
+  /* $DF00 is outside the declared $DE00-$DEFF device and does not latch. */
+  a64_bus_write_cpu(machine, 0xDF00U, 0x00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "MAPPER_LATCH_GS3_NO_LATCH")) {
+    goto done;
+  }
+  /* $DE3F selects bank 63 through the same mirror mask as $DE7F. */
+  a64_bus_write_cpu(machine, 0xDE3FU, 0x00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "MAPPER_LATCH_GS3_MIRROR")) {
+    goto done;
+  }
+  /* $A000 stays BASIC: GS3 is ROML_ONLY and the test firmware zeroes BASIC. */
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0x00U,
                "MAPPER_LATCH_GS3_ADDRESS")) {
     goto done;
   }
@@ -1417,27 +1451,20 @@ static int latch(void) {
    * bank 0's boot byte. */
   (void)a64_bus_read_cpu(machine, 0xDE00U);
   if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
-               "MAPPER_LATCH_GS3_ADDRESS")) {
-    goto done;
-  }
-  /* Read-reset witness: select bank 5, read $DE00, and observe bank 0. */
-  a64_bus_write_cpu(machine, 0xDE05U, 0U);
-  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
                "MAPPER_LATCH_GS3_READ_RESET")) {
     goto done;
   }
-  (void)a64_bus_read_cpu(machine, 0xDE00U);
-  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+  /* A read of $DE00 under a hidden $01 does not reset the selected bank. */
+  a64_bus_write_cpu(machine, 0xDE3FU, 0x00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
                "MAPPER_LATCH_GS3_READ_RESET")) {
     goto done;
   }
-  /* A read of $DE00 under a hidden $01 does not reset the bank. */
-  a64_bus_write_cpu(machine, 0xDE05U, 0U);
   for (index = 0U; index < sizeof(hidden_ports); ++index) {
     a64_bus_write_cpu(machine, 0x0001U, hidden_ports[index]);
     (void)a64_bus_read_cpu(machine, 0xDE00U);
     a64_bus_write_cpu(machine, 0x0001U, 0x37U);
-    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
                  "MAPPER_LATCH_GS3_READ_RESET")) {
       goto done;
     }
