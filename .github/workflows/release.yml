@@ -1,0 +1,336 @@
+name: Release
+
+# Publish one release from one frozen revision. A dispatch names the tag, the
+# source revision and the archive digest. The workflow rebuilds at that
+# revision, proves the digest, verifies the committed receipts, attests the
+# assets, publishes a draft as an experimental prerelease and re-downloads it.
+# A rehearsal publishes a throwaway tag and deletes it. A tag push never
+# publishes anything.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, vX.Y.Z (or rehearsal-<run>-<attempt>)"
+        required: true
+        type: string
+      source_sha:
+        description: "Full 40-character revision the archive is built from"
+        required: true
+        type: string
+      expected_archive_sha256:
+        description: "SHA-256 the rebuilt archive must reproduce"
+        required: true
+        type: string
+      rehearsal:
+        description: "Publish a throwaway prerelease, verify it, then delete it"
+        required: false
+        default: false
+        type: boolean
+      evidence_ref:
+        description: "Ref holding release/receipts/<tag>/"
+        required: false
+        default: main
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      digest: ${{ steps.check.outputs.digest }}
+      rehearsal: ${{ steps.check.outputs.rehearsal }}
+      evidence_ref: ${{ steps.check.outputs.evidence_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.source_sha }}
+          DIGEST: ${{ inputs.expected_archive_sha256 }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+          EVIDENCE_REF: ${{ inputs.evidence_ref }}
+        run: |
+          set -eu
+          case "$SHA" in
+            *[!0-9a-f]*) echo "source_sha is not lowercase hex" >&2; exit 1 ;;
+          esac
+          [ "${#SHA}" -eq 40 ] || { echo "source_sha is not 40 characters" >&2; exit 1; }
+          case "$DIGEST" in
+            *[!0-9a-f]*) echo "expected_archive_sha256 is not lowercase hex" >&2; exit 1 ;;
+          esac
+          [ "${#DIGEST}" -eq 64 ] || { echo "expected_archive_sha256 is not 64 characters" >&2; exit 1; }
+          if [ "$REHEARSAL" = "true" ]; then
+            case "$TAG" in
+              rehearsal-*) ;;
+              *) echo "a rehearsal tag must start with rehearsal-" >&2; exit 1 ;;
+            esac
+          else
+            case "$TAG" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "a release tag must be vX.Y.Z" >&2; exit 1 ;;
+            esac
+            [ "$TAG" = "v$(tools/version.sh)" ] ||
+              { echo "the tag $TAG does not equal v$(tools/version.sh)" >&2; exit 1; }
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main ||
+            { echo "the source revision is not an ancestor of main" >&2; exit 1; }
+          {
+            printf 'tag=%s\n' "$TAG"
+            printf 'sha=%s\n' "$SHA"
+            printf 'digest=%s\n' "$DIGEST"
+            printf 'rehearsal=%s\n' "$REHEARSAL"
+            printf 'evidence_ref=%s\n' "$EVIDENCE_REF"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.evidence_ref }}
+          path: evidence
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up BuildKit for the pinned builder layers
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Restore builder image layers
+        id: layers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docker-layers
+          key: builder-layers-${{ hashFiles('source/tools/libretro-builder/Dockerfile', 'source/tools/c64gs/Dockerfile') }}
+          restore-keys: builder-layers-
+      - name: Build the archive at the tagged revision
+        env:
+          A64_DOCKER_CACHE_DIR: ${{ runner.temp }}/docker-layers
+        run: |
+          set -eu
+          mkdir -p "$A64_DOCKER_CACHE_DIR"
+          cd source
+          tools/prepare-release.sh | tee "$RUNNER_TEMP/prepare.log"
+      - name: Require the rebuilt archive to reproduce the supplied digest
+        env:
+          DIGEST: ${{ needs.resolve.outputs.digest }}
+        run: |
+          set -eu
+          cd source
+          version=$(tools/version.sh)
+          archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
+          [ -f "$archive" ] || { echo "the build produced no $archive" >&2; exit 1; }
+          actual=$(sha256sum "$archive" | awk '{print $1}')
+          [ "$actual" = "$DIGEST" ] ||
+            { echo "the rebuilt archive is $actual, not $DIGEST" >&2; exit 1; }
+          printf 'release-build: archive=%s digest=%s\n' "$archive" "$actual"
+      - name: Verify the committed receipts and the bundle
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -eu
+          cd source
+          version=$(tools/version.sh)
+          archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
+          receipts="$GITHUB_WORKSPACE/evidence/release/receipts/$TAG"
+          [ -d "$receipts" ] || { echo "no receipts at $receipts" >&2; exit 1; }
+          tools/check-receipts-sanitized.sh \
+            "$receipts/stock.txt" "$receipts/deck.txt" "$receipts/platforms.txt"
+          tools/check-promotion.sh "$archive" \
+            --stock "$receipts/stock.txt" \
+            --deck "$receipts/deck.txt" \
+            --platforms "$receipts/platforms.txt"
+          work="$RUNNER_TEMP/bundle"
+          rm -rf "$work"; mkdir -p "$work"
+          tar -xzf "$archive" -C "$work"
+          bundle="$work/admiral64-v$version-linux-x86_64"
+          tools/check-rights-coverage.sh "$bundle"
+          git tag -f "$TAG" "$SHA"
+          tools/check-release-binding.sh "$TAG" "$archive"
+      - name: Assemble the exact release assets
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -eu
+          cd source
+          version=$(tools/version.sh)
+          archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
+          out="$GITHUB_WORKSPACE/assets"
+          rm -rf "$out"; mkdir -p "$out"
+          cp "$archive" "$archive.sha256" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/stock.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/deck.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/platforms.txt" "$out/"
+          cp "$GITHUB_WORKSPACE/evidence/release/receipts/$TAG/EVIDENCE.md" "$out/"
+          (
+            cd "$out"
+            sha256sum "admiral64-v$version-linux-x86_64.tar.gz" \
+              "admiral64-v$version-linux-x86_64.tar.gz.sha256" \
+              stock.txt deck.txt platforms.txt EVIDENCE.md > SHA256SUMS
+            printf '%s\n' \
+              "admiral64-v$version-linux-x86_64.tar.gz" \
+              "admiral64-v$version-linux-x86_64.tar.gz.sha256" \
+              SHA256SUMS stock.txt deck.txt platforms.txt EVIDENCE.md > assets.txt
+          )
+      - name: Keep the release assets for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the release assets
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-assets
+          path: assets
+      - name: Create the tag and the draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            existing=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha')
+            [ "$existing" = "$SHA" ] ||
+              { echo "the tag $TAG points at $existing, not $SHA" >&2; exit 1; }
+          else
+            gh api -X POST "repos/$REPO/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+          fi
+          published=$(gh api "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name==\"$TAG\" and (.draft|not)) | .id" | head -n 1)
+          [ -z "$published" ] ||
+            { echo "the release $TAG is already published" >&2; exit 1; }
+          id=$(gh api "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id" | head -n 1)
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$REPO/releases" \
+              -f tag_name="$TAG" -f target_commitish="$SHA" \
+              -f name="$TAG" -F draft=true -F prerelease=true \
+              --jq '.id')
+          fi
+          printf 'id=%s\n' "$id" >> "$GITHUB_OUTPUT"
+      - name: Attest the release assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            assets/admiral64-v*-linux-x86_64.tar.gz
+            assets/SHA256SUMS
+      - name: Upload the exact asset set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ID: ${{ steps.create.outputs.id }}
+        run: |
+          set -eu
+          cd assets
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            gh api -X POST "repos/$REPO/releases/$ID/assets?name=$name" \
+              -H "Content-Type: application/octet-stream" --input "$name" >/dev/null
+          done < assets.txt
+      - name: Verify the uploaded assets and a flipped copy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ID: ${{ steps.create.outputs.id }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -eu
+          cd assets
+          remote=$(gh api "repos/$REPO/releases/$ID" --jq '.assets[].name' | sort)
+          local_names=$(sort assets.txt)
+          [ "$remote" = "$local_names" ] ||
+            { printf 'remote assets differ:\n%s\n' "$remote" >&2; exit 1; }
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            want=$(sha256sum "$name" | awk '{print $1}')
+            got=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
+              --jq '.assets[0].digest' | sed 's/^sha256://')
+            [ "$want" = "$got" ] ||
+              { echo "$name digest is $got, not $want" >&2; exit 1; }
+          done < assets.txt
+          archive=$(sed -n '1p' assets.txt)
+          cp "$archive" flipped.bin
+          size=$(wc -c < flipped.bin | tr -d ' ')
+          printf '\377' | dd of=flipped.bin bs=1 seek=$((size - 1)) conv=notrunc 2>/dev/null
+          if gh attestation verify flipped.bin --repo "$REPO" >/dev/null 2>&1; then
+            echo "a flipped asset verified; refusing to publish" >&2
+            exit 1
+          fi
+      - name: Publish the experimental prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ID: ${{ steps.create.outputs.id }}
+        run: |
+          set -eu
+          gh api -X PATCH "repos/$REPO/releases/$ID" \
+            -F draft=false -F prerelease=true -F make_latest=false >/dev/null
+      - name: Re-download and verify the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -eu
+          mkdir -p verify
+          gh release download "$TAG" --repo "$REPO" --dir verify --clobber
+          ( cd verify && sha256sum -c SHA256SUMS )
+          archive=$(find verify -name 'admiral64-v*-linux-x86_64.tar.gz' | head -n 1)
+          [ -n "$archive" ] || { echo "the published release has no archive" >&2; exit 1; }
+          gh attestation verify "$archive" --repo "$REPO"
+          work="$RUNNER_TEMP/verify-bundle"
+          rm -rf "$work"; mkdir -p "$work"
+          tar -xzf "$archive" -C "$work"
+          bundle=$(find "$work" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          ( cd "$bundle" && sha256sum -c SHA256SUMS )
+      - name: Remove the rehearsal release and tag
+        if: always() && needs.resolve.outputs.rehearsal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ID: ${{ steps.create.outputs.id }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          gh api -X DELETE "repos/$REPO/releases/$ID" || true
+          gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG" || true
