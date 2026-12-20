@@ -1,0 +1,133 @@
+name: Release please
+
+# Opens or updates the release pull request from Conventional Commits. The
+# manifest baselines at 0.5.0, which is published; bootstrap-sha stops the
+# first search at that release. This workflow is dispatch-only until the
+# release App is installed and its two secrets are set; then uncomment the
+# push trigger. A release PR opened with GITHUB_TOKEN starts no workflow, so
+# the App token is required.
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      pr: ${{ steps.release.outputs.pr }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Require the release App configuration
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -eu
+          if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
+            printf '%s\n' \
+              'Release automation needs a GitHub App.' \
+              'Create or install the release App on this repository, then run:' \
+              '' \
+              '  gh variable set RELEASE_APP_ID --body <client-id>' \
+              '  gh secret set RELEASE_APP_PRIVATE_KEY < app-private-key.pem' \
+              '' \
+              'The App needs contents, pull-requests and issues write.' >&2
+            exit 1
+          fi
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  sync:
+    needs: release-please
+    if: needs.release-please.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Read the release PR branch and version
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ needs.release-please.outputs.pr }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          branch=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
+          title=$(gh pr view "$PR" --repo "$REPO" --json title --jq .title)
+          version=$(printf '%s\n' "$title" |
+            sed -n 's/^chore(main): release \([0-9][0-9.]*\)$/\1/p')
+          [ -n "$branch" ] || { echo "no branch for PR $PR" >&2; exit 1; }
+          [ -n "$version" ] || { echo "cannot read a version from: $title" >&2; exit 1; }
+          {
+            printf 'branch=%s\n' "$branch"
+            printf 'version=%s\n' "$version"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr.outputs.branch }}
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sync every version site
+        env:
+          VERSION: ${{ steps.pr.outputs.version }}
+        run: |
+          set -eu
+          tools/set-version.sh "$VERSION"
+          if ! git diff --quiet; then
+            git -c user.name='release-please[bot]' \
+              -c user.email='release-please[bot]@users.noreply.github.com' \
+              commit -am "chore: sync the version sites to $VERSION"
+            git push
+          fi
+      - name: Arm the release PR to merge itself
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ needs.release-please.outputs.pr }}
+          REPO: ${{ github.repository }}
+        run: gh pr merge "$PR" --repo "$REPO" --auto --squash
