@@ -7,30 +7,28 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 include(CTest)
 
-# Authored cartridge fixtures are generated from the one committed script so
-# every test and route reads the same bytes. Defined before the libretro block
-# because Plan 03's ABI case is registered inside it.
+# Authored cartridge fixtures are committed so every platform reads the same
+# bytes. The shell generator cannot run reliably under the Windows job, where
+# it produced no files the native tests could open; the committed copies are
+# the build input, and tools/check-cartridge-fixtures.sh proves on Unix that
+# they still equal tools/make-cartridge-fixtures.sh's output.
 if(BUILD_TESTING)
   set(A64_CARTRIDGE_FIXTURES_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/cartridge_fixtures")
-  set(A64_CARTRIDGE_FIXTURES_STAMP
-    "${A64_CARTRIDGE_FIXTURES_DIR}/.fixtures.stamp")
   file(MAKE_DIRECTORY "${A64_CARTRIDGE_FIXTURES_DIR}")
-  add_custom_command(
-    OUTPUT "${A64_CARTRIDGE_FIXTURES_STAMP}"
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh"
-      "${A64_CARTRIDGE_FIXTURES_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${A64_CARTRIDGE_FIXTURES_STAMP}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/make-cartridge-fixtures.sh"
-    BYPRODUCTS
-      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-8k.crt"
-      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k.crt"
-      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-16k-single.crt"
-      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ultimax.crt"
-      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt"
-    VERBATIM)
-  add_custom_target(cartridge_fixtures
-    DEPENDS "${A64_CARTRIDGE_FIXTURES_STAMP}")
+  file(COPY
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-8k.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k-single.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ultimax.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-magic-desk.crt"
+    DESTINATION "${A64_CARTRIDGE_FIXTURES_DIR}")
+  add_custom_target(cartridge_fixtures)
+  if(NOT WIN32)
+    add_test(NAME cartridge_fixtures_repro
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-cartridge-fixtures.sh")
+    set_tests_properties(cartridge_fixtures_repro PROPERTIES TIMEOUT 30)
+  endif()
 endif()
 
 set(A64_TEST_ROM_DIR "$ENV{A64_TEST_ROM_DIR}" CACHE PATH
