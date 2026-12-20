@@ -11,6 +11,7 @@
 #include "crt_decode.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MATRIX_HEADER_BYTES 64U
@@ -80,7 +81,14 @@ static void crt_set_reserved_byte(crt_builder *builder, size_t index,
 static void crt_add_chip(crt_builder *builder, uint32_t declared_size,
                          uint16_t bank, uint16_t load, uint16_t image_size,
                          size_t payload_bytes, uint8_t fill) {
-  uint8_t *chip = builder->bytes + builder->size;
+  uint8_t *chip;
+  if (builder->size + MATRIX_CHIP_HEADER_BYTES > MATRIX_MAX_BYTES ||
+      payload_bytes >
+          MATRIX_MAX_BYTES - builder->size - MATRIX_CHIP_HEADER_BYTES) {
+    (void)fprintf(stderr, "FAIL: MATRIX_BUILDER_OVERFLOW\n");
+    exit(1);
+  }
+  chip = builder->bytes + builder->size;
   memcpy(chip, "CHIP", 4U);
   put_be32(chip + 4U, declared_size);
   put_be16(chip + 8U, 0U);
