@@ -19,8 +19,19 @@ on:
         required: true
         type: string
       expected_archive_sha256:
-        description: "SHA-256 the rebuilt archive must reproduce"
+        description: "SHA-256 the supplied or rebuilt archive must match"
         required: true
+        type: string
+      mode:
+        description: "frozen publishes the supplied archive; build rebuilds at source_sha"
+        required: false
+        default: frozen
+        type: choice
+        options: [frozen, build]
+      source_release_id:
+        description: "Draft release ID holding the frozen archive and .sha256 (frozen mode)"
+        required: false
+        default: ""
         type: string
       rehearsal:
         description: "Publish a throwaway prerelease, verify it, then delete it"
@@ -49,6 +60,8 @@ jobs:
       tag: ${{ steps.check.outputs.tag }}
       sha: ${{ steps.check.outputs.sha }}
       digest: ${{ steps.check.outputs.digest }}
+      mode: ${{ steps.check.outputs.mode }}
+      source_release_id: ${{ steps.check.outputs.source_release_id }}
       rehearsal: ${{ steps.check.outputs.rehearsal }}
       evidence_ref: ${{ steps.check.outputs.evidence_ref }}
     steps:
@@ -61,6 +74,8 @@ jobs:
           TAG: ${{ inputs.tag }}
           SHA: ${{ inputs.source_sha }}
           DIGEST: ${{ inputs.expected_archive_sha256 }}
+          MODE: ${{ inputs.mode }}
+          SOURCE_RELEASE_ID: ${{ inputs.source_release_id }}
           REHEARSAL: ${{ inputs.rehearsal }}
           EVIDENCE_REF: ${{ inputs.evidence_ref }}
         run: |
@@ -89,10 +104,21 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$SHA" origin/main ||
             { echo "the source revision is not an ancestor of main" >&2; exit 1; }
+          case "$MODE" in
+            frozen)
+              case "$SOURCE_RELEASE_ID" in
+                ''|*[!0-9]*) echo "frozen mode needs a numeric source_release_id" >&2; exit 1 ;;
+              esac
+              ;;
+            build) ;;
+            *) echo "mode must be frozen or build" >&2; exit 1 ;;
+          esac
           {
             printf 'tag=%s\n' "$TAG"
             printf 'sha=%s\n' "$SHA"
             printf 'digest=%s\n' "$DIGEST"
+            printf 'mode=%s\n' "$MODE"
+            printf 'source_release_id=%s\n' "$SOURCE_RELEASE_ID"
             printf 'rehearsal=%s\n' "$REHEARSAL"
             printf 'evidence_ref=%s\n' "$EVIDENCE_REF"
           } >> "$GITHUB_OUTPUT"
@@ -126,7 +152,23 @@ jobs:
           path: ${{ runner.temp }}/docker-layers
           key: builder-layers-${{ hashFiles('source/tools/libretro-builder/Dockerfile', 'source/tools/c64gs/Dockerfile') }}
           restore-keys: builder-layers-
+      - name: Download the frozen archive from the source draft
+        if: needs.resolve.outputs.mode == 'frozen'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SOURCE_RELEASE_ID: ${{ needs.resolve.outputs.source_release_id }}
+        run: |
+          set -eu
+          mkdir -p source/dist
+          gh api "repos/$REPO/releases/$SOURCE_RELEASE_ID" \
+            --jq '.assets[] | "\(.id) \(.name)"' |
+            while read -r id name; do
+              gh api -H "Accept: application/octet-stream" \
+                "repos/$REPO/releases/assets/$id" > "source/dist/$name"
+            done
       - name: Build the archive at the tagged revision
+        if: needs.resolve.outputs.mode == 'build'
         env:
           A64_DOCKER_CACHE_DIR: ${{ runner.temp }}/docker-layers
         run: |
@@ -134,7 +176,7 @@ jobs:
           mkdir -p "$A64_DOCKER_CACHE_DIR"
           cd source
           tools/prepare-release.sh | tee "$RUNNER_TEMP/prepare.log"
-      - name: Require the rebuilt archive to reproduce the supplied digest
+      - name: Require the archive to match the supplied digest
         env:
           DIGEST: ${{ needs.resolve.outputs.digest }}
         run: |
@@ -142,11 +184,12 @@ jobs:
           cd source
           version=$(tools/version.sh)
           archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
-          [ -f "$archive" ] || { echo "the build produced no $archive" >&2; exit 1; }
+          [ -f "$archive" ] || { echo "no $archive was supplied or built" >&2; exit 1; }
           actual=$(sha256sum "$archive" | awk '{print $1}')
           [ "$actual" = "$DIGEST" ] ||
-            { echo "the rebuilt archive is $actual, not $DIGEST" >&2; exit 1; }
-          printf 'release-build: archive=%s digest=%s\n' "$archive" "$actual"
+            { echo "the archive is $actual, not $DIGEST" >&2; exit 1; }
+          printf 'release-archive: archive=%s digest=%s mode=%s\n' \
+            "$archive" "$actual" "${{ needs.resolve.outputs.mode }}"
       - name: Verify the committed receipts and the bundle
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -226,9 +269,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          MODE: ${{ needs.resolve.outputs.mode }}
+          SOURCE_RELEASE_ID: ${{ needs.resolve.outputs.source_release_id }}
+          REHEARSAL: ${{ needs.resolve.outputs.rehearsal }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
+          if [ "$MODE" = "frozen" ] && [ "$REHEARSAL" != "true" ]; then
+            id=$SOURCE_RELEASE_ID
+            draft_tag=$(gh api "repos/$REPO/releases/$id" --jq '.tag_name')
+            [ "$draft_tag" = "$TAG" ] ||
+              { echo "the source draft is $draft_tag, not $TAG" >&2; exit 1; }
+            printf 'id=%s\n' "$id" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
             existing=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha')
             [ "$existing" = "$SHA" ] ||
@@ -266,6 +320,14 @@ jobs:
           cd assets
           while IFS= read -r name; do
             [ -n "$name" ] || continue
+            existing=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
+              --jq '.assets[0].digest // empty')
+            if [ -n "$existing" ]; then
+              want="sha256:$(sha256sum "$name" | awk '{print $1}')"
+              [ "$existing" = "$want" ] ||
+                { echo "$name is already uploaded with $existing, not $want" >&2; exit 1; }
+              continue
+            fi
             gh api -X POST "repos/$REPO/releases/$ID/assets?name=$name" \
               -H "Content-Type: application/octet-stream" --input "$name" >/dev/null
           done < assets.txt
@@ -306,7 +368,7 @@ jobs:
         run: |
           set -eu
           gh api -X PATCH "repos/$REPO/releases/$ID" \
-            -F draft=false -F prerelease=true -F make_latest=false >/dev/null
+            -F draft=false -F prerelease=true -f make_latest=false >/dev/null
       - name: Re-download and verify the published release
         env:
           GH_TOKEN: ${{ github.token }}
