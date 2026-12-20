@@ -1959,6 +1959,49 @@ case_doc_play() {
   fi
 }
 
+# The play doc's counts table and rung block are the committed sweep fixture,
+# not a hand transcription, so a changed count fails the suite. A planted
+# scratch copy with one count changed must fail the same comparison.
+case_sweep_counts() {
+  compare() {
+    root=$1
+    fixture="$root/tests/fixtures/cartridge_sweep_counts.txt"
+    doc="$root/docs/c64gs-play.md"
+    [ -s "$fixture" ] || return 1
+    [ -s "$doc" ] || return 1
+    sed -n 's/^layout \(.*\) fault \(.*\): \([0-9][0-9]*\)$/\1\t\2\t\3/p' \
+      "$fixture" > "$CASE/fixture-rows"
+    awk -F'|' '
+      /^\|/ {
+        layout = $2; fault = $3; count = $4
+        gsub(/^[ \t]+|[ \t]+$/, "", layout)
+        gsub(/^[ \t]+|[ \t]+$/, "", fault)
+        gsub(/^[ \t]+|[ \t]+$/, "", count)
+        if (layout == "layout" || layout ~ /^-+$/) next
+        printf "%s\t%s\t%s\n", layout, fault, count
+      }' "$doc" > "$CASE/doc-rows"
+    LC_ALL=C sort "$CASE/fixture-rows" > "$CASE/fixture-rows.sorted"
+    LC_ALL=C sort "$CASE/doc-rows" > "$CASE/doc-rows.sorted"
+    diff -u "$CASE/fixture-rows.sorted" "$CASE/doc-rows.sorted" || return 1
+    grep -E '^(cartridges: [0-9]+|rung [a-z-]+: [0-9]+)$' "$fixture" \
+      > "$CASE/fixture-block"
+    sed -n '/^```text$/,/^```$/p' "$doc" |
+      grep -E '^(cartridges: [0-9]+|rung [a-z-]+: [0-9]+)$' > "$CASE/doc-block"
+    diff -u "$CASE/fixture-block" "$CASE/doc-block" || return 1
+  }
+  compare "$PROJECT_ROOT" || die 'the play doc does not match the sweep fixture'
+  tree=$CASE/tree
+  mkdir -p "$tree/tests/fixtures" "$tree/docs"
+  cp "$PROJECT_ROOT/tests/fixtures/cartridge_sweep_counts.txt" \
+    "$tree/tests/fixtures/cartridge_sweep_counts.txt"
+  cp "$PROJECT_ROOT/docs/c64gs-play.md" "$tree/docs/c64gs-play.md"
+  edit "$tree/tests/fixtures/cartridge_sweep_counts.txt" \
+    's/: [0-9][0-9]*$/: 999/'
+  if compare "$tree"; then
+    die 'a scratch fixture with a changed count still passes'
+  fi
+}
+
 # The shipped bundle README must carry both exact three-target commands, and a
 # scratch copy with the third target deleted must fail the same check. A missing
 # or empty README fails rather than passing vacuously.
@@ -2419,6 +2462,7 @@ check 'every relative link in the documents resolves' case_doc_links
 check 'release notes state the claim and limits' case_doc_claims
 check 'the bundle README pins the three-target install' case_bundle_readme
 check 'c64gs play doc states the 16 KiB layout and its limits' case_doc_play
+check 'the counts table matches the sweep fixture' case_sweep_counts
 check 'the c64gs halt smoke stays wired and refuses a missing candidate' \
   case_c64gs_halt_mode
 
