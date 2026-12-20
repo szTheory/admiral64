@@ -172,11 +172,13 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.evidence_ref }}
           path: evidence
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Set up BuildKit for the pinned builder layers
+        if: needs.resolve.outputs.mode == 'build'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Restore builder image layers
+        if: needs.resolve.outputs.mode == 'build'
         id: layers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -188,7 +190,7 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: frozen-archive
-          path: source/dist
+          path: evidence/dist
       - name: Build the archive at the tagged revision
         if: needs.resolve.outputs.mode == 'build'
         env:
@@ -201,9 +203,11 @@ jobs:
       - name: Require the archive to match the supplied digest
         env:
           DIGEST: ${{ needs.resolve.outputs.digest }}
+          MODE: ${{ needs.resolve.outputs.mode }}
         run: |
           set -eu
-          cd source
+          if [ "$MODE" = "frozen" ]; then root="$GITHUB_WORKSPACE/evidence"; else root="$GITHUB_WORKSPACE/source"; fi
+          cd "$root"
           version=$(tools/version.sh)
           archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
           [ -f "$archive" ] || { echo "no $archive was supplied or built" >&2; exit 1; }
@@ -211,16 +215,18 @@ jobs:
           [ "$actual" = "$DIGEST" ] ||
             { echo "the archive is $actual, not $DIGEST" >&2; exit 1; }
           printf 'release-archive: archive=%s digest=%s mode=%s\n' \
-            "$archive" "$actual" "${{ needs.resolve.outputs.mode }}"
+            "$archive" "$actual" "$MODE"
       - name: Verify the committed receipts and the bundle
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          MODE: ${{ needs.resolve.outputs.mode }}
         run: |
           set -eu
-          cd source
+          if [ "$MODE" = "frozen" ]; then root="$GITHUB_WORKSPACE/evidence"; else root="$GITHUB_WORKSPACE/source"; fi
+          cd "$GITHUB_WORKSPACE/evidence"
           version=$(tools/version.sh)
-          archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
+          archive="$root/dist/admiral64-v$version-linux-x86_64.tar.gz"
           receipts="$GITHUB_WORKSPACE/evidence/release/receipts/v$version"
           [ -d "$receipts" ] || { echo "no receipts at $receipts" >&2; exit 1; }
           tools/check-receipts-sanitized.sh \
@@ -240,12 +246,13 @@ jobs:
           tools/check-release-binding.sh "$binding_tag" "$archive"
       - name: Assemble the exact release assets
         env:
-          TAG: ${{ needs.resolve.outputs.tag }}
+          MODE: ${{ needs.resolve.outputs.mode }}
         run: |
           set -eu
-          cd source
+          if [ "$MODE" = "frozen" ]; then root="$GITHUB_WORKSPACE/evidence"; else root="$GITHUB_WORKSPACE/source"; fi
+          cd "$GITHUB_WORKSPACE/evidence"
           version=$(tools/version.sh)
-          archive="dist/admiral64-v$version-linux-x86_64.tar.gz"
+          archive="$root/dist/admiral64-v$version-linux-x86_64.tar.gz"
           out="$GITHUB_WORKSPACE/assets"
           rm -rf "$out"; mkdir -p "$out"
           cp "$archive" "$archive.sha256" "$out/"
