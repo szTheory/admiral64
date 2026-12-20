@@ -1,11 +1,11 @@
 name: Release please
 
 # Opens or updates the release pull request from Conventional Commits. The
-# manifest baselines at 0.5.0, which is published; bootstrap-sha stops the
-# first search at that release. This workflow is dispatch-only until the
-# release App is installed and its two secrets are set; then uncomment the
-# push trigger. A release PR opened with GITHUB_TOKEN starts no workflow, so
-# the App token is required.
+# manifest baselines at 0.5.0, which is published. The release App is installed
+# and its client ID and private key are stored. This workflow stays
+# dispatch-only until the next milestone's first real feat: a run at the 0.5.0
+# baseline would propose 0.6.0 because the landing merge commit is a feat after
+# the v0.5.0 tag. Use dry_run=true to prove the wiring.
 
 on:
   workflow_dispatch:
