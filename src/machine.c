@@ -321,6 +321,97 @@ static size_t cartridge_bank_mask(size_t count) {
   return mask;
 }
 
+/* Defined with the boot validator below; declared here because the read and
+ * write paths gate on the banked layouts. */
+static int cartridge_layout_is_banked(a64_cartridge_layout layout);
+
+/* Required-high gate: a 1 bit means the window requires that $01 line high; a
+ * 0 bit is a don't-care. */
+static int cartridge_gate_satisfied(const a64_cartridge_gate *gate,
+                                    uint8_t loram, uint8_t hiram,
+                                    uint8_t charen) {
+  return (gate->loram == 0U || loram != 0U) &&
+         (gate->hiram == 0U || hiram != 0U) &&
+         (gate->charen == 0U || charen != 0U);
+}
+
+/* Bus-level latch: called for every access that reaches a visible banked
+ * window, including CPU dummy reads, because the CPU phase is not part of the
+ * bus contract. A real mapper sees the bus cycle, so a dummy read latches too. */
+static void cartridge_apply_latch(a64_bus *bus, uint16_t address, uint8_t value,
+                                  int is_write) {
+  const a64_cartridge_descriptor *descriptor = &bus->cartridge_descriptor;
+  size_t source;
+  size_t selected;
+
+  switch (descriptor->latch_trigger) {
+    case A64_CARTRIDGE_LATCH_WRITE_VALUE:
+    case A64_CARTRIDGE_LATCH_WRITE_ADDRESS:
+      if (!is_write) {
+        return;
+      }
+      break;
+    case A64_CARTRIDGE_LATCH_READ_ADDRESS:
+      if (is_write) {
+        return;
+      }
+      break;
+    case A64_CARTRIDGE_LATCH_NONE:
+    default:
+      return;
+  }
+  if (address < descriptor->latch_first || address > descriptor->latch_last) {
+    return;
+  }
+  source = descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_VALUE
+               ? (size_t)value
+               : (size_t)address;
+  if (descriptor->select == A64_CARTRIDGE_SELECT_ADDRESS_BIT) {
+    selected = ((size_t)address >> descriptor->select_bit) & 1U;
+  } else {
+    selected = source & cartridge_bank_mask(bus->cartridge_bank_count);
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    bus->cartridge_romh_selected = selected;
+  } else {
+    bus->cartridge_bank_selected = selected;
+  }
+}
+
+/* A banked ROML read: Zaxxon serves its fixed mirrored ROML; the others serve
+ * the selected bank. An out-of-range selection reads open bus, never indexes
+ * the bank block. */
+static uint8_t banked_roml_byte(const a64_machine *machine,
+                                const a64_cartridge_descriptor *descriptor,
+                                uint16_t address) {
+  size_t selected;
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    return machine->bus.roml[(size_t)(address - UINT16_C(0x8000))];
+  }
+  selected = machine->bus.cartridge_bank_selected;
+  if (selected < machine->bus.cartridge_bank_count) {
+    return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +
+                                        (size_t)(address - UINT16_C(0x8000))];
+  }
+  return UINT8_C(0xFF);
+}
+
+/* A banked ROMH read: Ocean mirrors the selected bank, Zaxxon serves the bank
+ * selected by the ROML read address, and an out-of-range selection reads $FF. */
+static uint8_t banked_romh_byte(const a64_machine *machine,
+                                const a64_cartridge_descriptor *descriptor,
+                                uint16_t address) {
+  const size_t selected =
+      descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH
+          ? machine->bus.cartridge_romh_selected
+          : machine->bus.cartridge_bank_selected;
+  if (selected < machine->bus.cartridge_bank_count) {
+    return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +
+                                        (size_t)(address - UINT16_C(0xA000))];
+  }
+  return UINT8_C(0xFF);
+}
+
 const uint8_t *a64_bus_cartridge_last_bank(const a64_bus *bus) {
   if (bus == NULL || bus->cartridge_bank_count == 0U) {
     return NULL;
@@ -377,6 +468,25 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
       return UINT8_C(0xFF);
     }
   }
+  if (machine->bus.cartridge_present != 0U &&
+      cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+    const a64_cartridge_descriptor *descriptor =
+        &machine->bus.cartridge_descriptor;
+    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
+        cartridge_gate_satisfied(&descriptor->roml_gate, loram, hiram,
+                                 charen)) {
+      /* The read latch fires before byte selection: Dinamic's I/O read below
+       * still returns open bus, and Zaxxon returns the ROML mirror byte. */
+      cartridge_apply_latch(&machine->bus, address, 0U, 0);
+      return banked_roml_byte(machine, descriptor, address);
+    }
+    if (address >= UINT16_C(0xA000) && address < UINT16_C(0xC000) &&
+        descriptor->window != A64_CARTRIDGE_WINDOW_ROML_ONLY &&
+        cartridge_gate_satisfied(&descriptor->romh_gate, loram, hiram,
+                                 charen)) {
+      return banked_romh_byte(machine, descriptor, address);
+    }
+  }
   if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
       loram != 0U && hiram != 0U && machine->bus.roml != NULL) {
     return machine->bus.roml[address - UINT16_C(0x8000)];
@@ -399,6 +509,10 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
       (loram != 0U || hiram != 0U)) {
     if (charen != 0U) {
+      if (machine->bus.cartridge_present != 0U &&
+          cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+        cartridge_apply_latch(&machine->bus, address, 0U, 0);
+      }
       return read_io_region(machine, address);
     }
     if (machine->bus.character_rom != NULL) {
@@ -442,6 +556,9 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
                machine->bus.cartridge_layout ==
                    A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
       machine->bus.cartridge_bank_selected = (size_t)value & cartridge_bank_mask(machine->bus.cartridge_bank_count);
+    } else if (machine->bus.cartridge_present != 0U &&
+               cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+      cartridge_apply_latch(&machine->bus, address, value, 1);
     }
     return;
   }

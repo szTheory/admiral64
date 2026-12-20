@@ -896,12 +896,232 @@ done:
   return passed;
 }
 
+static int latch(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t bank_bytes[MAPPER_TEST_MAX_BANKS][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[MAPPER_TEST_MAX_BANKS];
+  const a64_cartridge_descriptor ocean = ocean_descriptor();
+  const a64_cartridge_descriptor gs3 = gs3_descriptor();
+  const a64_cartridge_descriptor dinamic = dinamic_descriptor();
+  static const uint8_t hidden_ports[] = {0x30U, 0x31U, 0x33U, 0x34U};
+  a64_firmware_set firmware;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  size_t index;
+  int passed = 0;
+
+  initialize_test_firmware(&firmware, system, character);
+  mapper_roml_initialize(roml, sizeof(roml));
+  build_bank_bytes(bank_bytes, banks, MAPPER_TEST_MAX_BANKS);
+  memcpy(bank_bytes[0], roml, sizeof(roml)); /* boot view and bank 0 agree */
+
+  /* Ocean: a write value selects through the VICE mask (3 banks). */
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      banks, 3U, &ocean);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "MAPPER_LATCH_OCEAN_VALUE")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "MAPPER_LATCH_OCEAN_VALUE")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 2U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x42U,
+               "MAPPER_LATCH_OCEAN_VALUE")) {
+    goto done;
+  }
+  /* A read of the I/O window does not latch a write-triggered descriptor. */
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x42U,
+               "MAPPER_LATCH_OCEAN_VALUE")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0xFFU,
+               "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
+    goto done;
+  }
+  /* A hidden $01 write does not latch; $37 is the visible control case. */
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "MAPPER_LATCH_HIDDEN_IO")) {
+    goto done;
+  }
+  for (index = 0U; index < sizeof(hidden_ports); ++index) {
+    a64_bus_write_cpu(machine, 0x0001U, hidden_ports[index]);
+    a64_bus_write_cpu(machine, 0xDE00U, 1U);
+    a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 "MAPPER_LATCH_HIDDEN_IO")) {
+      goto done;
+    }
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 1U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x41U,
+               "MAPPER_LATCH_HIDDEN_IO")) {
+    goto done;
+  }
+  a64_machine_destroy(&machine);
+
+  /* GS3: the write address selects, not the value (8 banks). */
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_GS3, (a64_rom_view){roml, sizeof(roml)}, banks, 8U,
+      &gs3);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "MAPPER_LATCH_GS3_ADDRESS")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  a64_bus_write_cpu(machine, 0xDE05U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_GS3_ADDRESS")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE45U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_GS3_ADDRESS")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_GS3_ADDRESS")) {
+    goto done;
+  }
+  a64_machine_destroy(&machine);
+
+  /* Dinamic: a read of $DE00-$DE0F selects and still returns open bus. */
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_DINAMIC, (a64_rom_view){roml, sizeof(roml)}, banks,
+      8U, &dinamic);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "MAPPER_LATCH_DINAMIC_READ")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xDE03U) == 0xFFU,
+               "MAPPER_LATCH_DINAMIC_READ") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "MAPPER_LATCH_DINAMIC_READ")) {
+    goto done;
+  }
+  /* $DE10 is outside the declared range and a write never latches. */
+  (void)a64_bus_read_cpu(machine, 0xDE10U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "MAPPER_LATCH_DINAMIC_READ")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE01U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "MAPPER_LATCH_DINAMIC_READ")) {
+    goto done;
+  }
+  /* Hidden $01 values do not latch a read; $37 does. */
+  for (index = 0U; index < sizeof(hidden_ports); ++index) {
+    a64_bus_write_cpu(machine, 0x0001U, hidden_ports[index]);
+    (void)a64_bus_read_cpu(machine, 0xDE05U);
+    a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+    if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+                 "MAPPER_LATCH_HIDDEN_IO")) {
+      goto done;
+    }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE05U) == 0xFFU,
+               "MAPPER_LATCH_HIDDEN_IO") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x45U,
+               "MAPPER_LATCH_HIDDEN_IO")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+static int preflight(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t bank_bytes[3][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[3];
+  const a64_cartridge_descriptor ocean = ocean_descriptor();
+  a64_firmware_set firmware;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int passed = 0;
+
+  initialize_test_firmware(&firmware, system, character);
+  mapper_roml_initialize(roml, sizeof(roml));
+  build_bank_bytes(bank_bytes, banks, 3U);
+  memcpy(bank_bytes[0], roml, sizeof(roml));
+
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, (a64_rom_view){roml, sizeof(roml)},
+      banks, 3U, &ocean);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "MAPPER_BANKED_RESET_BANK_0")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 2U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x42U,
+               "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
+    goto done;
+  }
+  /* Index count (3) and a 0xFF-masked value both read open bus. */
+  a64_bus_write_cpu(machine, 0xDE00U, 3U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0xFFU,
+               "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0xFFU,
+               "MAPPER_BANKED_MASK_3_OPEN_BUS")) {
+    goto done;
+  }
+  /* Reset returns to bank 0 and retains the bank bytes. */
+  a64_bus_write_cpu(machine, 0xDE00U, 2U);
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "MAPPER_BANKED_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "MAPPER_BANKED_RESET_BANK_0") ||
+      !require(machine->bus.cartridge_banks[2U * A64_ROML_ROM_BYTES] == 0x42U,
+               "MAPPER_BANKED_RESET_RETENTION")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--banked") == 0) {
     return banked() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--latch") == 0) {
+    return latch() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--preflight") == 0) {
+    return preflight() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--contract") == 0) {
     return contract() ? 0 : 1;
@@ -914,6 +1134,7 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
-                "--tracer|--banked|--contract|--issue-name|--descriptor\n");
+                "--tracer|--banked|--latch|--preflight|--contract|"
+                "--issue-name|--descriptor\n");
   return 2;
 }
