@@ -1,6 +1,10 @@
 /* Differential matrix: the extracted decoder and the sweep classifier are fed
  * the same synthetic CRT bytes and must agree on acceptance, layout and
- * refusal category. Two independent implementations, one CTest binary. */
+ * refusal category. Two independent implementations, one CTest binary.
+ *
+ * Every case is authored in memory here. The matrix reads no corpus file and
+ * shares no helper or string with either implementation; the only place the
+ * two vocabularies meet is decoder_reason_to_category below. */
 #include <admiral64/machine.h>
 
 #include "cartridge_classify.h"
@@ -9,16 +13,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#define MATRIX_CHIP_BYTES (16U + A64_ROML_ROM_BYTES)
-#define MATRIX_8K_BYTES (64U + MATRIX_CHIP_BYTES)
-#define MATRIX_MAGIC_DESK_BYTES (64U + 3U * MATRIX_CHIP_BYTES)
+#define MATRIX_HEADER_BYTES 64U
+#define MATRIX_CHIP_HEADER_BYTES 16U
+#define MATRIX_CHIP_PACKET_BYTES (MATRIX_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define MATRIX_MAX_BYTES (MATRIX_HEADER_BYTES + 4U * MATRIX_CHIP_PACKET_BYTES)
 
-static int require(int condition, const char *description) {
-  if (!condition) {
-    (void)fprintf(stderr, "FAIL: %s\n", description);
-  }
-  return condition;
-}
+/* A synthetic CRT under construction. The builder owns every header and CHIP
+ * field and the exact file length, so a truncation case is just a smaller
+ * size, never a second hand-written byte array. */
+typedef struct {
+  uint8_t bytes[MATRIX_MAX_BYTES];
+  size_t size;
+} crt_builder;
 
 static void put_be16(uint8_t *out, uint16_t value) {
   out[0] = (uint8_t)(value >> 8U);
@@ -32,66 +38,113 @@ static void put_be32(uint8_t *out, uint32_t value) {
   out[3] = (uint8_t)value;
 }
 
-static void write_header(uint8_t *out, uint16_t hardware_type, uint8_t exrom,
-                         uint8_t game) {
-  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R', 'T',
-                                        'R', 'I', 'D', 'G', 'E', ' ', ' ', ' '};
-  memcpy(out, signature, sizeof(signature));
-  put_be32(out + 0x10U, 64U);
-  put_be16(out + 0x14U, UINT16_C(0x0100));
-  put_be16(out + 0x16U, hardware_type);
-  out[0x18U] = exrom;
-  out[0x19U] = game;
+/* Zero the builder and leave only the 64-byte CRT header present. */
+static void crt_reset(crt_builder *builder) {
+  memset(builder, 0, sizeof(*builder));
+  builder->size = MATRIX_HEADER_BYTES;
 }
 
-static void write_chip(uint8_t *chip, uint16_t bank, uint16_t load) {
+/* Write the standard CRT header: signature, header size, version, hardware
+ * type, EXROM/GAME and zeroed reserved bytes. */
+static void crt_set_header(crt_builder *builder, uint16_t hardware_type,
+                           uint8_t exrom, uint8_t game) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R', 'T',
+                                        'R', 'I', 'D', 'G', 'E', ' ', ' ', ' '};
+  memcpy(builder->bytes, signature, sizeof(signature));
+  put_be32(builder->bytes + 0x10U, MATRIX_HEADER_BYTES);
+  put_be16(builder->bytes + 0x14U, UINT16_C(0x0100));
+  put_be16(builder->bytes + 0x16U, hardware_type);
+  builder->bytes[0x18U] = exrom;
+  builder->bytes[0x19U] = game;
+}
+
+/* Header knobs used by the refusal cases. */
+static void crt_set_header_size(crt_builder *builder, uint32_t value) {
+  put_be32(builder->bytes + 0x10U, value);
+}
+
+static void crt_set_version(crt_builder *builder, uint16_t value) {
+  put_be16(builder->bytes + 0x14U, value);
+}
+
+static void crt_set_reserved_byte(crt_builder *builder, size_t index,
+                                  uint8_t value) {
+  builder->bytes[0x1AU + index] = value;
+}
+
+/* Append one CHIP packet. DECLARED_SIZE is the packet's declared byte count,
+ * IMAGE_SIZE its declared ROM size and PAYLOAD_BYTES how many bytes actually
+ * follow the 16-byte header. A full 8 KiB packet is the normal case. */
+static void crt_add_chip(crt_builder *builder, uint32_t declared_size,
+                         uint16_t bank, uint16_t load, uint16_t image_size,
+                         size_t payload_bytes, uint8_t fill) {
+  uint8_t *chip = builder->bytes + builder->size;
   memcpy(chip, "CHIP", 4U);
-  put_be32(chip + 4U, (uint32_t)MATRIX_CHIP_BYTES);
+  put_be32(chip + 4U, declared_size);
   put_be16(chip + 8U, 0U);
   put_be16(chip + 10U, bank);
   put_be16(chip + 12U, load);
-  put_be16(chip + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+  put_be16(chip + 14U, image_size);
+  memset(chip + MATRIX_CHIP_HEADER_BYTES, fill, payload_bytes);
+  builder->size += MATRIX_CHIP_HEADER_BYTES + payload_bytes;
 }
 
-/* An 8 KiB-shaped image with a chosen hardware type and EXROM/GAME pair. The
- * type-5 cases reach the pair routes and are refused there. */
-static void build_pair_crt(uint8_t *out, uint16_t hardware_type, uint8_t exrom,
-                           uint8_t game) {
-  uint8_t *bank0;
-  memset(out, 0, MATRIX_8K_BYTES);
-  write_header(out, hardware_type, exrom, game);
-  write_chip(out + 64U, 0U, UINT16_C(0x8000));
-  bank0 = out + 64U + 16U;
-  bank0[0U] = 0x09U;
-  bank0[1U] = 0x80U;
-  bank0[2U] = 0x09U;
-  bank0[3U] = 0x80U;
-  bank0[4U] = 0xC3U; /* CBM80 */
-  bank0[5U] = 0xC2U;
-  bank0[6U] = 0xCDU;
-  bank0[7U] = 0x38U;
-  bank0[8U] = 0x30U;
+/* A declared-length knob for the CHIP packet at OFFSET. */
+static void crt_set_chip_declared_size(crt_builder *builder, size_t offset,
+                                       uint32_t value) {
+  put_be32(builder->bytes + offset + 4U, value);
 }
 
-/* Hardware type 19 with the retail (0,1) pair: the type must select Magic Desk
- * before the pair is consulted. Three banks, in packet order 0, 1, 2. */
-static void build_magic_desk_crt(uint8_t *out) {
-  size_t bank;
-  memset(out, 0, MATRIX_MAGIC_DESK_BYTES);
-  write_header(out, 19U, 0U, 1U);
-  for (bank = 0U; bank < 3U; ++bank) {
-    write_chip(out + 64U + bank * MATRIX_CHIP_BYTES, (uint16_t)bank,
-               UINT16_C(0x8000));
+/* The exact file length and the trailing-byte knob. */
+static void crt_set_size(crt_builder *builder, size_t size) {
+  builder->size = size;
+}
+
+static void crt_append_trailing(crt_builder *builder, uint8_t value) {
+  builder->bytes[builder->size] = value;
+  builder->size += 1U;
+}
+
+/* Stamp the CBM80 cold-start signature and reset vector into the first ROM
+ * payload, matching the retail shape the decoder expects. */
+static void crt_stamp_boot(crt_builder *builder) {
+  uint8_t *payload =
+      builder->bytes + MATRIX_HEADER_BYTES + MATRIX_CHIP_HEADER_BYTES;
+  payload[0U] = 0x09U;
+  payload[1U] = 0x80U;
+  payload[2U] = 0x09U;
+  payload[3U] = 0x80U;
+  payload[4U] = 0xC3U; /* CBM80 */
+  payload[5U] = 0xC2U;
+  payload[6U] = 0xCDU;
+  payload[7U] = 0x38U;
+  payload[8U] = 0x30U;
+}
+
+/* An 8 KiB-shaped image: one 8 KiB ROM CHIP packet at $8000 in bank 0. */
+static void build_8k(crt_builder *builder, uint16_t hardware_type,
+                     uint8_t exrom, uint8_t game) {
+  crt_reset(builder);
+  crt_set_header(builder, hardware_type, exrom, game);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0U);
+  crt_stamp_boot(builder);
+}
+
+/* Magic Desk: one 8 KiB packet per declared bank, in the given packet order.
+ * The order is independent of the bank numbers the packets declare. */
+static void build_magic_desk(crt_builder *builder, const uint16_t *banks,
+                             size_t count, uint8_t exrom, uint8_t game) {
+  size_t index;
+  crt_reset(builder);
+  crt_set_header(builder, 19U, exrom, game);
+  for (index = 0U; index < count; ++index) {
+    crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, banks[index],
+                 UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+                 A64_ROML_ROM_BYTES, (uint8_t)(0x10U + banks[index]));
   }
-  out[64U + 16U + 0U] = 0x09U;
-  out[64U + 16U + 1U] = 0x80U;
-  out[64U + 16U + 4U] = 0xC3U;
-  out[64U + 16U + 5U] = 0xC2U;
-  out[64U + 16U + 6U] = 0xCDU;
-  out[64U + 16U + 7U] = 0x38U;
-  out[64U + 16U + 8U] = 0x30U;
-  out[64U + MATRIX_CHIP_BYTES + 16U] = 0x11U;
-  out[64U + 2U * MATRIX_CHIP_BYTES + 16U] = 0x22U;
+  crt_stamp_boot(builder);
 }
 
 /* A tag is a refusal when it names a refused-* category or the legacy
@@ -122,26 +175,33 @@ static const char *layout_name(a64_cartridge_layout layout) {
   return "unknown";
 }
 
-/* Map a decoder refusal string to the classifier's category vocabulary. The
- * reserved-header refusal is a chip-shape refusal, not a truncated header. */
-static const char *decode_refusal_category(const char *error) {
-  if (strstr(error, "reserved header bytes") != NULL) {
-    return "refused-chip";
-  }
-  if (strstr(error, "hardware type") != NULL) {
-    return "bank-switched";
-  }
-  if (strstr(error, "EXROM") != NULL) {
-    return "refused-mode";
-  }
-  if (strstr(error, "CHIP") != NULL) {
-    return "refused-chip";
-  }
-  if (strstr(error, "header") != NULL) {
+/* The test-local layout table: a decoded layout must name the same tag the
+ * classifier reports. */
+static int layout_matches_tag(a64_cartridge_layout layout, const char *tag) {
+  return strcmp(layout_name(layout), tag) == 0;
+}
+
+/* The only place the decoder's refusal strings meet the classifier's category
+ * vocabulary. Every string is named explicitly here; this function calls no
+ * decoder or classifier helper. A CHIP-level truncation is a refused-chip
+ * case, not a refused-header one, so the 79-byte 8 KiB case agrees. */
+static const char *decoder_reason_to_category(const char *reason) {
+  if (strcmp(reason, "header is truncated") == 0 ||
+      strcmp(reason, "header signature is invalid") == 0 ||
+      strcmp(reason, "header size must be 64 bytes") == 0) {
     return "refused-header";
   }
-  if (strstr(error, "version") != NULL) {
+  if (strcmp(reason, "only CRT version 1.0 is supported") == 0) {
     return "refused-version";
+  }
+  if (strcmp(reason, "only normal hardware type 0 is supported") == 0 ||
+      strcmp(reason,
+             "bank-switched cartridge hardware types are not supported") == 0) {
+    return "bank-switched";
+  }
+  if (strcmp(reason,
+             "normal 8 KiB mode requires EXROM low and GAME high") == 0) {
+    return "refused-mode";
   }
   return "refused-chip";
 }
@@ -159,14 +219,14 @@ static int matrix_case(const char *name, const uint8_t *bytes, size_t size) {
     return 0;
   }
   if (decoded) {
-    if (strcmp(layout_name(spans.layout), tag) != 0) {
+    if (!layout_matches_tag(spans.layout, tag)) {
       (void)fprintf(
           stderr, "FAIL: MATRIX_LAYOUT_DIVERGENCE %s (decoder=%s tag=%s)\n",
           name, layout_name(spans.layout), tag);
       return 0;
     }
   } else {
-    const char *category = decode_refusal_category(error);
+    const char *category = decoder_reason_to_category(error);
     if (strcmp(category, tag) != 0) {
       (void)fprintf(stderr,
                     "FAIL: MATRIX_REFUSAL_CATEGORY_DIVERGENCE %s "
@@ -179,17 +239,81 @@ static int matrix_case(const char *name, const uint8_t *bytes, size_t size) {
 }
 
 int main(void) {
-  uint8_t magic[MATRIX_MAGIC_DESK_BYTES];
-  uint8_t pair[MATRIX_8K_BYTES];
+  static const uint16_t banked_types[] = {5U, 15U, 17U, 18U};
+  static const uint16_t magic_three[] = {0U, 1U, 2U};
+  crt_builder builder;
   int passed = 1;
-  build_magic_desk_crt(magic);
-  passed &= require(matrix_case("type19-(0,1)", magic, sizeof(magic)),
-                    "MATRIX_TYPE_FIRST_MAGIC_DESK_PAIR_HIGH");
-  build_pair_crt(pair, 5U, 0U, 1U);
-  passed &= require(matrix_case("type5-(0,1)", pair, sizeof(pair)),
-                    "MATRIX_TYPE5_PAIR_HIGH");
-  build_pair_crt(pair, 5U, 0U, 0U);
-  passed &= require(matrix_case("type5-(0,0)", pair, sizeof(pair)),
-                    "MATRIX_TYPE5_PAIR_LOW");
+
+  /* Truncation and header refusals. */
+  crt_reset(&builder);
+  crt_set_size(&builder, 0U);
+  passed &= matrix_case("size-0", builder.bytes, builder.size);
+  crt_reset(&builder);
+  crt_set_size(&builder, 1U);
+  passed &= matrix_case("size-1", builder.bytes, builder.size);
+  crt_reset(&builder);
+  crt_set_size(&builder, 63U);
+  passed &= matrix_case("size-63", builder.bytes, builder.size);
+  crt_reset(&builder);
+  crt_set_size(&builder, 64U); /* zeroed header: bad signature */
+  passed &= matrix_case("bad-signature-64", builder.bytes, builder.size);
+
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_header_size(&builder, 65U);
+  passed &= matrix_case("header-size-65", builder.bytes, builder.size);
+
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_version(&builder, UINT16_C(0x0200));
+  passed &= matrix_case("version-2.0", builder.bytes, builder.size);
+
+  /* 79, 80 and 8271 bytes are shorter than the accepted 8272-byte 8 KiB
+   * boundary; 8272 with a non-zero reserved header byte is refused too. */
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_size(&builder, 79U);
+  passed &= matrix_case("size-79", builder.bytes, builder.size);
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_size(&builder, 80U);
+  passed &= matrix_case("size-80", builder.bytes, builder.size);
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_size(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES - 1U);
+  passed &= matrix_case("size-8271", builder.bytes, builder.size);
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_reserved_byte(&builder, 0U, 1U);
+  passed &= matrix_case("reserved-nonzero", builder.bytes, builder.size);
+
+  /* Declared-length refusals: a packet declaring 8209 bytes and a 8208-byte
+   * packet with one trailing byte are distinct cases. */
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES,
+                             (uint32_t)MATRIX_CHIP_PACKET_BYTES + 1U);
+  passed &= matrix_case("declared-8209", builder.bytes, builder.size);
+  build_8k(&builder, 0U, 0U, 1U);
+  crt_append_trailing(&builder, 0xAAU);
+  passed &= matrix_case("trailing-byte", builder.bytes, builder.size);
+
+  /* Types 5, 15, 17 and 18 stay refused on both pair routes in Phase 26: the
+   * 8 KiB route names the type, the 16 KiB route names bank-switched, and the
+   * classifier tags both bank-switched. */
+  {
+    size_t index;
+    for (index = 0U; index < sizeof(banked_types) / sizeof(banked_types[0]);
+         ++index) {
+      char name[32];
+      build_8k(&builder, banked_types[index], 0U, 1U);
+      (void)snprintf(name, sizeof(name), "type%u-(0,1)",
+                     (unsigned)banked_types[index]);
+      passed &= matrix_case(name, builder.bytes, builder.size);
+      build_8k(&builder, banked_types[index], 0U, 0U);
+      (void)snprintf(name, sizeof(name), "type%u-(0,0)",
+                     (unsigned)banked_types[index]);
+      passed &= matrix_case(name, builder.bytes, builder.size);
+    }
+  }
+
+  /* Type-first dispatch: a type-19 image declaring pair (0,1) is Magic Desk,
+   * not the 8 KiB route the pair alone would select. */
+  build_magic_desk(&builder, magic_three, 3U, 0U, 1U);
+  passed &= matrix_case("type19-(0,1)", builder.bytes, builder.size);
+
   return passed ? 0 : 1;
 }
