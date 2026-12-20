@@ -1,4 +1,4 @@
-# Rights review for admiral64 v0.4.0
+# Rights review for admiral64 v0.5.0
 
 This is an engineering review of what the archive distributes. It is not legal
 advice. Paths are relative to the top of the extracted bundle. admiral64 code
