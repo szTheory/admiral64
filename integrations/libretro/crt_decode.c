@@ -300,6 +300,87 @@ static const char *a64_parse_crt_ocean(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* GS3: hardware type 15 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The project accepts exactly 64 contiguous 8 KiB ROM
+ * CHIP banks at $8000; VICE itself accepts any chip count at $8000, so the
+ * exact-64 and contiguous-bank policy is a deliberate stricter acceptance
+ * boundary. The count is derived from the exact file length before any packet
+ * is read, so a 63- or 65-bank image is refused by the count reason before a
+ * per-packet check, and every field is checked before it is used. */
+static const char *a64_parse_crt_gs3(const uint8_t *data, size_t size,
+                                     a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const size_t packet_bytes =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t bank_count;
+  size_t index;
+
+  if (size < header) {
+    return "GS3 cartridge is truncated";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "GS3 reserved header bytes must be zero";
+  }
+  if ((size - header) % packet_bytes != 0U) {
+    return "expected GS3 ROM CHIP packets and no trailing data";
+  }
+  bank_count = (size - header) / packet_bytes;
+  if (bank_count != 64U) {
+    return "GS3 requires exactly 64 ROM CHIP banks";
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = header;
+  while (offset < size) {
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "GS3 ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != (uint32_t)packet_bytes) {
+      return "GS3 ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "GS3 ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    /* Check the declared bank before indexing the fixed arrays: a file could
+     * otherwise select seen[65535] or banks[65535]. */
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS) {
+      return "GS3 ROM CHIP bank must be below 64";
+    }
+    if (seen[bank] != 0U) {
+      return "GS3 ROM CHIP bank appears more than once";
+    }
+    if (a64_read_be16(data + offset + 12U) != UINT16_C(0x8000)) {
+      return "GS3 ROM CHIP packet must load at $8000";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES) {
+      return "GS3 ROM CHIP packet must hold 8192 bytes";
+    }
+    banks[bank].data = data + offset + chip_header;
+    banks[bank].size_bytes = A64_ROML_ROM_BYTES;
+    seen[bank] = 1U;
+    offset += packet_bytes;
+  }
+  for (index = 0U; index < bank_count; ++index) {
+    if (seen[index] == 0U) {
+      return "GS3 ROM CHIP bank sequence has a gap";
+    }
+  }
+  out->roml = banks[0].data;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_GS3;
+  out->bank_count = bank_count;
+  for (index = 0U; index < bank_count; ++index) {
+    out->banks[index] = banks[index];
+  }
+  return NULL;
+}
+
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -553,6 +634,10 @@ const char *a64_parse_crt(const uint8_t *data, size_t size,
    * the type must select the layout before the pair read. */
   if (a64_read_be16(data + 0x16U) == 5U) {
     return a64_parse_crt_ocean(data, size, out);
+  }
+  /* GS3 images also declare (0,1), and VICE ignores the pair for type 15. */
+  if (a64_read_be16(data + 0x16U) == 15U) {
+    return a64_parse_crt_gs3(data, size, out);
   }
   exrom = data[0x18U];
   game = data[0x19U];
