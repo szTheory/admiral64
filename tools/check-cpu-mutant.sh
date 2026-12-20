@@ -34,6 +34,7 @@ stage() {
   source_root="$TASK_ROOT/$1-source"
   mkdir -p "$source_root/src"
   ln -s "$PROJECT_ROOT/CMakeLists.txt" "$source_root/CMakeLists.txt"
+  ln -s "$PROJECT_ROOT/version.txt" "$source_root/version.txt"
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
   ln -s "$PROJECT_ROOT/src/machine.c" "$source_root/src/machine.c"

@@ -1796,7 +1796,7 @@ line_of() {
 case_version() {
   tree=$CASE/tree
   mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
-  for path in CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
+  for path in version.txt CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
       integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info; do
     cp "$PROJECT_ROOT/$path" "$tree/$path"
   done
@@ -2446,7 +2446,7 @@ check 'the version check accepts the tree' case_version ''
 check 'the version check refuses an archive name of another release' \
   case_version README.md "s/$NAME/admiral64-v${OTHER_VERSION}-linux-x86_64/" 'these differ from'
 check 'the version check refuses a bumped source with stale documents' \
-  case_version CMakeLists.txt "s/VERSION $VERSION /VERSION $OTHER_VERSION /" 'these differ from'
+  case_version version.txt "s/^$VERSION$/$OTHER_VERSION/" 'these differ from'
 check 'the version check refuses a rights review without its title' \
   case_version tools/release/RIGHTS.md '1d' 'RIGHTS.md lacks the line'
 check 'the version check refuses a literal core version' \

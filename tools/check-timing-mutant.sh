@@ -32,6 +32,7 @@ stage_source_tree() {
   machine_file=$2
   mkdir -p "$source_root/src"
   ln -s "$PROJECT_ROOT/CMakeLists.txt" "$source_root/CMakeLists.txt"
+  ln -s "$PROJECT_ROOT/version.txt" "$source_root/version.txt"
   ln -s "$PROJECT_ROOT/include" "$source_root/include"
   ln -s "$PROJECT_ROOT/tests" "$source_root/tests"
   # CMakeLists names the committed fixture script, so the staged tree needs it.
