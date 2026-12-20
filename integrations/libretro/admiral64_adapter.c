@@ -857,11 +857,24 @@ bool retro_load_game(const struct retro_game_info *game) {
      * 16 KiB and Ultimax shape checks refuse a non-NULL banks pointer. */
     const a64_rom_view *banks =
         spans.bank_count != 0U ? spans.banks : NULL;
-    const a64_cartridge_image image = a64_cartridge_image_initialize(
-        spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
-        (a64_rom_view){spans.romh,
-                       spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U},
-        banks, spans.bank_count);
+    /* Branch on the production layout helper, never on bank_count: Magic Desk
+     * sets bank_count but stays on the generic initializer, so a bank_count
+     * test would route it through the banked initializer with an unpopulated
+     * descriptor and refuse it BAD_DESCRIPTOR. The helper's return value keys
+     * the banked branch with a zero-initialized descriptor. */
+    a64_cartridge_descriptor descriptor = {0};
+    a64_cartridge_image image;
+    if (a64_crt_descriptor_for_layout(spans.layout, &descriptor) != 0) {
+      image = a64_cartridge_image_initialize_banked(
+          spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+          spans.banks, spans.bank_count, &descriptor);
+    } else {
+      image = a64_cartridge_image_initialize(
+          spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+          (a64_rom_view){spans.romh,
+                         spans.romh != NULL ? A64_ROMH_ROM_BYTES : 0U},
+          banks, spans.bank_count);
+    }
     const a64_status status =
         a64_load_cartridge_firmware(&storage, &firmware)
             ? a64_machine_boot_cartridge_image(&candidate, &firmware, &image,

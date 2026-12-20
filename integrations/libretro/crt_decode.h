@@ -22,4 +22,12 @@ typedef struct a64_crt_spans {
  * before it is read. */
 const char *a64_parse_crt(const uint8_t *data, size_t size, a64_crt_spans *out);
 
+/* Fill *out with the production descriptor for a banked layout. This is the one
+ * production source of the mapper constants; the adapter builds banked images
+ * from it and the tests compare their independent descriptors against it.
+ * Returns 1 for the four banked layouts and 0 for every other layout, leaving
+ * *out untouched in that case. */
+int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
+                                  a64_cartridge_descriptor *out);
+
 #endif

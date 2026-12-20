@@ -216,6 +216,90 @@ static const char *a64_parse_crt_magic_desk(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* Ocean type 1: hardware type 5 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The project accepts exactly 4, 8 or 16 contiguous
+ * 8 KiB ROM CHIP banks at $8000; the 64-CHIP 512 KiB form and every other
+ * shape are refused by name. VICE itself accepts any chip count, so this is a
+ * deliberate stricter acceptance boundary. The count is derived from the exact
+ * file length before any packet is read, and every field is checked before it
+ * is used. */
+static const char *a64_parse_crt_ocean(const uint8_t *data, size_t size,
+                                       a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const size_t packet_bytes =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t bank_count;
+  size_t index;
+
+  if (size < header) {
+    return "Ocean cartridge is truncated";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Ocean reserved header bytes must be zero";
+  }
+  if ((size - header) % packet_bytes != 0U) {
+    return "expected Ocean ROM CHIP packets and no trailing data";
+  }
+  bank_count = (size - header) / packet_bytes;
+  if (bank_count == 64U) {
+    return "Ocean 512 KiB form is not supported";
+  }
+  if (bank_count != 4U && bank_count != 8U && bank_count != 16U) {
+    return "Ocean requires 4, 8 or 16 ROM CHIP banks";
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = header;
+  while (offset < size) {
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "Ocean ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != (uint32_t)packet_bytes) {
+      return "Ocean ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "Ocean ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    /* Check the declared bank before indexing the fixed arrays: a file could
+     * otherwise select seen[65535] or banks[65535]. */
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS) {
+      return "Ocean ROM CHIP bank must be below 64";
+    }
+    if (seen[bank] != 0U) {
+      return "Ocean ROM CHIP bank appears more than once";
+    }
+    if (a64_read_be16(data + offset + 12U) != UINT16_C(0x8000)) {
+      return "Ocean ROM CHIP packet must load at $8000";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES) {
+      return "Ocean ROM CHIP packet must hold 8192 bytes";
+    }
+    banks[bank].data = data + offset + chip_header;
+    banks[bank].size_bytes = A64_ROML_ROM_BYTES;
+    seen[bank] = 1U;
+    offset += packet_bytes;
+  }
+  for (index = 0U; index < bank_count; ++index) {
+    if (seen[index] == 0U) {
+      return "Ocean ROM CHIP bank sequence has a gap";
+    }
+  }
+  out->roml = banks[0].data;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1;
+  out->bank_count = bank_count;
+  for (index = 0U; index < bank_count; ++index) {
+    out->banks[index] = banks[index];
+  }
+  return NULL;
+}
+
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -357,9 +441,85 @@ static const char *a64_parse_crt_ultimax(const uint8_t *data, size_t size,
   return NULL;
 }
 
-/* Every refusal names its own cause; hardware type 19 is resolved before the
- * EXROM/GAME pair, and the remaining pair order keeps each existing 8 KiB
- * string reachable. */
+/* The one production source of the banked mapper constants. The adapter builds
+ * banked images from this descriptor and the native tests compare their
+ * independent descriptors against it field for field. Dinamic and Zaxxon are
+ * Phase 28 data: no type arm reaches those layouts in Phase 27, but the helper
+ * carries them so its contract is complete and stable. */
+int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
+                                  a64_cartridge_descriptor *out) {
+  a64_cartridge_descriptor descriptor = {0};
+  switch (layout) {
+    case A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1:
+      descriptor.latch_trigger = A64_CARTRIDGE_LATCH_WRITE_VALUE;
+      descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+      descriptor.latch_first = UINT16_C(0xDE00);
+      descriptor.latch_last = UINT16_C(0xDEFF);
+      descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ROMH_MIRROR;
+      descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+      descriptor.romh_gate = (a64_cartridge_gate){0U, 1U, 0U};
+      descriptor.exrom = 0U;
+      descriptor.game = 0U;
+      descriptor.roml_size_bytes = UINT16_C(8192);
+      descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+      descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      break;
+    case A64_CARTRIDGE_LAYOUT_GS3:
+      descriptor.latch_trigger = A64_CARTRIDGE_LATCH_WRITE_ADDRESS;
+      descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+      descriptor.latch_first = UINT16_C(0xDE00);
+      descriptor.latch_last = UINT16_C(0xDEFF);
+      descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ONLY;
+      descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+      descriptor.romh_gate = (a64_cartridge_gate){0U, 0U, 0U};
+      descriptor.exrom = 0U;
+      descriptor.game = 1U;
+      descriptor.roml_size_bytes = UINT16_C(8192);
+      descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+      descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      break;
+    case A64_CARTRIDGE_LAYOUT_DINAMIC:
+      descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
+      descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_IO1;
+      descriptor.latch_first = UINT16_C(0xDE00);
+      descriptor.latch_last = UINT16_C(0xDE0F);
+      descriptor.window = A64_CARTRIDGE_WINDOW_ROML_ONLY;
+      descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+      descriptor.romh_gate = (a64_cartridge_gate){0U, 0U, 0U};
+      descriptor.exrom = 0U;
+      descriptor.game = 1U;
+      descriptor.roml_size_bytes = UINT16_C(8192);
+      descriptor.select = A64_CARTRIDGE_SELECT_MASK;
+      descriptor.reset_selectors = A64_CARTRIDGE_RESET_BANK;
+      break;
+    case A64_CARTRIDGE_LAYOUT_ZAXXON:
+      descriptor.latch_trigger = A64_CARTRIDGE_LATCH_READ_ADDRESS;
+      descriptor.latch_space = A64_CARTRIDGE_LATCH_SPACE_ROML;
+      descriptor.latch_first = UINT16_C(0x8000);
+      descriptor.latch_last = UINT16_C(0x9FFF);
+      descriptor.window = A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH;
+      descriptor.roml_gate = (a64_cartridge_gate){1U, 1U, 0U};
+      descriptor.romh_gate = (a64_cartridge_gate){0U, 1U, 0U};
+      descriptor.exrom = 0U;
+      descriptor.game = 0U;
+      descriptor.roml_size_bytes = UINT16_C(4096);
+      descriptor.select = A64_CARTRIDGE_SELECT_ADDRESS_BIT;
+      descriptor.select_bit = 12U;
+      descriptor.reset_selectors =
+          (uint8_t)(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH);
+      break;
+    default:
+      return 0;
+  }
+  if (out != NULL) {
+    *out = descriptor;
+  }
+  return 1;
+}
+
+/* Every refusal names its own cause; hardware types 5 and 19 are resolved
+ * before the EXROM/GAME pair, and the remaining pair order keeps each existing
+ * 8 KiB string reachable. */
 const char *a64_parse_crt(const uint8_t *data, size_t size,
                           a64_crt_spans *out) {
   static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
@@ -384,6 +544,11 @@ const char *a64_parse_crt(const uint8_t *data, size_t size,
    * hardware type 19, so the type must select the layout before the pair. */
   if (a64_read_be16(data + 0x16U) == 19U) {
     return a64_parse_crt_magic_desk(data, size, out);
+  }
+  /* Ocean images declare (0,1) too, and VICE ignores the pair for type 5, so
+   * the type must select the layout before the pair read. */
+  if (a64_read_be16(data + 0x16U) == 5U) {
+    return a64_parse_crt_ocean(data, size, out);
   }
   exrom = data[0x18U];
   game = data[0x19U];

@@ -241,6 +241,189 @@ done:
   return passed;
 }
 
+/* ---- Ocean type 5 end-to-end tracer ---- */
+
+#define OCEAN_BANK_COUNT 4U
+#define OCEAN_CRT_BYTES (64U + OCEAN_BANK_COUNT * MAPPER_CHIP_BYTES)
+
+/* A 64-byte type-5 header with the retail (0,1) pair. The Ocean parser must
+ * ignore the pair and derive the layout from the hardware type. */
+static void ocean_header(uint8_t *out) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R', 'T',
+                                        'R', 'I', 'D', 'G', 'E', ' ', ' ', ' '};
+  memset(out, 0, 64U);
+  memcpy(out, signature, sizeof(signature));
+  put_be32(out + 0x10U, 64U);
+  put_be16(out + 0x14U, UINT16_C(0x0100));
+  put_be16(out + 0x16U, 5U);
+  out[0x18U] = 0U; /* EXROM low */
+  out[0x19U] = 1U; /* GAME high */
+}
+
+/* Four contiguous 8 KiB CHIP packets at $8000. Bank 0 carries the cold vector
+ * and CBM80; every bank carries a distinct marker at offset $0200, so $8200
+ * and $A200 both reveal the selected bank. */
+static void build_ocean_crt(uint8_t *out) {
+  size_t bank;
+  ocean_header(out);
+  memset(out + 64U, 0, OCEAN_CRT_BYTES - 64U);
+  for (bank = 0U; bank < OCEAN_BANK_COUNT; ++bank) {
+    uint8_t *chip = out + 64U + bank * MAPPER_CHIP_BYTES;
+    memcpy(chip, "CHIP", 4U);
+    put_be32(chip + 4U, (uint32_t)MAPPER_CHIP_BYTES);
+    put_be16(chip + 8U, 0U);
+    put_be16(chip + 10U, (uint16_t)bank);
+    put_be16(chip + 12U, UINT16_C(0x8000));
+    put_be16(chip + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+    out[64U + bank * MAPPER_CHIP_BYTES + 16U + 0x200U] =
+        (uint8_t)(0x40U + bank);
+  }
+  out[64U + 16U + 0U] = 0x09U; /* cold vector -> $8009 */
+  out[64U + 16U + 1U] = 0x80U;
+  out[64U + 16U + 4U] = 0xC3U; /* CBM80 */
+  out[64U + 16U + 5U] = 0xC2U;
+  out[64U + 16U + 6U] = 0xCDU;
+  out[64U + 16U + 7U] = 0x38U;
+  out[64U + 16U + 8U] = 0x30U;
+  out[64U + 16U + 9U] = 0x4CU; /* JMP $8009 */
+  out[64U + 16U + 10U] = 0x09U;
+  out[64U + 16U + 11U] = 0x80U;
+}
+
+/* Every Ocean refusal must name the cause and must never fall through to the
+ * old pair-route string. */
+static int expect_ocean_refusal(const uint8_t *bytes, size_t size,
+                                const char *description) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  return require(error != NULL && strstr(error, "Ocean") != NULL &&
+                     strstr(error, "bank-switched") == NULL,
+                 description);
+}
+
+static int ocean_refusal_count(size_t chips, const char *description) {
+  const size_t size = 64U + chips * MAPPER_CHIP_BYTES;
+  uint8_t *bytes = (uint8_t *)calloc(size, 1U);
+  int ok;
+  if (bytes == NULL) {
+    return require(0, description);
+  }
+  ocean_header(bytes);
+  ok = expect_ocean_refusal(bytes, size, description);
+  free(bytes);
+  return ok;
+}
+
+static int ocean_refusals(void) {
+  uint8_t base[OCEAN_CRT_BYTES];
+  uint8_t scratch[OCEAN_CRT_BYTES + 1U];
+  build_ocean_crt(base);
+  if (!ocean_refusal_count(1U, "TRACER_OCEAN_DECODE") ||
+      !ocean_refusal_count(2U, "TRACER_OCEAN_DECODE") ||
+      !ocean_refusal_count(3U, "TRACER_OCEAN_DECODE") ||
+      !ocean_refusal_count(5U, "TRACER_OCEAN_DECODE") ||
+      !ocean_refusal_count(64U, "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 10U, 0U); /* duplicate bank 0 */
+  if (!expect_ocean_refusal(scratch, sizeof(base), "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  put_be16(scratch + 64U + 3U * MAPPER_CHIP_BYTES + 10U, 4U); /* gap at 3 */
+  if (!expect_ocean_refusal(scratch, sizeof(base), "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 12U, UINT16_C(0xA000));
+  if (!expect_ocean_refusal(scratch, sizeof(base), "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  put_be32(scratch + 64U + MAPPER_CHIP_BYTES + 4U,
+           (uint32_t)(MAPPER_CHIP_BYTES + 1U));
+  if (!expect_ocean_refusal(scratch, sizeof(base), "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  scratch[0x1AU] = 1U; /* non-zero reserved header byte */
+  if (!expect_ocean_refusal(scratch, sizeof(base), "TRACER_OCEAN_DECODE")) {
+    return 0;
+  }
+  memcpy(scratch, base, sizeof(base));
+  return expect_ocean_refusal(scratch, sizeof(base) + 1U,
+                              "TRACER_OCEAN_DECODE");
+}
+
+static int tracer_ocean(void) {
+  uint8_t crt[OCEAN_CRT_BYTES];
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_cartridge_descriptor descriptor = {0};
+  a64_crt_spans spans = {0};
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  const char *error;
+  int passed = 0;
+
+  if (!ocean_refusals()) {
+    return 0;
+  }
+  build_ocean_crt(crt);
+  error = a64_parse_crt(crt, sizeof(crt), &spans);
+  if (!require(error == NULL, "TRACER_OCEAN_DECODE") ||
+      !require(spans.layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1,
+               "TRACER_OCEAN_DECODE") ||
+      !require(spans.bank_count == OCEAN_BANK_COUNT, "TRACER_OCEAN_DECODE") ||
+      !require(spans.romh == NULL, "TRACER_OCEAN_DECODE") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "TRACER_OCEAN_DECODE")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize(system, character);
+  firmware.basic = (a64_firmware_view){system, A64_BASIC_ROM_BYTES};
+  firmware.kernal =
+      (a64_firmware_view){system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "TRACER_OCEAN_BOOT")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  a64_bus_write_cpu(machine, 0xDE00U, 1U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x41U,
+               "TRACER_OCEAN_MIRROR") ||
+      !require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "TRACER_OCEAN_MIRROR")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 3U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x43U,
+               "TRACER_OCEAN_MIRROR") ||
+      !require(a64_bus_read_cpu(machine, 0xA200U) == 0x43U,
+               "TRACER_OCEAN_MIRROR")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x43U,
+               "TRACER_OCEAN_MIRROR") ||
+      !require(a64_bus_read_cpu(machine, 0xA200U) == 0x43U,
+               "TRACER_OCEAN_MIRROR")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int contract(void) {
   static const a64_cartridge_layout existing_layouts[] = {
       A64_CARTRIDGE_LAYOUT_ROML_8K, A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K,
@@ -1223,6 +1406,9 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--tracer-ocean") == 0) {
+    return tracer_ocean() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--banked") == 0) {
     return banked() ? 0 : 1;
   }
@@ -1246,7 +1432,7 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
-                "--tracer|--banked|--latch|--preflight|--zaxxon|--contract|"
-                "--issue-name|--descriptor\n");
+                "--tracer|--tracer-ocean|--banked|--latch|--preflight|"
+                "--zaxxon|--contract|--issue-name|--descriptor\n");
   return 2;
 }
