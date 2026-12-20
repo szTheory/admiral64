@@ -1,0 +1,4 @@
+receipt=platforms
+result=pass
+source_revision=542c9b597c0128637c97f9ec4cb788b6d39ad3fe
+run_id=50576512892

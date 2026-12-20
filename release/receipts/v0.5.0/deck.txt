@@ -1,0 +1,16 @@
+receipt=deck
+result=pass
+firmware=stock
+core_sha256=3c082d6d28aad84100fce8f41433e4951efb3695a238927723c47763304225da
+beacon_crt_sha256=fd7b118424f0def4bff0674dbc65649c176b9a71d41e8fe88537e96bc8667745
+source_revision=542c9b597c0128637c97f9ec4cb788b6d39ad3fe
+candidate_manifest=f7d81fe586d4bcdfffabb8c9d55e4b00c4ce1afdf9979c0c6671044620e6c139
+host=steamdeck
+mode=gaming
+entry=Commodore 64 Games System / Beacon.crt
+launch=pass
+xbox_input=pass
+win_cue=pass
+esde_version=3.5.0
+retroarch_version=1.22.2
+date=2026-12-19

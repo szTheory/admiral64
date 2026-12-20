@@ -1,0 +1,123 @@
+name: Verify published release
+
+# Re-download the latest published release and prove its assets still match
+# their digests and attestation. Drift opens or updates one issue; the next
+# green run closes it. Releases/latest is not used because every release here
+# is a prerelease.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify (default: the newest release)"
+        required: false
+        type: string
+
+concurrency:
+  group: verify-published-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Resolve the release tag and its commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REQUESTED: ${{ inputs.tag }}
+        run: |
+          set -eu
+          if [ -n "$REQUESTED" ]; then
+            tag=$REQUESTED
+          else
+            tag=$(gh release list --repo "$REPO" --limit 1 --json tagName \
+              --jq '.[0].tagName')
+          fi
+          [ -n "$tag" ] || { echo "no release found" >&2; exit 1; }
+          sha=$(gh api "repos/$REPO/git/ref/tags/$tag" --jq '.object.sha')
+          type=$(gh api "repos/$REPO/git/ref/tags/$tag" --jq '.object.type')
+          if [ "$type" = "tag" ]; then
+            sha=$(gh api "repos/$REPO/git/tags/$sha" --jq '.object.sha')
+          fi
+          {
+            printf 'tag=%s\n' "$tag"
+            printf 'sha=%s\n' "$sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify the published assets
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -eu
+          mkdir -p verify
+          gh release download "$TAG" --repo "$REPO" --dir verify --clobber
+          ( cd verify && sha256sum -c SHA256SUMS )
+          archive=$(find verify -name 'admiral64-v*-linux-x86_64.tar.gz' | head -n 1)
+          [ -n "$archive" ] || { echo "no archive in $TAG" >&2; exit 1; }
+          gh attestation verify "$archive" --repo "$REPO"
+          work="$RUNNER_TEMP/bundle"
+          rm -rf "$work"; mkdir -p "$work"
+          tar -xzf "$archive" -C "$work"
+          bundle=$(find "$work" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          ( cd "$bundle" && sha256sum -c SHA256SUMS )
+          printf 'verify-published: ok tag=%s\n' "$TAG"
+
+      - name: Open or update one drift issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          gh label create release-drift --repo "$REPO" \
+            --description "A published release no longer verifies" \
+            --color B60205 2>/dev/null || true
+          title="Release verification failed for ${TAG:-the newest release}"
+          body=$(printf '%s\n' \
+            "The scheduled verification failed." \
+            "" \
+            "- Tag: \`${TAG:-unknown}\`" \
+            "- Run: $RUN" \
+            "" \
+            "Do not replace the published assets. A defect is fixed by a new version.")
+          existing=$(gh issue list --repo "$REPO" --label release-drift \
+            --state open --search "in:title \"$title\"" --json number \
+            --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" \
+              --label release-drift --body "$body"
+          fi
+
+      - name: Close the drift issue after a green run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -eu
+          title="Release verification failed for ${TAG:-the newest release}"
+          existing=$(gh issue list --repo "$REPO" --label release-drift \
+            --state open --search "in:title \"$title\"" --json number \
+            --jq '.[0].number // empty')
+          [ -z "$existing" ] || gh issue close "$existing" --repo "$REPO" \
+            --comment "The scheduled verification is green again."
