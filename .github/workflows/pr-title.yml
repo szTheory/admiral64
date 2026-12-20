@@ -1,0 +1,30 @@
+name: PR title
+
+# Metadata only: no checkout, no build. The title is read from the API so an
+# edit after the check passes cannot slip through.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a Conventional Commits subject
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -eu
+          title=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'
+          if ! printf '%s\n' "$title" | grep -Eq "$pattern"; then
+            printf 'PR title is not a Conventional Commits subject: %s\n' "$title" >&2
+            exit 1
+          fi

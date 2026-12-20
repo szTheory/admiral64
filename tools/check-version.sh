@@ -17,8 +17,11 @@ bad() {
   failed=1
 }
 
-# Archive names, document titles and tags, as FILE:LINE:MATCH.
-named=$(git -C "$root" grep -noIE 'admiral64[- ]v[0-9]+\.[0-9]+\.[0-9]+' -- .) || named=
+# Archive names, document titles and tags, as FILE:LINE:MATCH. A changelog
+# records historical versions by design, and the version tool's self-test
+# carries an example version, so neither is a version site.
+named=$(git -C "$root" grep -noIE 'admiral64[- ]v[0-9]+\.[0-9]+\.[0-9]+' \
+  -- . ':(exclude)CHANGELOG.md' ':(exclude)tools/set-version.sh') || named=
 wrong=$(printf '%s\n' "$named" | awk -v want="v$version" '
   NF && substr($0, length($0) - length(want) + 1) != want')
 [ -z "$wrong" ] || bad "these differ from $version:
@@ -28,6 +31,7 @@ $wrong"
 require() {
   grep -qxF -- "$2" "$root/$1" || bad "$1 lacks the line: $2"
 }
+require version.txt "$version"
 require tools/release/README.md "# admiral64 v$version (experimental prerelease)"
 require tools/release/RIGHTS.md "# Rights review for admiral64 v$version"
 require integrations/libretro/admiral64_adapter.c '  info->library_version = A64_VERSION;'

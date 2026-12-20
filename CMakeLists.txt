@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(admiral64 VERSION 0.5.0 LANGUAGES C)
+# The release version has one source: version.txt. release-please updates it and
+# tools/set-version.sh propagates it to the other enforced sites.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/version.txt" ADMIRAL64_VERSION)
+string(STRIP "${ADMIRAL64_VERSION}" ADMIRAL64_VERSION)
+project(admiral64 VERSION ${ADMIRAL64_VERSION} LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)

@@ -45,6 +45,7 @@ step() {
 
 step public-tree tools/check-public-tree.sh --index
 step version tools/check-version.sh
+step workflows tools/check-workflows.sh
 step shellcheck shellcheck -S warning tools/*.sh
 step cpu-vectors python3 -I tools/extract-65x02-vectors.py --self-test
 step pal tools/check-pal.sh
