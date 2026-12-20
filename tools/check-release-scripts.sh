@@ -533,11 +533,13 @@ case_usage() {
   new_profile
   previous_files
   script="$BUNDLE/$1"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --other "$CONTENT_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --core-dir "$CONTENT_DIR"
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir ''
-  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR"
+  # Each deep row passes exactly six arguments so it clears the arity guard
+  # and reaches its own option guard: an unknown option, a repeated
+  # --core-dir, and an empty --content-dir value.
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir "$CONTENT_DIR" --other "$CORE_INFO_DIR"
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --core-dir "$CONTENT_DIR" --content-dir "$CONTENT_DIR"
+  refuses 2 'Usage:' "$script" --core-dir "$CORE_DIR" --content-dir '' --core-info-dir "$CORE_INFO_DIR"
+  # The arity row still pins the six-argument guard.
   refuses 2 'Usage:' "$script"
 }
 
