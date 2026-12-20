@@ -123,8 +123,39 @@ jobs:
             printf 'evidence_ref=%s\n' "$EVIDENCE_REF"
           } >> "$GITHUB_OUTPUT"
 
-  build:
+  stage:
     needs: resolve
+    if: needs.resolve.outputs.mode == 'frozen'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the frozen archive from the source draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SOURCE_RELEASE_ID: ${{ needs.resolve.outputs.source_release_id }}
+        run: |
+          set -eu
+          mkdir -p frozen
+          gh api "repos/$REPO/releases/$SOURCE_RELEASE_ID" \
+            --jq '.assets[] | "\(.id) \(.name)"' |
+            while read -r id name; do
+              gh api -H "Accept: application/octet-stream" \
+                "repos/$REPO/releases/assets/$id" > "frozen/$name"
+            done
+      - name: Keep the frozen archive for the build job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frozen-archive
+          path: frozen/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [resolve, stage]
+    if: always() && needs.resolve.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -152,21 +183,12 @@ jobs:
           path: ${{ runner.temp }}/docker-layers
           key: builder-layers-${{ hashFiles('source/tools/libretro-builder/Dockerfile', 'source/tools/c64gs/Dockerfile') }}
           restore-keys: builder-layers-
-      - name: Download the frozen archive from the source draft
+      - name: Download the frozen archive from the staging artifact
         if: needs.resolve.outputs.mode == 'frozen'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SOURCE_RELEASE_ID: ${{ needs.resolve.outputs.source_release_id }}
-        run: |
-          set -eu
-          mkdir -p source/dist
-          gh api "repos/$REPO/releases/$SOURCE_RELEASE_ID" \
-            --jq '.assets[] | "\(.id) \(.name)"' |
-            while read -r id name; do
-              gh api -H "Accept: application/octet-stream" \
-                "repos/$REPO/releases/assets/$id" > "source/dist/$name"
-            done
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: frozen-archive
+          path: source/dist
       - name: Build the archive at the tagged revision
         if: needs.resolve.outputs.mode == 'build'
         env:
