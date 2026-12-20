@@ -350,10 +350,11 @@ jobs:
         run: |
           set -eu
           cd assets
+          gh api "repos/$REPO/releases/$ID/assets?per_page=100" \
+            --jq '.[] | "\(.name) \(.digest)"' > "$RUNNER_TEMP/uploaded.txt"
           while IFS= read -r name; do
             [ -n "$name" ] || continue
-            existing=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
-              --jq '.[0].digest // empty')
+            existing=$(awk -v n="$name" '$1 == n { print $2 }' "$RUNNER_TEMP/uploaded.txt")
             if [ -n "$existing" ]; then
               want="sha256:$(sha256sum "$name" | awk '{print $1}')"
               [ "$existing" = "$want" ] ||
@@ -377,15 +378,17 @@ jobs:
         run: |
           set -eu
           cd assets
-          remote=$(gh api "repos/$REPO/releases/$ID" --jq '.assets[].name' | sort)
+          gh api "repos/$REPO/releases/$ID/assets?per_page=100" \
+            --jq '.[] | "\(.name) \(.digest)"' > "$RUNNER_TEMP/remote.txt"
+          remote=$(awk '{ print $1 }' "$RUNNER_TEMP/remote.txt" | sort)
           local_names=$(sort assets.txt)
           [ "$remote" = "$local_names" ] ||
             { printf 'remote assets differ:\n%s\n' "$remote" >&2; exit 1; }
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             want=$(sha256sum "$name" | awk '{print $1}')
-            got=$(gh api "repos/$REPO/releases/$ID/assets?name=$name" \
-              --jq '.[0].digest' | sed 's/^sha256://')
+            got=$(awk -v n="$name" '$1 == n { print $2 }' "$RUNNER_TEMP/remote.txt" |
+              sed 's/^sha256://')
             [ "$want" = "$got" ] ||
               { echo "$name digest is $got, not $want" >&2; exit 1; }
           done < assets.txt
