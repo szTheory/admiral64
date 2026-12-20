@@ -6,6 +6,7 @@
  */
 #include <admiral64/machine.h>
 
+#include "cartridge_classify.h"
 #include "crt_decode.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
@@ -93,7 +94,10 @@ static int tracer(void) {
   if (!require(error == NULL, "TRACER_DECODE_TO_BANK") ||
       !require(spans.layout == A64_CARTRIDGE_LAYOUT_MAGIC_DESK,
                "TRACER_DECODE_TO_BANK") ||
-      !require(spans.bank_count == 3U, "TRACER_DECODE_TO_BANK")) {
+      !require(spans.bank_count == 3U, "TRACER_DECODE_TO_BANK") ||
+      !require(strcmp(a64_classify_crt_bytes(crt, sizeof(crt)), "magic-desk") ==
+                   0,
+               "TRACER_CLASSIFIER_MAGIC_DESK")) {
     goto done;
   }
   a64_cartridge_firmware_initialize(system, character);

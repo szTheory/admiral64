@@ -146,7 +146,8 @@ if(A64_BUILD_LIBRETRO)
         "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
     set_tests_properties(libretro_abi_magic_desk PROPERTIES TIMEOUT 45)
     add_dependencies(libretro_abi_test cartridge_fixtures)
-    add_executable(cartridge_sweep tests/cartridge_sweep.c)
+    add_executable(cartridge_sweep tests/cartridge_sweep.c
+      tests/cartridge_classify.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"
       "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -239,12 +240,24 @@ if(BUILD_TESTING)
 
   # The end-to-end tracer links the extracted decoder directly, so it builds
   # and runs in the cheap preflight without the libretro core.
-  add_executable(native_mapper_test tests/native_mapper.c)
+  add_executable(native_mapper_test tests/native_mapper.c
+    tests/cartridge_classify.c)
   target_compile_options(native_mapper_test PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(native_mapper_test PRIVATE
     admiral64::machine admiral64_crt_decode)
   add_test(NAME native_mapper_tracer COMMAND native_mapper_test --tracer)
   set_tests_properties(native_mapper_tracer PROPERTIES TIMEOUT 10)
+
+  # The differential matrix links the decoder and compiles the sweep's own
+  # classifier source, so the two implementations are compared without either
+  # depending on the libretro core.
+  add_executable(crt_decode_matrix_test tests/crt_decode_matrix.c
+    tests/cartridge_classify.c)
+  target_compile_options(crt_decode_matrix_test PRIVATE
+    -Wall -Wextra -Wpedantic)
+  target_link_libraries(crt_decode_matrix_test PRIVATE admiral64_crt_decode)
+  add_test(NAME crt_decode_matrix COMMAND crt_decode_matrix_test)
+  set_tests_properties(crt_decode_matrix PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)
