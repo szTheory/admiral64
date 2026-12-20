@@ -278,8 +278,11 @@ jobs:
           if [ "$MODE" = "frozen" ] && [ "$REHEARSAL" != "true" ]; then
             id=$SOURCE_RELEASE_ID
             draft_tag=$(gh api "repos/$REPO/releases/$id" --jq '.tag_name')
+            draft_target=$(gh api "repos/$REPO/releases/$id" --jq '.target_commitish')
             [ "$draft_tag" = "$TAG" ] ||
               { echo "the source draft is $draft_tag, not $TAG" >&2; exit 1; }
+            [ "$draft_target" = "$SHA" ] ||
+              { echo "the source draft targets $draft_target, not $SHA" >&2; exit 1; }
             printf 'id=%s\n' "$id" >> "$GITHUB_OUTPUT"
             exit 0
           fi
