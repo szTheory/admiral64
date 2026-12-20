@@ -981,7 +981,15 @@ static a64_status create_boot_candidate(
       a64_machine_destroy(&candidate);
       return A64_RESOURCE_EXHAUSTED;
     }
-    memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);
+    /* Zaxxon carries a 4 KiB ROML view; copy it twice into the 8 KiB machine
+     * buffer so every read path stays in bounds (T-26-07). Every other route
+     * copies its full 8 KiB view once. */
+    if (image->descriptor.roml_size_bytes == UINT16_C(4096)) {
+      memcpy(candidate->bus.roml, image->roml.data, 4096U);
+      memcpy(candidate->bus.roml + 4096U, image->roml.data, 4096U);
+    } else {
+      memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);
+    }
     if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
       candidate->bus.romh = candidate->allocate(candidate->allocator_context,
                                                 A64_ROMH_ROM_BYTES);
@@ -1005,6 +1013,7 @@ static a64_status create_boot_candidate(
     }
     candidate->bus.cartridge_present = 1U;
     candidate->bus.cartridge_layout = image->layout;
+    candidate->bus.cartridge_descriptor = image->descriptor;
     if (image->bank_count != 0U) {
       size_t bank;
       candidate->bus.cartridge_banks = candidate->allocate(
@@ -1773,6 +1782,7 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->bus.cpu_port_ddr = UINT8_C(0x2F);
   machine->bus.cpu_port_data = UINT8_C(0x37);
   machine->bus.cartridge_bank_selected = 0U;
+  machine->bus.cartridge_romh_selected = 0U;
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->cia1.registers[0U] = UINT8_C(0xFF);
   machine->cia1.registers[1U] = UINT8_C(0xFF);

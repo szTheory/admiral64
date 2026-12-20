@@ -783,9 +783,125 @@ done:
   return passed;
 }
 
+/* ---- Banked machine path: descriptor, mirrored ROML, reset ---- */
+
+#define MAPPER_TEST_MAX_BANKS 8U
+
+static void initialize_test_firmware(a64_firmware_set *firmware,
+                                     uint8_t *system, uint8_t *character) {
+  a64_cartridge_firmware_initialize(system, character);
+  firmware->basic = (a64_firmware_view){system, A64_BASIC_ROM_BYTES};
+  firmware->kernal =
+      (a64_firmware_view){system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES};
+  firmware->character =
+      (a64_firmware_view){character, A64_CHARACTER_ROM_BYTES};
+}
+
+/* Distinct first and last byte per bank so a selector change is observable. */
+static void build_bank_bytes(uint8_t banks[][A64_ROML_ROM_BYTES],
+                             a64_rom_view *views, size_t count) {
+  size_t index;
+  for (index = 0U; index < count; ++index) {
+    memset(banks[index], 0, A64_ROML_ROM_BYTES);
+    banks[index][0U] = (uint8_t)(0x40U + index);
+    banks[index][A64_ROML_ROM_BYTES - 1U] = (uint8_t)(0x80U + index);
+    views[index] = (a64_rom_view){banks[index], A64_ROML_ROM_BYTES};
+  }
+}
+
+static int descriptor_fields_match(const a64_cartridge_descriptor *left,
+                                   const a64_cartridge_descriptor *right) {
+  return left->latch_trigger == right->latch_trigger &&
+         left->latch_space == right->latch_space &&
+         left->latch_first == right->latch_first &&
+         left->latch_last == right->latch_last &&
+         left->window == right->window &&
+         left->roml_gate.loram == right->roml_gate.loram &&
+         left->roml_gate.hiram == right->roml_gate.hiram &&
+         left->roml_gate.charen == right->roml_gate.charen &&
+         left->romh_gate.loram == right->romh_gate.loram &&
+         left->romh_gate.hiram == right->romh_gate.hiram &&
+         left->romh_gate.charen == right->romh_gate.charen &&
+         left->exrom == right->exrom && left->game == right->game &&
+         left->roml_size_bytes == right->roml_size_bytes &&
+         left->select == right->select &&
+         left->select_bit == right->select_bit &&
+         left->reset_selectors == right->reset_selectors;
+}
+
+static int banked(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  uint8_t roml[A64_ROML_ROM_BYTES];
+  uint8_t bank_bytes[3][A64_ROML_ROM_BYTES];
+  a64_rom_view banks[3];
+  const a64_cartridge_descriptor dinamic = dinamic_descriptor();
+  a64_firmware_set firmware;
+  a64_firmware_diagnostic diagnostic = {A64_FIRMWARE_ROLE_NONE,
+                                        A64_FIRMWARE_ISSUE_NONE};
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  size_t index;
+  int passed = 0;
+
+  initialize_test_firmware(&firmware, system, character);
+  mapper_roml_initialize(roml, sizeof(roml));
+  build_bank_bytes(bank_bytes, banks, 3U);
+  memcpy(bank_bytes[0], roml, sizeof(roml)); /* boot view and bank 0 agree */
+
+  image = a64_cartridge_image_initialize_banked(
+      A64_CARTRIDGE_LAYOUT_DINAMIC, (a64_rom_view){roml, sizeof(roml)}, banks,
+      3U, &dinamic);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "MAPPER_BANKED_BOOT")) {
+    goto done;
+  }
+  if (!require(descriptor_fields_match(&machine->bus.cartridge_descriptor,
+                                       &dinamic) &&
+                   machine->bus.cartridge_bank_count == 3U &&
+                   machine->bus.cartridge_banks != NULL,
+               "MAPPER_BANKED_DESCRIPTOR")) {
+    goto done;
+  }
+  if (!require(machine->bus.romh == NULL, "MAPPER_BANKED_ROMH_NULL")) {
+    goto done;
+  }
+  /* Reset clears every selector and retains the bank bytes. */
+  machine->bus.cartridge_bank_selected = 2U;
+  machine->bus.cartridge_romh_selected = 1U;
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "MAPPER_BANKED_RESET_RETENTION") ||
+      !require(machine->bus.cartridge_bank_selected == 0U &&
+                   machine->bus.cartridge_romh_selected == 0U,
+               "MAPPER_BANKED_RESET_RETENTION")) {
+    goto done;
+  }
+  for (index = 0U; index < 3U; ++index) {
+    if (!require(machine->bus.cartridge_banks[index * A64_ROML_ROM_BYTES] ==
+                     banks[index].data[0],
+                 "MAPPER_BANKED_RESET_RETENTION")) {
+      goto done;
+    }
+  }
+  if (!banked_allocator_balanced(
+          &firmware, &image,
+          "destroy frees the bank block and ROML with nothing outstanding")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer") == 0) {
     return tracer() ? 0 : 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "--banked") == 0) {
+    return banked() ? 0 : 1;
   }
   if (argc == 2 && strcmp(argv[1], "--contract") == 0) {
     return contract() ? 0 : 1;
@@ -798,6 +914,6 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
-                "--tracer|--contract|--issue-name|--descriptor\n");
+                "--tracer|--banked|--contract|--issue-name|--descriptor\n");
   return 2;
 }
