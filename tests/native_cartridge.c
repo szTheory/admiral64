@@ -6,6 +6,7 @@
 #include "fixtures/cartridge_decode_ocean.h"
 #include "fixtures/cartridge_decode_gs3.h"
 #include "fixtures/cartridge_decode_dinamic.h"
+#include "fixtures/cartridge_decode_zaxxon.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 #include "../integrations/libretro/crt_decode.h"
@@ -32,6 +33,10 @@
 
 #ifndef A64_CARTRIDGE_DECODE_DINAMIC_PRESENT
 #error "capture the pinned VICE 3.9 Dinamic decode table: tests/fixtures/cartridge_decode_dinamic.h lacks A64_CARTRIDGE_DECODE_DINAMIC_PRESENT; re-derive it with tools/capture-cartridge-decode-dinamic.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_ZAXXON_PRESENT
+#error "capture the pinned VICE 3.9 Zaxxon decode table: tests/fixtures/cartridge_decode_zaxxon.h lacks A64_CARTRIDGE_DECODE_ZAXXON_PRESENT; re-derive it with tools/capture-cartridge-decode-zaxxon.sh"
 #endif
 
 #include <stdio.h>
@@ -652,6 +657,80 @@ static int decode_sweep_dinamic(a64_machine *machine, const uint8_t table[32]) {
   return 1;
 }
 
+/* Stable per-row witnesses for the Zaxxon table's own column invariants. */
+static const char *const decode_zaxxon_table_a000_witness[6] = {
+    "DECODE_ZAXXON_TABLE_A000_ROW_0", "DECODE_ZAXXON_TABLE_A000_ROW_1",
+    "DECODE_ZAXXON_TABLE_A000_ROW_2", "DECODE_ZAXXON_TABLE_A000_ROW_3",
+    "DECODE_ZAXXON_TABLE_A000_ROW_4", "DECODE_ZAXXON_TABLE_A000_ROW_5"};
+static const char *const decode_zaxxon_table_select_witness[6] = {
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_0", "DECODE_ZAXXON_TABLE_SELECT_ROW_1",
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_2", "DECODE_ZAXXON_TABLE_SELECT_ROW_3",
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_4", "DECODE_ZAXXON_TABLE_SELECT_ROW_5"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same six rows. The
+ * $A000 column proves the ROMH select; the equal row 1/2 and row 3/4 select
+ * bytes prove the 4 KiB ROML mirror. Row 0 is the no-trigger reset; rows 1 and
+ * 3 select ROMH bank 0 by address bit 12 clear; rows 2 and 4 select bank 1 by
+ * bit 12 set; row 5 reads $A000 with no select read, so the bank stays 1. */
+static int decode_sweep_zaxxon(a64_machine *machine, const uint8_t table[24]) {
+  static const uint8_t romh_a000[6] = {0x50U, 0x50U, 0x51U,
+                                       0x50U, 0x51U, 0x51U};
+  static const uint8_t select_read[6] = {0x00U, 0x09U, 0x09U,
+                                         0x00U, 0x00U, 0x00U};
+  for (unsigned row = 0U; row < 6U; ++row) {
+    if (!require(table[row * 4U + 1U] == romh_a000[row],
+                 decode_zaxxon_table_a000_witness[row]) ||
+        !require(table[row * 4U] == select_read[row],
+                 decode_zaxxon_table_select_witness[row])) {
+      return 0;
+    }
+  }
+  if (!require(table[1U * 4U] == table[2U * 4U],
+               decode_zaxxon_table_select_witness[2]) ||
+      !require(table[3U * 4U] == table[4U * 4U],
+               decode_zaxxon_table_select_witness[4])) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_RESET_ROMH_0") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_ZAXXON_SELECT_0_READ") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_ROMH_0")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x9000U) == 0x09U,
+               "DECODE_ZAXXON_SELECT_1_READ") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+               "DECODE_ZAXXON_ROMH_SELECT")) {
+    return 0;
+  }
+  {
+    const uint8_t low = a64_bus_read_cpu(machine, 0x8000U);
+    const uint8_t high = a64_bus_read_cpu(machine, 0x9000U);
+    if (!require(low == high && low == 0x09U, "DECODE_ZAXXON_MIRROR")) {
+      return 0;
+    }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x8FFFU) == 0x00U,
+               "DECODE_ZAXXON_SELECT_0_READ_LOW") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_ROMH_0_AGAIN")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x9FFFU) == 0x00U,
+               "DECODE_ZAXXON_SELECT_1_READ_LOW") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+               "DECODE_ZAXXON_ROMH_1_AGAIN")) {
+    return 0;
+  }
+  return require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+                 "DECODE_ZAXXON_NO_SELECT");
+}
+
 /* The committed capture is the independent reference: assert its own column
  * invariants first, then drive the machine. The $DE00 column is recorded but
  * never asserted because the latch is write-only and the capture reads open
@@ -905,6 +984,52 @@ static int test_decode(void) {
                                                   &diagnostic) == A64_OK,
                  "the Dinamic image boots for the decode sweep") ||
         !decode_sweep_dinamic(machine, a64_cartridge_decode_dinamic)) {
+      goto done;
+    }
+  }
+
+  {
+    /* The Zaxxon image is a 4 KiB ROML mirrored at $8000-$9FFF plus two 8 KiB
+     * ROMH banks at $A000. The ROML is a static 4 KiB block, never an 8 KiB
+     * view; the machine copies it twice at boot. ROMH bank 0 reads 0x50 and
+     * bank 1 reads 0x51 at $A000. */
+    static uint8_t zaxxon_roml[4096U];
+    static uint8_t zaxxon_banks[2][A64_ROML_ROM_BYTES];
+    a64_rom_view zaxxon_views[2];
+    a64_cartridge_descriptor zaxxon_descriptor;
+    memset(zaxxon_roml, 0, sizeof(zaxxon_roml));
+    zaxxon_roml[0U] = 0x09U;
+    zaxxon_roml[1U] = 0x80U;
+    zaxxon_roml[2U] = 0x09U;
+    zaxxon_roml[3U] = 0x80U;
+    zaxxon_roml[4U] = 0xC3U; /* CBM80 */
+    zaxxon_roml[5U] = 0xC2U;
+    zaxxon_roml[6U] = 0xCDU;
+    zaxxon_roml[7U] = 0x38U;
+    zaxxon_roml[8U] = 0x30U;
+    zaxxon_roml[9U] = 0x4CU; /* JMP $8009 */
+    zaxxon_roml[10U] = 0x09U;
+    zaxxon_roml[11U] = 0x80U;
+    memset(zaxxon_banks[0], 0, A64_ROML_ROM_BYTES);
+    memset(zaxxon_banks[1], 0, A64_ROML_ROM_BYTES);
+    zaxxon_banks[0][0U] = 0x50U;
+    zaxxon_banks[1][0U] = 0x51U;
+    zaxxon_views[0] = (a64_rom_view){zaxxon_banks[0], A64_ROML_ROM_BYTES};
+    zaxxon_views[1] = (a64_rom_view){zaxxon_banks[1], A64_ROML_ROM_BYTES};
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_ZAXXON,
+                                               &zaxxon_descriptor) == 1 &&
+                     zaxxon_descriptor.roml_size_bytes == 4096U,
+                 "the Zaxxon layout has a 4096-byte ROML descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_ZAXXON,
+        (a64_rom_view){zaxxon_roml, sizeof(zaxxon_roml)}, zaxxon_views, 2U,
+        &zaxxon_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Zaxxon image boots for the decode sweep") ||
+        !decode_sweep_zaxxon(machine, a64_cartridge_decode_zaxxon)) {
       goto done;
     }
   }
