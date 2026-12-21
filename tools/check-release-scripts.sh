@@ -1832,9 +1832,11 @@ case_release_please_pr() {
 # A scratch tree of the files the version check reads, then one disagreement.
 case_version() {
   tree=$CASE/tree
-  mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
+  mkdir -p "$tree/tools/release" "$tree/integrations/libretro" \
+    "$tree/release/receipts/v0.5.0"
   for path in version.txt CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
-      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info; do
+      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info \
+      release/receipts/v0.5.0/RELEASE-NOTES.md tools/version.sh; do
     cp "$PROJECT_ROOT/$path" "$tree/$path"
   done
   git init -q "$tree"
@@ -1844,6 +1846,42 @@ case_version() {
   edit "$tree/$1" "$2"
   PROFILE=$tree
   refuses 1 "$3" "$PROJECT_ROOT/tools/check-version.sh" "$tree"
+}
+
+# The version sync excludes the historical receipts, so a later release cannot
+# rewrite a published release's notes. The current version sites are still
+# updated, and a planted copy without the exclusion must rewrite the receipt.
+case_version_receipts() {
+  tree=$CASE/tree
+  old=0.5.0
+  bump=0.6.0
+  next=0.7.0
+  mkdir -p "$tree/tools/release" "$tree/integrations/libretro" \
+    "$tree/release/receipts/v0.5.0"
+  for path in version.txt CMakeLists.txt README.md tools/release/README.md \
+      tools/release/RIGHTS.md integrations/libretro/admiral64_adapter.c \
+      integrations/libretro/admiral64_libretro.info \
+      release/receipts/v0.5.0/RELEASE-NOTES.md \
+      tools/version.sh tools/set-version.sh tools/check-version.sh; do
+    cp "$PROJECT_ROOT/$path" "$tree/$path"
+  done
+  chmod +x "$tree/tools/set-version.sh" "$tree/tools/check-version.sh"
+  git init -q "$tree"
+  git -C "$tree" add .
+  "$tree/tools/set-version.sh" "$bump" > "$CASE/out" 2>&1 ||
+    { cat "$CASE/out"; die 'the copied set-version failed'; }
+  grep -qx "# admiral64 v$old (experimental prerelease)" \
+    "$tree/release/receipts/v0.5.0/RELEASE-NOTES.md" ||
+    die 'the historical receipt was rewritten'
+  grep -qx "# admiral64 v$bump (experimental prerelease)" \
+    "$tree/tools/release/README.md" ||
+    die 'the current version site was not updated'
+  "$tree/tools/check-version.sh" "$tree" > /dev/null ||
+    die 'the bumped tree is refused'
+  edit "$tree/tools/set-version.sh" "s| ':(exclude)release/receipts/'||"
+  "$tree/tools/set-version.sh" "$next" > /dev/null 2>&1 || true
+  grep -q "v$next" "$tree/release/receipts/v0.5.0/RELEASE-NOTES.md" ||
+    die 'the planted no-exclusion copy did not rewrite the receipt'
 }
 
 # A scratch tree of the gate constant, the checker and the checklist, then one
@@ -2492,6 +2530,7 @@ check 'the version check refuses a rights review without its title' \
 check 'the version check refuses a literal core version' \
   case_version integrations/libretro/admiral64_adapter.c \
     "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
+check 'version sync leaves the historical receipts' case_version_receipts
 check 'release-please parses the pr JSON to a number' case_release_please_pr
 check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
