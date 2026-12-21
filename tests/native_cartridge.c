@@ -5,6 +5,7 @@
 #include "fixtures/cartridge_decode_magic_desk.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
+#include "../integrations/libretro/crt_decode.h"
 
 #ifndef A64_CARTRIDGE_DECODE_PRESENT
 #error "capture the pinned VICE 3.9 $01 decode table: tests/fixtures/cartridge_decode.h lacks A64_CARTRIDGE_DECODE_PRESENT"
@@ -1429,6 +1430,247 @@ done:
   return passed;
 }
 
+/* The authored Ocean fixture: four 8 KiB banks selected by a write to $DE00.
+ * Every bank carries the raw marker 0x40 + bank at $8200 and glyphs[bank % 4]
+ * at $8201; the bank-0 routine paints each selected glyph at $0400-$0403. */
+static int test_ocean(const char *crt_path) {
+  static const size_t fixture_bytes = 32896U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0BU, 0x0FU};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_OCEAN fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_OCEAN fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_OCEAN fixture is exactly 32896 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 &&
+                   spans.bank_count == 4U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_OCEAN decodes as four type-1 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_OCEAN layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES}, spans.banks,
+      spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_OCEAN boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 4U,
+               "NATIVE_CARTRIDGE_OCEAN owns four ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_OCEAN reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_OCEAN advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  for (unsigned bank = 0U; bank < 4U; ++bank) {
+    a64_bus_write_cpu(machine, 0xDE00U, (uint8_t)bank);
+    if (!require(a64_bus_read_cpu(machine, 0x8200U) ==
+                     (uint8_t)(0x40U + bank),
+                 "NATIVE_CARTRIDGE_OCEAN bank marker")) {
+      goto done;
+    }
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_OCEAN painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_OCEAN resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_OCEAN reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_OCEAN produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+/* The authored GS3 fixture: 64 8 KiB banks selected by the write address in
+ * $DE00-$DE3F. Every bank carries 0x40 + bank at $8200 and glyphs[bank % 4] at
+ * $8201; the routine paints banks 0, 5, 63 and the post-read-reset bank 0 at
+ * $0400-$0403. The 512 KiB fixture is a heap block, never a stack local. */
+static int test_gs3(const char *crt_path) {
+  static const size_t fixture_bytes = 525376U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0FU, 0x31U};
+  static const uint16_t sampled_banks[3] = {0U, 5U, 63U};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_GS3 fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_GS3 fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_GS3 fixture is exactly 525376 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_GS3 &&
+                   spans.bank_count == 64U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_GS3 decodes as 64 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_GS3 layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES}, spans.banks,
+      spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_GS3 boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 64U,
+               "NATIVE_CARTRIDGE_GS3 owns 64 ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_GS3 reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_GS3 advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  for (size_t index = 0U; index < 3U; ++index) {
+    const uint16_t bank = sampled_banks[index];
+    a64_bus_write_cpu(machine, (uint16_t)(0xDE00U + bank), 0U);
+    if (!require(a64_bus_read_cpu(machine, 0x8200U) ==
+                     (uint8_t)(0x40U + bank),
+                 "NATIVE_CARTRIDGE_GS3 bank marker")) {
+      goto done;
+    }
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_GS3 painted glyph column")) {
+      goto done;
+    }
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x7FU,
+               "NATIVE_CARTRIDGE_GS3 bank 63 marker before the read reset")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_GS3 read reset returns to bank 0")) {
+    goto done;
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_GS3 resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_GS3 reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_GS3 produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
   return left->halted == right->halted && left->opcode == right->opcode &&
          left->address == right->address &&
@@ -1558,6 +1800,12 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--magic-desk") == 0) {
     return test_magic_desk(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--ocean") == 0) {
+    return test_ocean(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--gs3") == 0) {
+    return test_gs3(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

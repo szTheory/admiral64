@@ -26,6 +26,8 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k-single.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ultimax.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-magic-desk.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ocean.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-gs3.crt"
     DESTINATION "${A64_CARTRIDGE_FIXTURES_DIR}")
   add_custom_target(cartridge_fixtures)
   if(NOT WIN32)
@@ -217,7 +219,8 @@ if(BUILD_TESTING)
   set_tests_properties(cpu_undocumented PROPERTIES TIMEOUT 10)
 
   add_executable(native_cartridge_test tests/native_cartridge.c)
-  target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
+  target_link_libraries(native_cartridge_test PRIVATE
+    admiral64::machine admiral64_crt_decode)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
   set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
   add_test(NAME native_cartridge_halt COMMAND native_cartridge_test --halt)
@@ -239,6 +242,14 @@ if(BUILD_TESTING)
     COMMAND native_cartridge_test --magic-desk
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
   set_tests_properties(native_cartridge_magic_desk PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_ocean
+    COMMAND native_cartridge_test --ocean
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ocean.crt")
+  set_tests_properties(native_cartridge_ocean PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_gs3
+    COMMAND native_cartridge_test --gs3
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
+  set_tests_properties(native_cartridge_gs3 PROPERTIES TIMEOUT 10)
 
   # The end-to-end tracer links the extracted decoder directly, so it builds
   # and runs in the cheap preflight without the libretro core.
