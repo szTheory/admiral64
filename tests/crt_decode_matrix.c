@@ -127,6 +127,19 @@ static void crt_set_chip_load(crt_builder *builder, size_t offset,
   put_be16(builder->bytes + offset + 12U, value);
 }
 
+/* A signature knob for the CHIP packet at OFFSET, so a broken packet header
+ * can be authored without rewriting the whole case. */
+static void crt_set_chip_signature(crt_builder *builder, size_t offset,
+                                   const char *signature) {
+  memcpy(builder->bytes + offset, signature, 4U);
+}
+
+/* An image-size knob for the CHIP packet at OFFSET. */
+static void crt_set_chip_image_size(crt_builder *builder, size_t offset,
+                                    uint16_t value) {
+  put_be16(builder->bytes + offset + 14U, value);
+}
+
 /* A hardware-type knob for the header's type field. */
 static void crt_set_hardware_type(crt_builder *builder, uint16_t value) {
   put_be16(builder->bytes + 0x16U, value);
@@ -902,6 +915,42 @@ int main(void) {
   build_zaxxon(&builder, 0U, 0U);
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("zaxxon-trailing-byte", builder.bytes, builder.size);
+
+  /* Each ROMH packet field has its own named witness. Mutating the second
+   * ROMH packet leaves the first one valid, so the parser reaches the guard
+   * under test instead of an earlier ROML or first-ROMH refusal. */
+  {
+    const size_t romh_second = MATRIX_HEADER_BYTES +
+                               (MATRIX_CHIP_HEADER_BYTES + 4096U) +
+                               MATRIX_CHIP_PACKET_BYTES;
+    build_zaxxon(&builder, 0U, 0U);
+    crt_set_chip_signature(&builder, romh_second, "XHIP");
+    passed &= matrix_case_reason("zaxxon-romh-signature", builder.bytes,
+                                 builder.size,
+                                 "Zaxxon ROMH ROM CHIP packet is missing");
+    build_zaxxon(&builder, 0U, 0U);
+    crt_set_chip_declared_size(&builder, romh_second,
+                               (uint32_t)MATRIX_CHIP_PACKET_BYTES + 1U);
+    passed &= matrix_case_reason(
+        "zaxxon-romh-declared-size", builder.bytes, builder.size,
+        "Zaxxon ROMH ROM CHIP packet must declare 8192 bytes");
+    build_zaxxon(&builder, 0U, 0U);
+    crt_set_chip_rom_type(&builder, romh_second, UINT16_C(1));
+    passed &= matrix_case_reason(
+        "zaxxon-romh-rom-type", builder.bytes, builder.size,
+        "Zaxxon ROMH ROM CHIP packet must use ROM type");
+    build_zaxxon(&builder, 0U, 0U);
+    crt_set_chip_load(&builder, romh_second, UINT16_C(0x9000));
+    passed &= matrix_case_reason(
+        "zaxxon-romh-load", builder.bytes, builder.size,
+        "Zaxxon ROMH ROM CHIP packet must load at $A000");
+    build_zaxxon(&builder, 0U, 0U);
+    crt_set_chip_image_size(&builder, romh_second,
+                            (uint16_t)(A64_ROML_ROM_BYTES - 1U));
+    passed &= matrix_case_reason(
+        "zaxxon-romh-image-size", builder.bytes, builder.size,
+        "Zaxxon ROMH ROM CHIP packet must hold 8192 bytes");
+  }
 
   /* Exact-size truncation boundaries. The full lengths decode; every shorter
    * length is refused. matrix_case_exact copies the first SIZE bytes into an
