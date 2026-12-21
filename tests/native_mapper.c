@@ -865,6 +865,269 @@ done:
   return passed;
 }
 
+/* ---- Zaxxon type 18 end-to-end tracer ---- */
+
+#define ZAXXON_ROML_BYTES 4096U
+#define ZAXXON_ROML_PACKET (16U + ZAXXON_ROML_BYTES)
+#define ZAXXON_CRT_BYTES \
+  (64U + ZAXXON_ROML_PACKET + 2U * MAPPER_CHIP_BYTES)
+
+/* The authored image is 20592 bytes; a static block keeps it off the stack. */
+static uint8_t zaxxon_crt[ZAXXON_CRT_BYTES];
+
+/* A 64-byte type-18 header with the retail (0,0) pair. The Zaxxon parser must
+ * ignore the pair and derive the layout from the hardware type. */
+static void zaxxon_header(uint8_t *out) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R', 'T',
+                                        'R', 'I', 'D', 'G', 'E', ' ', ' ', ' '};
+  memset(out, 0, 64U);
+  memcpy(out, signature, sizeof(signature));
+  put_be32(out + 0x10U, 64U);
+  put_be16(out + 0x14U, UINT16_C(0x0100));
+  put_be16(out + 0x16U, 18U);
+  out[0x18U] = 0U; /* EXROM low */
+  out[0x19U] = 0U; /* GAME low */
+}
+
+/* One 4 KiB ROML CHIP at $8000 (bank 0) and two 8 KiB ROMH CHIPs at $A000
+ * (banks 0 and 1). The ROML carries the cold vector and CBM80; each ROMH bank
+ * carries a distinct first byte and a distinct marker at $A200. */
+static void build_zaxxon_crt(uint8_t *out) {
+  uint8_t *roml;
+  uint8_t *romh0;
+  uint8_t *romh1;
+  zaxxon_header(out);
+  memset(out + 64U, 0, ZAXXON_CRT_BYTES - 64U);
+  roml = out + 64U;
+  romh0 = out + 64U + ZAXXON_ROML_PACKET;
+  romh1 = romh0 + MAPPER_CHIP_BYTES;
+  memcpy(roml, "CHIP", 4U);
+  put_be32(roml + 4U, (uint32_t)ZAXXON_ROML_PACKET);
+  put_be16(roml + 8U, 0U);
+  put_be16(roml + 10U, 0U);
+  put_be16(roml + 12U, UINT16_C(0x8000));
+  put_be16(roml + 14U, (uint16_t)ZAXXON_ROML_BYTES);
+  roml[16U + 0U] = 0x09U; /* cold vector -> $8009 */
+  roml[16U + 1U] = 0x80U;
+  roml[16U + 4U] = 0xC3U; /* CBM80 */
+  roml[16U + 5U] = 0xC2U;
+  roml[16U + 6U] = 0xCDU;
+  roml[16U + 7U] = 0x38U;
+  roml[16U + 8U] = 0x30U;
+  roml[16U + 9U] = 0x4CU; /* JMP $8009 */
+  roml[16U + 10U] = 0x09U;
+  roml[16U + 11U] = 0x80U;
+  memcpy(romh0, "CHIP", 4U);
+  put_be32(romh0 + 4U, (uint32_t)MAPPER_CHIP_BYTES);
+  put_be16(romh0 + 8U, 0U);
+  put_be16(romh0 + 10U, 0U);
+  put_be16(romh0 + 12U, UINT16_C(0xA000));
+  put_be16(romh0 + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+  romh0[16U] = 0x50U;
+  romh0[16U + 0x200U] = 0x40U;
+  memcpy(romh1, "CHIP", 4U);
+  put_be32(romh1 + 4U, (uint32_t)MAPPER_CHIP_BYTES);
+  put_be16(romh1 + 8U, 0U);
+  put_be16(romh1 + 10U, 1U);
+  put_be16(romh1 + 12U, UINT16_C(0xA000));
+  put_be16(romh1 + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+  romh1[16U] = 0x51U;
+  romh1[16U + 0x200U] = 0x41U;
+}
+
+/* Every Zaxxon refusal must name the cause and must never fall through to the
+ * old pair-route string. */
+static int expect_zaxxon_refusal(const uint8_t *bytes, size_t size,
+                                 const char *description) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  return require(error != NULL && strstr(error, "Zaxxon") != NULL &&
+                     strstr(error, "bank-switched") == NULL,
+                 description);
+}
+
+/* A truncation case reads an exactly-sized heap copy so a sanitizer sees any
+ * over-read; size 0 still gets a one-byte allocation. */
+static int zaxxon_size_case(size_t size, const char *description) {
+  uint8_t *bytes = (uint8_t *)malloc(size == 0U ? 1U : size);
+  int ok;
+  if (bytes == NULL) {
+    return require(0, description);
+  }
+  memset(bytes, 0, size == 0U ? 1U : size);
+  memcpy(bytes, zaxxon_crt,
+         size < ZAXXON_CRT_BYTES ? size : ZAXXON_CRT_BYTES);
+  if (size == ZAXXON_CRT_BYTES) {
+    a64_crt_spans spans = {0};
+    ok = require(a64_parse_crt(bytes, size, &spans) == NULL, description);
+  } else if (size < 64U) {
+    a64_crt_spans spans = {0};
+    const char *error = a64_parse_crt(bytes, size, &spans);
+    ok = require(error != NULL && strcmp(error, "header is truncated") == 0,
+                 description);
+  } else {
+    ok = expect_zaxxon_refusal(bytes, size, description);
+  }
+  free(bytes);
+  return ok;
+}
+
+static int zaxxon_refusals(void) {
+  uint8_t *scratch = (uint8_t *)malloc(ZAXXON_CRT_BYTES + 1U);
+  int ok = 0;
+  if (scratch == NULL) {
+    return require(0, "TRACER_ZAXXON_REFUSAL");
+  }
+  build_zaxxon_crt(zaxxon_crt);
+  /* The out-of-scope 8 KiB ROML variant: first CHIP declares 8208 / image 8192. */
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be32(scratch + 64U + 4U, (uint32_t)MAPPER_CHIP_BYTES);
+  put_be16(scratch + 64U + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be16(scratch + 64U + 12U, UINT16_C(0xA000)); /* wrong ROML load */
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be32(scratch + 64U + 4U, (uint32_t)(ZAXXON_ROML_PACKET + 1U));
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be16(scratch + 64U + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be16(scratch + 64U + 10U, 1U); /* first-chip bank 1 */
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be16(scratch + 64U + ZAXXON_ROML_PACKET + MAPPER_CHIP_BYTES + 10U,
+           2U); /* 0/2 ROMH pair */
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  put_be16(scratch + 64U + ZAXXON_ROML_PACKET + MAPPER_CHIP_BYTES + 10U,
+           0U); /* duplicate ROMH bank 0 */
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  scratch[0x1AU] = 1U; /* non-zero reserved header byte */
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, zaxxon_crt, ZAXXON_CRT_BYTES);
+  scratch[ZAXXON_CRT_BYTES] = 0U;
+  if (!expect_zaxxon_refusal(scratch, ZAXXON_CRT_BYTES + 1U,
+                             "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  if (!zaxxon_size_case(0U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(1U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(63U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(64U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(79U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(80U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(20591U, "TRACER_ZAXXON_REFUSAL") ||
+      !zaxxon_size_case(ZAXXON_CRT_BYTES, "TRACER_ZAXXON_REFUSAL")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  free(scratch);
+  return ok;
+}
+
+static int tracer_zaxxon(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_cartridge_descriptor descriptor = {0};
+  a64_crt_spans spans = {0};
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  const char *error;
+  uint8_t roml_byte;
+  int passed = 0;
+
+  if (!zaxxon_refusals()) {
+    return 0;
+  }
+  build_zaxxon_crt(zaxxon_crt);
+  error = a64_parse_crt(zaxxon_crt, sizeof(zaxxon_crt), &spans);
+  if (!require(error == NULL, "TRACER_ZAXXON_DECODE") ||
+      !require(spans.layout == A64_CARTRIDGE_LAYOUT_ZAXXON,
+               "TRACER_ZAXXON_DECODE") ||
+      !require(spans.bank_count == 2U, "TRACER_ZAXXON_DECODE") ||
+      !require(spans.romh == NULL, "TRACER_ZAXXON_DECODE") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "TRACER_ZAXXON_DECODE") ||
+      !require(descriptor.roml_size_bytes == ZAXXON_ROML_BYTES,
+               "TRACER_ZAXXON_DECODE")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize(system, character);
+  firmware.basic = (a64_firmware_view){system, A64_BASIC_ROM_BYTES};
+  firmware.kernal =
+      (a64_firmware_view){system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "TRACER_ZAXXON_BOOT")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  roml_byte = a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(machine->bus.cartridge_romh_selected == 0U,
+               "TRACER_ZAXXON_SELECT") ||
+      !require(a64_bus_read_cpu(machine, 0x9000U) == roml_byte,
+               "TRACER_ZAXXON_MIRROR") ||
+      !require(machine->bus.cartridge_romh_selected == 1U,
+               "TRACER_ZAXXON_SELECT") ||
+      !require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "TRACER_ZAXXON_SELECT")) {
+    goto done;
+  }
+  /* A gated read ($01 = $30) does not select. */
+  a64_bus_write_cpu(machine, 0x0001U, 0x30U);
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(machine->bus.cartridge_romh_selected == 1U,
+               "TRACER_ZAXXON_SELECT")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  (void)a64_bus_read_cpu(machine, 0x8FFFU); /* bit 12 clear -> bank 0 */
+  if (!require(machine->bus.cartridge_romh_selected == 0U,
+               "TRACER_ZAXXON_SELECT") ||
+      !require(a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "TRACER_ZAXXON_SELECT")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int descriptor_fields_match(const a64_cartridge_descriptor *left,
                                    const a64_cartridge_descriptor *right);
 
@@ -1959,6 +2222,9 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer-dinamic") == 0) {
     return tracer_dinamic() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--tracer-zaxxon") == 0) {
+    return tracer_zaxxon() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--banked") == 0) {
     return banked() ? 0 : 1;
   }
@@ -1983,7 +2249,7 @@ int main(int argc, char **argv) {
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
                 "--tracer|--tracer-ocean|--tracer-gs3|--tracer-dinamic|"
-                "--banked|--latch|"
+                "--tracer-zaxxon|--banked|--latch|"
                 "--preflight|--zaxxon|--contract|--issue-name|--descriptor\n");
   return 2;
 }

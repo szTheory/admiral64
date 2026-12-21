@@ -14,6 +14,11 @@
   (A64_LIBRETRO_CRT_HEADER_BYTES +                         \
    A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
 #define A64_LIBRETRO_CRT_DINAMIC_BANK_COUNT 16U
+#define A64_LIBRETRO_CRT_ZAXXON_ROML_BYTES 4096U
+#define A64_LIBRETRO_CRT_ZAXXON_BYTES                                    \
+  (A64_LIBRETRO_CRT_HEADER_BYTES +                                       \
+   A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_LIBRETRO_CRT_ZAXXON_ROML_BYTES + \
+   2U * (A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 
 static uint16_t a64_read_be16(const uint8_t *bytes) {
   return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
@@ -466,6 +471,102 @@ static const char *a64_parse_crt_dinamic(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* Zaxxon: hardware type 18 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The project accepts exactly one 4 KiB ROML ROM CHIP
+ * at $8000 (bank 0) plus two 8 KiB ROMH ROM CHIPs at $A000 (banks 0 and 1).
+ * VICE itself accepts a 4 KiB or an 8 KiB first chip, so the exact 4 KiB plus
+ * two 8 KiB policy is a deliberate stricter acceptance boundary; the 8 KiB
+ * ROML variant is refused by name. Bank 0 legitimately appears in both arrays,
+ * so the ROMH uniqueness set is separate from the ROML bank check. */
+static const char *a64_parse_crt_zaxxon(const uint8_t *data, size_t size,
+                                        a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const size_t roml_packet =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_LIBRETRO_CRT_ZAXXON_ROML_BYTES;
+  const size_t romh_packet =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  const size_t romh_first = header + roml_packet;
+  const size_t romh_second = romh_first + romh_packet;
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t index;
+
+  if (size < header) {
+    return "Zaxxon cartridge is truncated";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Zaxxon reserved header bytes must be zero";
+  }
+  /* Read the first CHIP header only once the 16-byte header is present, so a
+   * 64-79-byte image never reads past the file. */
+  if (size < header + chip_header) {
+    return "Zaxxon cartridge is truncated";
+  }
+  if (memcmp(data + header, chip_signature, sizeof(chip_signature)) != 0) {
+    return "Zaxxon ROML ROM CHIP packet is missing";
+  }
+  {
+    const uint32_t roml_declared = a64_read_be32(data + header + 4U);
+    if (roml_declared == (uint32_t)romh_packet) {
+      return "Zaxxon 8 KiB ROML variant is not supported";
+    }
+    if (roml_declared != (uint32_t)roml_packet) {
+      return "Zaxxon ROML ROM CHIP packet must declare 4096 bytes";
+    }
+  }
+  if (size != A64_LIBRETRO_CRT_ZAXXON_BYTES) {
+    return "expected Zaxxon ROM CHIP packets and no trailing data";
+  }
+  if (a64_read_be16(data + header + 8U) != 0U) {
+    return "Zaxxon ROML ROM CHIP packet must use ROM type";
+  }
+  if (a64_read_be16(data + header + 10U) != 0U) {
+    return "Zaxxon ROML ROM CHIP bank must be 0";
+  }
+  if (a64_read_be16(data + header + 12U) != UINT16_C(0x8000)) {
+    return "Zaxxon ROML ROM CHIP packet must load at $8000";
+  }
+  if ((size_t)a64_read_be16(data + header + 14U) !=
+      A64_LIBRETRO_CRT_ZAXXON_ROML_BYTES) {
+    return "Zaxxon ROML ROM CHIP packet must hold 4096 bytes";
+  }
+  memset(seen, 0, sizeof(seen));
+  for (index = 0U; index < 2U; ++index) {
+    const size_t offset = index == 0U ? romh_first : romh_second;
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "Zaxxon ROMH ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != (uint32_t)romh_packet) {
+      return "Zaxxon ROMH ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "Zaxxon ROMH ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    if (bank > 1U) {
+      return "Zaxxon ROMH ROM CHIP bank must be 0 or 1";
+    }
+    if (seen[bank] != 0U) {
+      return "Zaxxon ROMH ROM CHIP bank appears more than once";
+    }
+    if (a64_read_be16(data + offset + 12U) != UINT16_C(0xA000)) {
+      return "Zaxxon ROMH ROM CHIP packet must load at $A000";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES) {
+      return "Zaxxon ROMH ROM CHIP packet must hold 8192 bytes";
+    }
+    seen[bank] = 1U;
+    out->banks[bank] =
+        (a64_rom_view){data + offset + chip_header, A64_ROML_ROM_BYTES};
+  }
+  out->roml = data + header + chip_header;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_ZAXXON;
+  out->bank_count = 2U;
+  return NULL;
+}
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -727,6 +828,10 @@ const char *a64_parse_crt(const uint8_t *data, size_t size,
    * 17, so the type must select the layout before the pair read. */
   if (a64_read_be16(data + 0x16U) == 17U) {
     return a64_parse_crt_dinamic(data, size, out);
+  }
+  /* Zaxxon images declare (0,0), but VICE ignores the pair for type 18. */
+  if (a64_read_be16(data + 0x16U) == 18U) {
+    return a64_parse_crt_zaxxon(data, size, out);
   }
   exrom = data[0x18U];
   game = data[0x19U];
