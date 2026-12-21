@@ -1218,6 +1218,8 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-16k-single.crt",
                                         "fixtures/normal-magic-desk.crt",
                                         "fixtures/normal-ultimax.crt",
+                                        "fixtures/normal-ocean.crt",
+                                        "fixtures/normal-gs3.crt",
                                         "fixtures/ultimax-malformed.crt",
                                         "fixtures/ultimax-type19.crt",
                                         "fixtures/normal-type5.crt",
@@ -1234,6 +1236,8 @@ static int self_test(const char *core_path) {
                                         "fixtures-again/normal-16k-single.crt",
                                         "fixtures-again/normal-magic-desk.crt",
                                         "fixtures-again/normal-ultimax.crt",
+                                        "fixtures-again/normal-ocean.crt",
+                                        "fixtures-again/normal-gs3.crt",
                                         "fixtures",
                                         "fixtures-again",
                                         "planted/results.tsv",
@@ -1260,20 +1264,22 @@ static int self_test(const char *core_path) {
   }
   (void)snprintf(path, sizeof(path), "%s/c64gs", directory);
   a64_cartridge_firmware_initialize_text(system, character);
-  const int passed =
+  int passed =
       mkdir(path, 0700) == 0 &&
       write_file(path, "390852-01.u4", system, sizeof(system)) &&
       write_file(path, "901225-01.u5", character, sizeof(character)) &&
       self_test_cases(core_path, directory);
+  int cleanup_ok = 1;
   for (size_t i = 0U; i < ARRAY_LENGTH(case_names); ++i) {
     (void)snprintf(path, sizeof(path), "%s/%s", directory, case_names[i]);
-    (void)remove(path);
+    cleanup_ok &= remove(path) == 0;
   }
   for (size_t i = 0U; i < ARRAY_LENGTH(created); ++i) {
     (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
-    (void)remove(path);
+    cleanup_ok &= remove(path) == 0;
   }
-  (void)remove(directory);
+  cleanup_ok &= remove(directory) == 0;
+  passed &= expect(cleanup_ok, "the scratch directory is removed completely");
   (void)printf("cartridge_sweep self-test: %s\n", passed ? "passed" : "failed");
   return passed ? 0 : 1;
 }
