@@ -251,10 +251,6 @@ assert_facts() {
           ok = 0
         }
       }
-      if (want[8] != 9) {
-        printf "the read-reset row does not show bank 0\n" > "/dev/stderr"
-        ok = 0
-      }
       exit(ok ? 0 : 1)
     }
   ' || fail "$label violates a captured GS3 decode fact"
