@@ -16,9 +16,11 @@ the authored probe bytes and this record are committed.
   `ad178dbe4d48cd6a317737a8e0e7e662f7e33d32`, staged by
   `tools/check-open-inputs.sh --stage` and mapped to the VICE names
   `basic-901226-01.bin`, `kernal-390852-01.bin` and `chargen-901225-01.bin`
-  under `$HOME/.local/share/vice/C64/`. Zaxxon boots through the normal 16K
-  path, so BASIC and KERNAL are live; the character ROM is staged so the probe
-  can prove CHAREN never selects it.
+  under `$HOME/.local/share/vice/C64/`. The VICE machine model loads the BASIC
+  and KERNAL firmware files, but the type-18 cartridge maps ROMH over
+  `$A000-$BFFF` in the 16K game config, so BASIC is not visible while the cart
+  is active. The character ROM is staged so the probe can prove CHAREN never
+  selects it.
 - Route: a hardware type 18 `-cartcrt` image. Command shape, one VICE at a time:
 
       timeout -k 5s 120s xvfb-run -a -s '-screen 0 1024x768x24' \
