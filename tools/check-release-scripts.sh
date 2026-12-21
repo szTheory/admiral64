@@ -1102,7 +1102,7 @@ case_ci_required_planted() {
     new-job)
       printf '\n  planted-job:\n    runs-on: ubuntu-latest\n' >> "$planted" ;;
     dropped)
-      edit "$planted" 's/^\(    needs: .*\), pal-native\]$/\1]/' ;;
+      edit "$planted" 's/^\(    needs: .*\), pal-native\(, .*\)\]$/\1\2]/' ;;
     no-needs)
       edit "$planted" '/^    needs: /d' ;;
     no-gate)
@@ -1124,12 +1124,13 @@ case_ci_required_block_list() {
   refuses 1 'job two is missing' "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
 }
 
-# The real workflow gates libfuturo and speed before pal-native, and every job
-# stays wired: the exact needs order, the fingerprint control, both speed
-# scripts, and pal-native last so a job appended after it is caught.
+# The real workflow gates libfuturo and speed before pal-native, keeps the
+# mapper gates wired after pal-native, and every job stays wired: the exact
+# needs order, the fingerprint control, both speed scripts, and pal-native
+# last so a job appended after it is caught.
 case_ci_needs_order() {
   workflow="$PROJECT_ROOT/.github/workflows/public-history.yml"
-  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]'
+  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native, mapper-gates]'
   grep -qxF -- "$need" "$workflow" ||
     die 'the ci-required needs list is not the expected order'
   last_job=$(grep -E '^  [A-Za-z_][A-Za-z0-9_-]*:$' "$workflow" |
@@ -1151,6 +1152,16 @@ case_ci_needs_order() {
        inside' "$workflow" |
     grep -qF -- 'tools/check-speed-mutant.sh' ||
     die 'the speed job does not run tools/check-speed-mutant.sh'
+  awk '/^  mapper-gates:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-asan.sh' ||
+    die 'the mapper-gates job does not run tools/check-asan.sh'
+  awk '/^  mapper-gates:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-mapper-mutant.sh' ||
+    die 'the mapper-gates job does not run tools/check-mapper-mutant.sh'
 }
 
 case_promotion_blank_form() {
