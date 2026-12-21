@@ -1803,6 +1803,32 @@ line_of() {
   grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
 }
 
+# The release-please pr output is a JSON object string in v5, so the helper
+# parses .number and the workflow checker refuses a raw pass, a dropped guard or
+# a helper invocation before the helper scripts are checked out.
+case_release_please_pr() {
+  mkdir "$CASE/profile"
+  PROFILE=$CASE/profile
+  out=$("$PROJECT_ROOT/tools/release-please-pr.sh" \
+    '{"number":42,"title":"chore(main): release 0.6.0"}') ||
+    die 'the helper refused a good pr JSON'
+  [ "$out" = 42 ] || die "the helper printed $out, wanted 42"
+  for json in '{}' '{"number":"abc"}' '{"number":42.5}' 'not json'; do
+    refuses 1 'no numeric .number in the pr JSON' \
+      "$PROJECT_ROOT/tools/release-please-pr.sh" "$json"
+  done
+  cp "$PROJECT_ROOT/.github/workflows/release-please.yml" "$CASE/workflow.yml"
+  edit "$CASE/workflow.yml" '/^      prs_created:/d'
+  refuses 1 'outputs no prs_created' \
+    "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow.yml"
+  cp "$PROJECT_ROOT/.github/workflows/release-please.yml" \
+    "$CASE/workflow-nocheckout.yml"
+  edit "$CASE/workflow-nocheckout.yml" \
+    '/- name: Check out the helper scripts/,/persist-credentials: false/d'
+  refuses 1 'invokes the helper before any actions/checkout' \
+    "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow-nocheckout.yml"
+}
+
 # A scratch tree of the files the version check reads, then one disagreement.
 case_version() {
   tree=$CASE/tree
@@ -2466,6 +2492,7 @@ check 'the version check refuses a rights review without its title' \
 check 'the version check refuses a literal core version' \
   case_version integrations/libretro/admiral64_adapter.c \
     "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
+check 'release-please parses the pr JSON to a number' case_release_please_pr
 check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist

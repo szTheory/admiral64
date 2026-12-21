@@ -5,7 +5,9 @@ name: Release please
 # and its client ID and private key are stored. This workflow stays
 # dispatch-only until the next milestone's first real feat: a run at the 0.5.0
 # baseline would propose 0.6.0 because the landing merge commit is a feat after
-# the v0.5.0 tag. Use dry_run=true to prove the wiring.
+# the v0.5.0 tag. Use dry_run=true to prove the wiring. In v5 the `pr` output is
+# a JSON object string, so the sync job parses `.number` with
+# tools/release-please-pr.sh and never splices the JSON into a gh command.
 
 on:
   workflow_dispatch:
@@ -35,6 +37,7 @@ jobs:
       issues: write
     outputs:
       pr: ${{ steps.release.outputs.pr }}
+      prs_created: ${{ steps.release.outputs.prs_created }}
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       sha: ${{ steps.release.outputs.sha }}
@@ -81,7 +84,7 @@ jobs:
 
   sync:
     needs: release-please
-    if: needs.release-please.outputs.pr != ''
+    if: needs.release-please.outputs.prs_created == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -97,21 +100,27 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+      - name: Check out the helper scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Read the release PR branch and version
         id: pr
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR: ${{ needs.release-please.outputs.pr }}
+          PR_JSON: ${{ needs.release-please.outputs.pr }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          branch=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
-          title=$(gh pr view "$PR" --repo "$REPO" --json title --jq .title)
+          number=$(tools/release-please-pr.sh "$PR_JSON")
+          branch=$(gh pr view "$number" --repo "$REPO" --json headRefName --jq .headRefName)
+          title=$(gh pr view "$number" --repo "$REPO" --json title --jq .title)
           version=$(printf '%s\n' "$title" |
             sed -n 's/^chore(main): release \([0-9][0-9.]*\)$/\1/p')
-          [ -n "$branch" ] || { echo "no branch for PR $PR" >&2; exit 1; }
+          [ -n "$branch" ] || { echo "no branch for PR $number" >&2; exit 1; }
           [ -n "$version" ] || { echo "cannot read a version from: $title" >&2; exit 1; }
           {
+            printf 'number=%s\n' "$number"
             printf 'branch=%s\n' "$branch"
             printf 'version=%s\n' "$version"
           } >> "$GITHUB_OUTPUT"
@@ -136,6 +145,6 @@ jobs:
       - name: Arm the release PR to merge itself
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR: ${{ needs.release-please.outputs.pr }}
+          PR: ${{ steps.pr.outputs.number }}
           REPO: ${{ github.repository }}
         run: gh pr merge "$PR" --repo "$REPO" --auto --squash
