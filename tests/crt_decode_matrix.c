@@ -235,6 +235,47 @@ static void build_gs3(crt_builder *builder, uint8_t exrom, uint8_t game) {
   build_gs3_banks(builder, banks, A64_CARTRIDGE_MAX_BANKS, exrom, game);
 }
 
+/* Dinamic: one 8 KiB packet per declared bank, in the given packet order, at
+ * $8000. The accepted shape is exactly 16 contiguous banks 0..15. */
+static void build_dinamic_banks(crt_builder *builder, const uint16_t *banks,
+                                size_t count, uint8_t exrom, uint8_t game) {
+  size_t index;
+  crt_reset(builder);
+  crt_set_header(builder, 17U, exrom, game);
+  for (index = 0U; index < count; ++index) {
+    crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, banks[index],
+                 UINT16_C(0x8000), (uint16_t)A64_ROML_ROM_BYTES,
+                 A64_ROML_ROM_BYTES, (uint8_t)(0x10U + banks[index]));
+  }
+  crt_stamp_boot(builder);
+}
+
+/* Dinamic with the accepted 16 contiguous banks 0..15. */
+static void build_dinamic(crt_builder *builder, uint8_t exrom, uint8_t game) {
+  uint16_t banks[16];
+  size_t index;
+  for (index = 0U; index < 16U; ++index) {
+    banks[index] = (uint16_t)index;
+  }
+  build_dinamic_banks(builder, banks, 16U, exrom, game);
+}
+
+/* Zaxxon: one 4 KiB ROML packet at $8000 (bank 0) plus two 8 KiB ROMH packets
+ * at $A000 (banks 0 and 1). */
+static void build_zaxxon(crt_builder *builder, uint8_t exrom, uint8_t game) {
+  crt_reset(builder);
+  crt_set_header(builder, 18U, exrom, game);
+  crt_add_chip(builder, (uint32_t)(MATRIX_CHIP_HEADER_BYTES + 4096U), 0U,
+               UINT16_C(0x8000), 4096U, 4096U, 0x60U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 0U,
+               UINT16_C(0xA000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x70U);
+  crt_add_chip(builder, (uint32_t)MATRIX_CHIP_PACKET_BYTES, 1U,
+               UINT16_C(0xA000), (uint16_t)A64_ROML_ROM_BYTES,
+               A64_ROML_ROM_BYTES, 0x71U);
+  crt_stamp_boot(builder);
+}
+
 /* A 16 KiB two-packet image: ROML at $8000 and ROMH at $A000. */
 static void build_16k_two(crt_builder *builder) {
   crt_reset(builder);
@@ -576,6 +617,21 @@ int main(void) {
   passed &= matrix_case("gs3-64-(0,1)", builder.bytes, builder.size);
   build_gs3(&builder, 0U, 0U);
   passed &= matrix_case("gs3-64-(0,0)", builder.bytes, builder.size);
+
+  /* Dinamic and Zaxxon accept their authored shape on every pair value: the
+   * type arm precedes the EXROM/GAME pair, so the declared pair is ignored. */
+  build_dinamic(&builder, 0U, 1U);
+  passed &= matrix_case("dinamic-(0,1)", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 0U);
+  passed &= matrix_case("dinamic-(0,0)", builder.bytes, builder.size);
+  build_dinamic(&builder, 1U, 0U);
+  passed &= matrix_case("dinamic-(1,0)", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 1U);
+  passed &= matrix_case("zaxxon-(0,1)", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  passed &= matrix_case("zaxxon-(0,0)", builder.bytes, builder.size);
+  build_zaxxon(&builder, 1U, 0U);
+  passed &= matrix_case("zaxxon-(1,0)", builder.bytes, builder.size);
 
   /* Ocean count refusals: 1, 2, 3, 5 and the 64-bank 512 KiB form. */
   build_ocean(&builder, 1U, 0U, 1U);
