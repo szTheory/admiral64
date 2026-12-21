@@ -426,6 +426,261 @@ done:
   return passed;
 }
 
+/* ---- Dinamic type 17 end-to-end tracer ---- */
+
+#define DINAMIC_BANK_COUNT 16U
+#define DINAMIC_CRT_BYTES (64U + DINAMIC_BANK_COUNT * MAPPER_CHIP_BYTES)
+
+/* The authored 16-bank image is 128 KiB, so it lives in static storage rather
+ * than on the stack. */
+static uint8_t dinamic_crt[DINAMIC_CRT_BYTES];
+
+/* A 64-byte type-17 header with the retail (0,1) pair. The Dinamic parser must
+ * ignore the pair and derive the layout from the hardware type. */
+static void dinamic_header(uint8_t *out) {
+  static const uint8_t signature[16] = {'C', '6', '4', ' ', 'C', 'A', 'R', 'T',
+                                        'R', 'I', 'D', 'G', 'E', ' ', ' ', ' '};
+  memset(out, 0, 64U);
+  memcpy(out, signature, sizeof(signature));
+  put_be32(out + 0x10U, 64U);
+  put_be16(out + 0x14U, UINT16_C(0x0100));
+  put_be16(out + 0x16U, 17U);
+  out[0x18U] = 0U; /* EXROM low */
+  out[0x19U] = 1U; /* GAME high */
+}
+
+/* Exactly 16 contiguous 8 KiB CHIP packets at $8000. Bank 0 carries the cold
+ * vector, CBM80 and the JMP loop; every bank carries 0x40 + bank at offset
+ * $0200, so $8200 reveals the selected bank. */
+static void build_dinamic_crt(uint8_t *out) {
+  size_t bank;
+  dinamic_header(out);
+  memset(out + 64U, 0, DINAMIC_CRT_BYTES - 64U);
+  for (bank = 0U; bank < DINAMIC_BANK_COUNT; ++bank) {
+    uint8_t *chip = out + 64U + bank * MAPPER_CHIP_BYTES;
+    memcpy(chip, "CHIP", 4U);
+    put_be32(chip + 4U, (uint32_t)MAPPER_CHIP_BYTES);
+    put_be16(chip + 8U, 0U);
+    put_be16(chip + 10U, (uint16_t)bank);
+    put_be16(chip + 12U, UINT16_C(0x8000));
+    put_be16(chip + 14U, (uint16_t)A64_ROML_ROM_BYTES);
+    out[64U + bank * MAPPER_CHIP_BYTES + 16U + 0x200U] =
+        (uint8_t)(0x40U + bank);
+  }
+  out[64U + 16U + 0U] = 0x09U; /* cold vector -> $8009 */
+  out[64U + 16U + 1U] = 0x80U;
+  out[64U + 16U + 4U] = 0xC3U; /* CBM80 */
+  out[64U + 16U + 5U] = 0xC2U;
+  out[64U + 16U + 6U] = 0xCDU;
+  out[64U + 16U + 7U] = 0x38U;
+  out[64U + 16U + 8U] = 0x30U;
+  out[64U + 16U + 9U] = 0x4CU; /* JMP $8009 */
+  out[64U + 16U + 10U] = 0x09U;
+  out[64U + 16U + 11U] = 0x80U;
+}
+
+/* Every Dinamic refusal must name the cause and must never fall through to the
+ * old pair-route string. */
+static int expect_dinamic_refusal(const uint8_t *bytes, size_t size,
+                                  const char *description) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  return require(error != NULL && strstr(error, "Dinamic") != NULL &&
+                     strstr(error, "bank-switched") == NULL,
+                 description);
+}
+
+static int dinamic_refusal_count(size_t chips, const char *description) {
+  const size_t size = 64U + chips * MAPPER_CHIP_BYTES;
+  uint8_t *bytes = (uint8_t *)calloc(size, 1U);
+  int ok;
+  if (bytes == NULL) {
+    return require(0, description);
+  }
+  dinamic_header(bytes);
+  ok = expect_dinamic_refusal(bytes, size, description);
+  free(bytes);
+  return ok;
+}
+
+/* A truncation case reads an exactly-sized heap copy so a sanitizer sees any
+ * over-read; size 0 still gets a one-byte allocation. */
+static int dinamic_size_case(size_t size, const char *description) {
+  uint8_t *bytes = (uint8_t *)malloc(size == 0U ? 1U : size);
+  int ok;
+  if (bytes == NULL) {
+    return require(0, description);
+  }
+  memset(bytes, 0, size == 0U ? 1U : size);
+  memcpy(bytes, dinamic_crt,
+         size < DINAMIC_CRT_BYTES ? size : DINAMIC_CRT_BYTES);
+  if (size == DINAMIC_CRT_BYTES) {
+    a64_crt_spans spans = {0};
+    ok = require(a64_parse_crt(bytes, size, &spans) == NULL, description);
+  } else if (size < 64U) {
+    a64_crt_spans spans = {0};
+    const char *error = a64_parse_crt(bytes, size, &spans);
+    ok = require(error != NULL && strcmp(error, "header is truncated") == 0,
+                 description);
+  } else {
+    ok = expect_dinamic_refusal(bytes, size, description);
+  }
+  free(bytes);
+  return ok;
+}
+
+static int dinamic_refusals(void) {
+  uint8_t *scratch = (uint8_t *)malloc(DINAMIC_CRT_BYTES + 1U);
+  int ok = 0;
+  if (scratch == NULL) {
+    return require(0, "TRACER_DINAMIC_REFUSAL");
+  }
+  build_dinamic_crt(dinamic_crt);
+  if (!dinamic_refusal_count(15U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_refusal_count(17U, "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 10U, 0U); /* duplicate bank 0 */
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + 15U * MAPPER_CHIP_BYTES + 10U, 16U); /* gap at 15 */
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 12U, UINT16_C(0xA000));
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be32(scratch + 64U + MAPPER_CHIP_BYTES + 4U,
+           (uint32_t)(MAPPER_CHIP_BYTES + 1U));
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 14U, 4096U);
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 8U, 1U);
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  scratch[0x1AU] = 1U; /* non-zero reserved header byte */
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  scratch[DINAMIC_CRT_BYTES] = 0U;
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES + 1U,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  if (!dinamic_size_case(0U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(1U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(63U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(64U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(79U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(80U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(131391U, "TRACER_DINAMIC_REFUSAL") ||
+      !dinamic_size_case(DINAMIC_CRT_BYTES, "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  ok = 1;
+done:
+  free(scratch);
+  return ok;
+}
+
+static int tracer_dinamic(void) {
+  uint8_t system[A64_BASIC_ROM_BYTES + A64_KERNAL_ROM_BYTES];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  a64_firmware_set firmware;
+  a64_cartridge_descriptor descriptor = {0};
+  a64_crt_spans spans = {0};
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  const char *error;
+  int passed = 0;
+
+  if (!dinamic_refusals()) {
+    return 0;
+  }
+  build_dinamic_crt(dinamic_crt);
+  error = a64_parse_crt(dinamic_crt, sizeof(dinamic_crt), &spans);
+  if (!require(error == NULL, "TRACER_DINAMIC_DECODE") ||
+      !require(spans.layout == A64_CARTRIDGE_LAYOUT_DINAMIC,
+               "TRACER_DINAMIC_DECODE") ||
+      !require(spans.bank_count == DINAMIC_BANK_COUNT,
+               "TRACER_DINAMIC_DECODE") ||
+      !require(spans.romh == NULL, "TRACER_DINAMIC_DECODE") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "TRACER_DINAMIC_DECODE")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize(system, character);
+  firmware.basic = (a64_firmware_view){system, A64_BASIC_ROM_BYTES};
+  firmware.kernal =
+      (a64_firmware_view){system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES};
+  firmware.character = (a64_firmware_view){character, sizeof(character)};
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                NULL) == A64_OK,
+               "TRACER_DINAMIC_BOOT")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xDE03U) == 0xFFU,
+               "TRACER_DINAMIC_LATCH") ||
+      !require(a64_bus_read_cpu(machine, 0x8200U) == 0x43U,
+               "TRACER_DINAMIC_LATCH")) {
+    goto done;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE0FU) == 0xFFU,
+               "TRACER_DINAMIC_LATCH") ||
+      !require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "TRACER_DINAMIC_LATCH")) {
+    goto done;
+  }
+  /* $DE10 and $DF00 are outside the declared $DE00-$DE0F range; a write never
+   * latches. The selected bank stays 15 throughout. */
+  (void)a64_bus_read_cpu(machine, 0xDE10U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "TRACER_DINAMIC_LATCH")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDF00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "TRACER_DINAMIC_LATCH")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0xDE01U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "TRACER_DINAMIC_LATCH")) {
+    goto done;
+  }
+  passed = 1;
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 /* ---- GS3 type 15 end-to-end tracer ---- */
 
 #define GS3_BANK_COUNT 64U
@@ -1701,6 +1956,9 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--tracer-gs3") == 0) {
     return tracer_gs3() ? 0 : 1;
   }
+  if (argc == 2 && strcmp(argv[1], "--tracer-dinamic") == 0) {
+    return tracer_dinamic() ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--banked") == 0) {
     return banked() ? 0 : 1;
   }
@@ -1724,7 +1982,8 @@ int main(int argc, char **argv) {
   }
   (void)fprintf(stderr,
                 "usage: native_mapper_test "
-                "--tracer|--tracer-ocean|--tracer-gs3|--banked|--latch|"
+                "--tracer|--tracer-ocean|--tracer-gs3|--tracer-dinamic|"
+                "--banked|--latch|"
                 "--preflight|--zaxxon|--contract|--issue-name|--descriptor\n");
   return 2;
 }

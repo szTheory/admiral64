@@ -866,7 +866,7 @@ bool retro_load_game(const struct retro_game_info *game) {
     a64_cartridge_image image;
     if (a64_crt_descriptor_for_layout(spans.layout, &descriptor) != 0) {
       image = a64_cartridge_image_initialize_banked(
-          spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES},
+          spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
           spans.banks, spans.bank_count, &descriptor);
     } else {
       image = a64_cartridge_image_initialize(

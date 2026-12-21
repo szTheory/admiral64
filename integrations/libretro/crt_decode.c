@@ -13,6 +13,7 @@
 #define A64_LIBRETRO_CRT_16K_SINGLE_BYTES                  \
   (A64_LIBRETRO_CRT_HEADER_BYTES +                         \
    A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
+#define A64_LIBRETRO_CRT_DINAMIC_BANK_COUNT 16U
 
 static uint16_t a64_read_be16(const uint8_t *bytes) {
   return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
@@ -384,6 +385,87 @@ static const char *a64_parse_crt_gs3(const uint8_t *data, size_t size,
   return NULL;
 }
 
+/* Dinamic: hardware type 17 selects this layout and the EXROM/GAME pair is
+ * ignored, matching VICE. The project accepts exactly 16 contiguous 8 KiB ROM
+ * CHIP banks at $8000; VICE itself accepts any chip count with bank <= 15, so
+ * the exact-16 and contiguous-bank policy is a deliberate stricter acceptance
+ * boundary. The count is derived from the exact file length before any packet
+ * is read, so a 15- or 17-bank image is refused by the count reason before a
+ * per-packet check, and every field is checked before it is used. */
+static const char *a64_parse_crt_dinamic(const uint8_t *data, size_t size,
+                                         a64_crt_spans *out) {
+  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
+  const size_t header = A64_LIBRETRO_CRT_HEADER_BYTES;
+  const size_t chip_header = A64_LIBRETRO_CRT_CHIP_HEADER_BYTES;
+  const size_t packet_bytes =
+      A64_LIBRETRO_CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
+  a64_rom_view banks[A64_CARTRIDGE_MAX_BANKS];
+  uint8_t seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t bank_count;
+  size_t index;
+
+  if (size < header) {
+    return "Dinamic cartridge is truncated";
+  }
+  if (!a64_bytes_are_zero(data + 0x1AU, 6U)) {
+    return "Dinamic reserved header bytes must be zero";
+  }
+  if ((size - header) % packet_bytes != 0U) {
+    return "expected Dinamic ROM CHIP packets and no trailing data";
+  }
+  bank_count = (size - header) / packet_bytes;
+  if (bank_count != A64_LIBRETRO_CRT_DINAMIC_BANK_COUNT) {
+    return "Dinamic requires exactly 16 ROM CHIP banks";
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = header;
+  while (offset < size) {
+    uint16_t bank;
+    if (memcmp(data + offset, chip_signature, sizeof(chip_signature)) != 0) {
+      return "Dinamic ROM CHIP packet is missing";
+    }
+    if (a64_read_be32(data + offset + 4U) != (uint32_t)packet_bytes) {
+      return "Dinamic ROM CHIP packet must declare 8192 bytes";
+    }
+    if (a64_read_be16(data + offset + 8U) != 0U) {
+      return "Dinamic ROM CHIP packet must use ROM type";
+    }
+    bank = a64_read_be16(data + offset + 10U);
+    /* Check the declared bank before indexing the fixed arrays: a file could
+     * otherwise select seen[65535] or banks[65535]. */
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS) {
+      return "Dinamic ROM CHIP bank must be below 64";
+    }
+    if (seen[bank] != 0U) {
+      return "Dinamic ROM CHIP bank appears more than once";
+    }
+    if (a64_read_be16(data + offset + 12U) != UINT16_C(0x8000)) {
+      return "Dinamic ROM CHIP packet must load at $8000";
+    }
+    if ((size_t)a64_read_be16(data + offset + 14U) != A64_ROML_ROM_BYTES) {
+      return "Dinamic ROM CHIP packet must hold 8192 bytes";
+    }
+    banks[bank].data = data + offset + chip_header;
+    banks[bank].size_bytes = A64_ROML_ROM_BYTES;
+    seen[bank] = 1U;
+    offset += packet_bytes;
+  }
+  for (index = 0U; index < bank_count; ++index) {
+    if (seen[index] == 0U) {
+      return "Dinamic ROM CHIP bank sequence has a gap";
+    }
+  }
+  out->roml = banks[0].data;
+  out->romh = NULL;
+  out->layout = A64_CARTRIDGE_LAYOUT_DINAMIC;
+  out->bank_count = bank_count;
+  for (index = 0U; index < bank_count; ++index) {
+    out->banks[index] = banks[index];
+  }
+  return NULL;
+}
+
 /* EXROM low / GAME low: two 8 KiB ROM CHIP packets at $8000 and $A000. */
 static const char *a64_parse_crt_16k(const uint8_t *data, size_t size,
                                      a64_crt_spans *out) {
@@ -527,9 +609,8 @@ static const char *a64_parse_crt_ultimax(const uint8_t *data, size_t size,
 
 /* The one production source of the banked mapper constants. The adapter builds
  * banked images from this descriptor and the native tests compare their
- * independent descriptors against it field for field. Dinamic and Zaxxon are
- * Phase 28 data: no type arm reaches those layouts in Phase 27, but the helper
- * carries them so its contract is complete and stable. */
+ * independent descriptors against it field for field. The type-17 and type-18
+ * arms select the Dinamic and Zaxxon descriptors. */
 int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
                                   a64_cartridge_descriptor *out) {
   a64_cartridge_descriptor descriptor = {0};
@@ -605,9 +686,9 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
   return 1;
 }
 
-/* Every refusal names its own cause; hardware types 5, 15 and 19 are resolved
- * before the EXROM/GAME pair, and the remaining pair order keeps each existing
- * 8 KiB string reachable. */
+/* Every refusal names its own cause; hardware types 5, 15, 17, 18 and 19 are
+ * resolved before the EXROM/GAME pair, and the remaining pair order keeps each
+ * existing 8 KiB string reachable. */
 const char *a64_parse_crt(const uint8_t *data, size_t size,
                           a64_crt_spans *out) {
   static const uint8_t signature[A64_LIBRETRO_CRT_HEADER_BYTES / 4U] = {
@@ -641,6 +722,11 @@ const char *a64_parse_crt(const uint8_t *data, size_t size,
   /* GS3 images also declare (0,1), and VICE ignores the pair for type 15. */
   if (a64_read_be16(data + 0x16U) == 15U) {
     return a64_parse_crt_gs3(data, size, out);
+  }
+  /* Dinamic images declare (0,1) as well, and VICE ignores the pair for type
+   * 17, so the type must select the layout before the pair read. */
+  if (a64_read_be16(data + 0x16U) == 17U) {
+    return a64_parse_crt_dinamic(data, size, out);
   }
   exrom = data[0x18U];
   game = data[0x19U];

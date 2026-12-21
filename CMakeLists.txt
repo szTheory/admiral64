@@ -278,6 +278,9 @@ if(BUILD_TESTING)
   add_test(NAME native_mapper_tracer_gs3
     COMMAND native_mapper_test --tracer-gs3)
   set_tests_properties(native_mapper_tracer_gs3 PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_tracer_dinamic
+    COMMAND native_mapper_test --tracer-dinamic)
+  set_tests_properties(native_mapper_tracer_dinamic PROPERTIES TIMEOUT 10)
   add_test(NAME native_mapper_issue_name COMMAND native_mapper_test --issue-name)
   set_tests_properties(native_mapper_issue_name PROPERTIES TIMEOUT 10)
   add_test(NAME native_mapper_contract COMMAND native_mapper_test --contract)
