@@ -107,8 +107,9 @@ image=$(cat "$work/image")
 printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
   "$mode" "$manifest" "$revision" "$image"
 status=0
-# The authored route now makes four ES-DE launches (Beacon, 16 KiB, Ultimax and
-# Magic Desk), so the three-launch 240-second budget is deliberately raised.
+# The authored route now makes five ES-DE launches (Beacon, 16 KiB, Ultimax,
+# Dinamic and Magic Desk), so the three-launch 240-second budget is deliberately
+# raised.
 docker run --rm --init --cidfile "$work/container" --pull never --platform linux/amd64 \
   --network none --read-only --tmpfs /tmp:exec,size=768m \
   --user "$(id -u):$(id -g)" \
@@ -133,6 +134,7 @@ fi
 authored16=
 authored_ultimax=
 authored_magic_desk=
+authored_dinamic=
 if [ "$mode" = authored ]; then
   authored16=$(sed -n 's/^authored16_crt_sha256=//p' "$work/run.log" | tail -n 1)
   case "$authored16" in
@@ -152,6 +154,12 @@ if [ "$mode" = authored ]; then
   esac
   [ "${#authored_magic_desk}" -eq 64 ] ||
     fail 'authored Magic Desk digest must be 64 hex characters'
+  authored_dinamic=$(sed -n 's/^authored_dinamic_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_dinamic" in
+    ''|*[!0-9a-f]*) fail 'authored Dinamic digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_dinamic}" -eq 64 ] ||
+    fail 'authored Dinamic digest must be 64 hex characters'
 fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
@@ -170,6 +178,7 @@ receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
     printf 'authored16_crt_sha256=%s\n' "$authored16"
     printf 'authored_ultimax_crt_sha256=%s\n' "$authored_ultimax"
     printf 'authored_magic_desk_crt_sha256=%s\n' "$authored_magic_desk"
+    printf 'authored_dinamic_crt_sha256=%s\n' "$authored_dinamic"
   fi
   printf 'source_revision=%s\n' "$revision"
   printf 'candidate_manifest=%s\n' "$manifest"
