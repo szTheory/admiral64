@@ -1836,6 +1836,11 @@ case_release_please_pr() {
     '/- name: Check out the helper scripts/,/persist-credentials: false/d'
   refuses 1 'invokes the helper before any actions/checkout' \
     "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow-nocheckout.yml"
+  cp "$PROJECT_ROOT/.github/workflows/release-please.yml" \
+    "$CASE/workflow-nopush.yml"
+  edit "$CASE/workflow-nopush.yml" 's/persist-credentials: true/persist-credentials: false/'
+  refuses 1 'cannot push without persisted credentials' \
+    "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow-nopush.yml"
 }
 
 # A scratch tree of the files the version check reads, then one disagreement.

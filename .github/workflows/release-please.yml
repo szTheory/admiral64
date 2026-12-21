@@ -125,12 +125,15 @@ jobs:
             printf 'branch=%s\n' "$branch"
             printf 'version=%s\n' "$version"
           } >> "$GITHUB_OUTPUT"
+      # The version sync commits and pushes to this branch, so the App token
+      # must stay in the checkout's Git configuration; the helper-scripts
+      # checkout above never pushes and keeps its credentials unpersisted.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pr.outputs.branch }}
           token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: true
       - name: Sync every version site
         env:
           VERSION: ${{ steps.pr.outputs.version }}
