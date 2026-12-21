@@ -1420,7 +1420,10 @@ static int descriptor_enums_are_declared(
 
 /* Validate a banked-mapper descriptor against its layout, spans and banks
  * before a candidate machine exists. A contradictory descriptor is refused by
- * name rather than mapping a wrong bank or over-reading a span. */
+ * name rather than mapping a wrong bank or over-reading a span. The check that
+ * a descriptor's latch range, window and select rule match the layout's named
+ * mapper is deliberately at the adapter edge, where the canonical descriptor
+ * is produced. */
 static int validate_cartridge_descriptor(const a64_cartridge_image *image) {
   const a64_cartridge_descriptor *descriptor = &image->descriptor;
   uint8_t expected_exrom;

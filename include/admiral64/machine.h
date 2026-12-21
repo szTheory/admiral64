@@ -201,9 +201,12 @@ a64_cartridge_image a64_cartridge_image_initialize(
 
 /* Build a banked-mapper image. The descriptor is copied as supplied and the
  * EXROM/GAME pair is derived from the layout; the ROMH view is always empty.
- * Boot validates the descriptor against the layout, spans and banks before a
- * candidate exists, refusing a contradictory one as
- * A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR. */
+ * Boot checks the descriptor's field coherence, its spans and banks, and the
+ * stored EXROM/GAME pair against the layout before a candidate exists,
+ * refusing a contradictory one as A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR. The
+ * mapper-canonical descriptor is supplied by a64_crt_descriptor_for_layout at
+ * the adapter edge; a caller that builds its own descriptor is responsible for
+ * matching its layout. */
 a64_cartridge_image a64_cartridge_image_initialize_banked(
     a64_cartridge_layout layout, a64_rom_view roml, const a64_rom_view *banks,
     size_t bank_count, const a64_cartridge_descriptor *descriptor);
