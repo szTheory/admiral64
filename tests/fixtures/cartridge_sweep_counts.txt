@@ -1,33 +1,32 @@
 cartridges: 36
-rung refused: 8
+rung refused: 5
 rung admitted: 0
 rung video: 1
 rung non-uniform: 18
-rung audio: 5
-rung input: 4
-fault refused: only normal hardware type 0 is supported: 2
-fault none: 27
+rung audio: 6
+rung input: 6
+fault none: 30
 fault refused: Ultimax ROM CHIP packet must load at $8000: 1
 fault halted $FF@$A408: 1
-fault refused: bank-switched cartridge hardware types are not supported: 1
 fault refused: 16 KiB mode requires exactly two ROM CHIP packets: 3
 fault refused: machine rejected ROML vector or autostart signature: 1
-layout bank-switched: 3
+layout dinamic: 2
 layout magic-desk: 3
 layout ocean: 3
 layout refused-chip: 4
 layout gs3: 1
 layout ultimax: 1
+layout zaxxon: 1
 layout roml-8k: 9
 layout roml-romh-16k: 12
-layout bank-switched fault refused: only normal hardware type 0 is supported: 2
+layout dinamic fault none: 2
 layout magic-desk fault none: 3
 layout ocean fault none: 2
 layout refused-chip fault refused: Ultimax ROM CHIP packet must load at $8000: 1
 layout gs3 fault none: 1
 layout ultimax fault none: 1
 layout ocean fault halted $FF@$A408: 1
-layout bank-switched fault refused: bank-switched cartridge hardware types are not supported: 1
+layout zaxxon fault none: 1
 layout roml-8k fault none: 9
 layout roml-romh-16k fault none: 11
 layout refused-chip fault refused: 16 KiB mode requires exactly two ROM CHIP packets: 3
