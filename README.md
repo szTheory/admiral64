@@ -25,7 +25,7 @@ tools/prepare-release.sh
 ```
 
 It builds the Linux x86_64 core and Beacon, runs the authored-firmware checks,
-writes `dist/admiral64-v0.5.0-linux-x86_64.tar.gz` with its `.sha256`, and
+writes `dist/admiral64-v0.6.0-linux-x86_64.tar.gz` with its `.sha256`, and
 exercises install and rollback. It publishes nothing. See the
 [maintainer workflow](docs/maintainer-workflow.md#release-candidate-and-promotion).
 

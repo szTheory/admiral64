@@ -69,7 +69,7 @@ it names creates a tag, a release or an upload.
 
    ```sh
    tools/prepare-release.sh
-   tar -xzOf dist/admiral64-v0.5.0-linux-x86_64.tar.gz admiral64-v0.5.0-linux-x86_64/PROVENANCE.txt
+   tar -xzOf dist/admiral64-v0.6.0-linux-x86_64.tar.gz admiral64-v0.6.0-linux-x86_64/PROVENANCE.txt
    ```
 
    Record `candidate_manifest`, `candidate_source_revision`, `core_sha256` and
@@ -103,8 +103,8 @@ it names creates a tag, a release or an upload.
    archive SHA-256 in the evidence record.
 
    ```sh
-   (cd dist && shasum -a 256 -c admiral64-v0.5.0-linux-x86_64.tar.gz.sha256)
-   cat dist/admiral64-v0.5.0-linux-x86_64.tar.gz.sha256
+   (cd dist && shasum -a 256 -c admiral64-v0.6.0-linux-x86_64.tar.gz.sha256)
+   cat dist/admiral64-v0.6.0-linux-x86_64.tar.gz.sha256
    ```
 
    If it differs from the record, extract both archives and run
@@ -127,7 +127,7 @@ it names creates a tag, a release or an upload.
    awaits an owner decision, and the notices are in the archive listing.
 
    ```sh
-   tar -tzf dist/admiral64-v0.5.0-linux-x86_64.tar.gz
+   tar -tzf dist/admiral64-v0.6.0-linux-x86_64.tar.gz
    ```
 
 10. **Receipts against the candidate.** Validate the stock and Deck receipts before the gate.
@@ -143,7 +143,7 @@ it names creates a tag, a release or an upload.
 11. **Final archive gate.** Run it on the final archive with the three receipts.
 
    ```sh
-   tools/check-promotion.sh dist/admiral64-v0.5.0-linux-x86_64.tar.gz \
+   tools/check-promotion.sh dist/admiral64-v0.6.0-linux-x86_64.tar.gz \
      --stock .local/receipts/c64gs-stock-MANIFEST.txt \
      --deck .local/receipts/deck-MANIFEST.txt \
      --platforms .local/receipts/platforms.txt
