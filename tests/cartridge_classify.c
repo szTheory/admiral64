@@ -16,6 +16,15 @@
   (64U + 2U * (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES))
 #define CRT_16K_SINGLE_BYTES \
   (64U + CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES)
+#define CRT_DINAMIC_PACKET_BYTES (CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES)
+#define CRT_DINAMIC_BANK_COUNT 16U
+#define CRT_DINAMIC_BYTES \
+  (64U + CRT_DINAMIC_BANK_COUNT * CRT_DINAMIC_PACKET_BYTES)
+#define CRT_ZAXXON_ROML_BYTES 4096U
+#define CRT_ZAXXON_ROML_PACKET_BYTES \
+  (CRT_CHIP_HEADER_BYTES + CRT_ZAXXON_ROML_BYTES)
+#define CRT_ZAXXON_BYTES \
+  (64U + CRT_ZAXXON_ROML_PACKET_BYTES + 2U * CRT_DINAMIC_PACKET_BYTES)
 
 static uint16_t read_be16(const uint8_t *bytes) {
   return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
@@ -57,6 +66,42 @@ static int chip_matches_16k_single(const uint8_t *bytes, size_t size) {
          read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
          read_be16(chip + 12U) == UINT16_C(0x8000) &&
          read_be16(chip + 14U) == (uint16_t)(2U * A64_ROML_ROM_BYTES);
+}
+
+/* One 4 KiB ROM CHIP packet at OFFSET matches the authored shape: it declares
+ * 16 + 4096 bytes, uses ROM type 0, loads at LOAD in BANK and holds a 4096-byte
+ * image. */
+static int chip_matches_4k(const uint8_t *bytes, size_t size, size_t offset,
+                           uint16_t bank, uint16_t load) {
+  const uint8_t *chip;
+  if (size < offset + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + offset;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + CRT_ZAXXON_ROML_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == bank &&
+         read_be16(chip + 12U) == load &&
+         read_be16(chip + 14U) == (uint16_t)CRT_ZAXXON_ROML_BYTES;
+}
+
+/* One bank-parameterized 8 KiB ROM CHIP packet at OFFSET matches the authored
+ * shape: it declares 16 + 8192 bytes, uses ROM type 0, loads at LOAD in BANK
+ * and holds an 8192-byte image. */
+static int chip_matches_8k_bank(const uint8_t *bytes, size_t size, size_t offset,
+                                uint16_t bank, uint16_t load) {
+  const uint8_t *chip;
+  if (size < offset + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  chip = bytes + offset;
+  return memcmp(chip, "CHIP", 4U) == 0 &&
+         read_be32(chip + 4U) ==
+             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
+         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == bank &&
+         read_be16(chip + 12U) == load &&
+         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
 }
 
 /* True when every one of the COUNT bytes at BYTES is zero. */
@@ -211,6 +256,82 @@ static int gs3_shape_matches(const uint8_t *bytes, size_t size) {
   return 1;
 }
 
+/* Mirror the decoder's Dinamic acceptance: hardware type 17, zero reserved
+ * header bytes, an exact length of 64 + 16 * 8208, and 16 contiguous ROM CHIP
+ * packets declaring banks 0..15 at $8000 with ROM type 0 and an 8192-byte
+ * image. Every other count and every malformed packet is refused. */
+static int dinamic_shape_matches(const uint8_t *bytes, size_t size) {
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t offset;
+  size_t index;
+  if (size < 64U || read_be16(bytes + 0x16U) != UINT16_C(17) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  if ((size - 64U) % CRT_DINAMIC_PACKET_BYTES != 0U ||
+      (size - 64U) / CRT_DINAMIC_PACKET_BYTES != CRT_DINAMIC_BANK_COUNT) {
+    return 0;
+  }
+  memset(seen, 0, sizeof(seen));
+  offset = 64U;
+  for (index = 0U; index < CRT_DINAMIC_BANK_COUNT; ++index) {
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if ((size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
+        !chip_matches_8k_bank(bytes, size, offset, bank, UINT16_C(0x8000))) {
+      return 0;
+    }
+    seen[bank] = 1U;
+    offset += CRT_DINAMIC_PACKET_BYTES;
+  }
+  for (index = 0U; index < CRT_DINAMIC_BANK_COUNT; ++index) {
+    if (seen[index] == 0U) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Mirror the decoder's Zaxxon acceptance: hardware type 18, zero reserved
+ * header bytes, an exact length of 20592, one 4 KiB ROML ROM CHIP at $8000
+ * (bank 0) and two 8 KiB ROMH ROM CHIPs at $A000 (banks 0 and 1, distinct). The
+ * 8 KiB-ROML variant and every other shape are refused. Bank 0 legitimately
+ * appears in both arrays, so the ROMH uniqueness set is separate. */
+static int zaxxon_shape_matches(const uint8_t *bytes, size_t size) {
+  const size_t romh_first = 64U + CRT_ZAXXON_ROML_PACKET_BYTES;
+  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
+  size_t index;
+  if (size < 64U || read_be16(bytes + 0x16U) != UINT16_C(18) ||
+      !bytes_are_zero(bytes + 0x1AU, 6U)) {
+    return 0;
+  }
+  if (size < 64U + CRT_CHIP_HEADER_BYTES) {
+    return 0;
+  }
+  /* The 8 KiB-ROML variant is refused by name in the decoder; the classifier
+   * reports it as a refused chip. */
+  if (read_be32(bytes + 64U + 4U) ==
+      (uint32_t)CRT_DINAMIC_PACKET_BYTES) {
+    return 0;
+  }
+  if (!chip_matches_4k(bytes, size, 64U, 0U, UINT16_C(0x8000))) {
+    return 0;
+  }
+  if (size != CRT_ZAXXON_BYTES) {
+    return 0;
+  }
+  memset(seen, 0, sizeof(seen));
+  for (index = 0U; index < 2U; ++index) {
+    const size_t offset = romh_first + index * CRT_DINAMIC_PACKET_BYTES;
+    const uint16_t bank = read_be16(bytes + offset + 10U);
+    if (bank > 1U || seen[bank] != 0U ||
+        !chip_matches_8k_bank(bytes, size, offset, bank, UINT16_C(0xA000))) {
+      return 0;
+    }
+    seen[bank] = 1U;
+  }
+  return 1;
+}
+
 /* Classify a cartridge from its raw header, never from the core log or a
  * child, so a killed child cannot erase or forge the layout. The order matches
  * the decoder's precedence. */
@@ -235,6 +356,12 @@ const char *a64_classify_crt_bytes(const uint8_t *bytes, size_t size) {
     } else if (read_be16(bytes + 0x16U) == UINT16_C(15)) {
       /* Hardware type 15 selects GS3 before the EXROM/GAME pair. */
       tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(17)) {
+      /* Hardware type 17 selects Dinamic before the EXROM/GAME pair. */
+      tag = dinamic_shape_matches(bytes, size) ? "dinamic" : "refused-chip";
+    } else if (read_be16(bytes + 0x16U) == UINT16_C(18)) {
+      /* Hardware type 18 selects Zaxxon before the EXROM/GAME pair. */
+      tag = zaxxon_shape_matches(bytes, size) ? "zaxxon" : "refused-chip";
     } else if (exrom == 1U && game == 0U) {
       if (read_be16(bytes + 0x16U) != 0U) {
         tag = "bank-switched";
