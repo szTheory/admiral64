@@ -2043,9 +2043,12 @@ case_doc_claims() {
 # The play doc states both new layouts, the $DE00 latch and every remaining
 # refusal group, and names the full sweep core revision, so the public claim
 # cannot silently widen or narrow. It names no private corpus path.
-case_doc_play() {
-  doc="$PROJECT_ROOT/docs/c64gs-play.md"
-  [ -s "$doc" ] || die 'docs/c64gs-play.md is missing'
+# Pins the play doc's layout, latch, refusal and revision facts against a given
+# file. Taking the path lets case_doc_play prove a planted deletion fails the
+# same check rather than trusting the committed text.
+check_play_doc() {
+  file=$1
+  [ -s "$file" ] || { printf '%s\n' 'docs/c64gs-play.md is missing' >&2; return 1; }
   for needle in 'one 16384-byte ROM CHIP at' \
       'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
       '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
@@ -2058,12 +2061,27 @@ case_doc_play() {
       'three 8 KiB images that also carry GAME low' \
       'single 8 KiB Ultimax-pair image' \
       'ROML vector or autostart signature'; do
-    grep -qF -- "$needle" "$doc" || die "the play doc lacks $needle"
+    grep -qF -- "$needle" "$file" ||
+      { printf '%s\n' "the play doc lacks $needle" >&2; return 1; }
   done
-  grep -qE '[0-9a-f]{40}' "$doc" ||
-    die 'the play doc names no full 40-hex core revision'
-  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$doc"; then
-    die 'the play doc names a private corpus path'
+  grep -qE '[0-9a-f]{40}' "$file" ||
+    { printf '%s\n' 'the play doc names no full 40-hex core revision' >&2; return 1; }
+  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$file"; then
+    printf '%s\n' 'the play doc names a private corpus path' >&2
+    return 1
+  fi
+}
+
+# The real doc must satisfy the pin, and a scratch copy with the Dinamic layout
+# line deleted must fail the same check.
+case_doc_play() {
+  check_play_doc "$PROJECT_ROOT/docs/c64gs-play.md" ||
+    die 'the play doc does not satisfy its needles'
+  mkdir -p "$CASE/tree/docs"
+  cp "$PROJECT_ROOT/docs/c64gs-play.md" "$CASE/tree/docs/c64gs-play.md"
+  edit "$CASE/tree/docs/c64gs-play.md" '/Dinamic (hardware type 17)/d'
+  if check_play_doc "$CASE/tree/docs/c64gs-play.md"; then
+    die 'a scratch play doc with the Dinamic layout deleted still passes'
   fi
 }
 
