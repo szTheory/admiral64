@@ -172,3 +172,35 @@ mutant gs3-classifier-divergence \
   'tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";' \
   's/tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";/tag = "refused-chip";/' \
   'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'
+
+# The Dinamic type arm must precede the EXROM/GAME pair: disabling it sends a
+# type-17 image down the (0,1) 8 KiB route, so the type-first witness fails.
+mutant dinamic-type-late \
+  "$TRUSTED_DECODE" integrations/libretro/crt_decode.c \
+  'if (a64_read_be16(data + 0x16U) == 17U) {' \
+  's/if (a64_read_be16(data + 0x16U) == 17U) {/if (0) {/' \
+  'FAIL: MATRIX_TYPE_FIRST_DINAMIC_PAIR_HIGH'
+
+# The Zaxxon type arm must precede the EXROM/GAME pair: disabling it sends a
+# type-18 image down the (0,0) 16 KiB route, so the type-first witness fails.
+mutant zaxxon-type-late \
+  "$TRUSTED_DECODE" integrations/libretro/crt_decode.c \
+  'if (a64_read_be16(data + 0x16U) == 18U) {' \
+  's/if (a64_read_be16(data + 0x16U) == 18U) {/if (0) {/' \
+  'FAIL: MATRIX_TYPE_FIRST_ZAXXON_PAIR_LOW'
+
+# The classifier must accept a valid Dinamic shape: forcing every type-17 image
+# to refused-chip makes the two implementations diverge.
+mutant dinamic-classifier-divergence \
+  "$TRUSTED_CLASSIFY" tests/cartridge_classify.c \
+  'tag = dinamic_shape_matches(bytes, size) ? "dinamic" : "refused-chip";' \
+  's/tag = dinamic_shape_matches(bytes, size) ? "dinamic" : "refused-chip";/tag = "refused-chip";/' \
+  'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'
+
+# The classifier must accept a valid Zaxxon shape: forcing every type-18 image
+# to refused-chip makes the two implementations diverge.
+mutant zaxxon-classifier-divergence \
+  "$TRUSTED_CLASSIFY" tests/cartridge_classify.c \
+  'tag = zaxxon_shape_matches(bytes, size) ? "zaxxon" : "refused-chip";' \
+  's/tag = zaxxon_shape_matches(bytes, size) ? "zaxxon" : "refused-chip";/tag = "refused-chip";/' \
+  'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'
