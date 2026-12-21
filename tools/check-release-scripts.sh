@@ -1344,6 +1344,12 @@ case "$1" in
           0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         printf 'authored_dinamic_crt_sha256=%s\n' \
           0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_ocean_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_gs3_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_zaxxon_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         break
       fi
       previous=$argument

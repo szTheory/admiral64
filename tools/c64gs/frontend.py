@@ -353,6 +353,88 @@ def exercise_dinamic():
     quit_to_es_de(1)
 
 
+def exercise_ocean():
+    """Launch the authored Ocean fixture and require its bank cells and PCM.
+
+    The fixture writes bank values 0-3 to $DE00 and copies each bank's $8201
+    screen code into $0400-$0403. The four codes are authored glyphs and column
+    4 is the cleared control, so the four lit cells together prove the write
+    latch selected each bank in turn.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 1, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 2, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 3, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 4, 3, 2) != (255, 255, 255),
+            "ES-DE launches the Ocean fixture to its four bank cells")
+    wait_for("RetroArch Ocean audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the Ocean launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
+def exercise_gs3():
+    """Launch the authored GS3 fixture and require its bank cells and PCM.
+
+    The fixture selects banks by write address ($DE00, $DE05, $DE3F) and then
+    reads $DE00 to reset to bank 0, copying each selected bank's $8201 screen
+    code into $0400-$0403. The four codes are authored glyphs and column 4 is
+    the cleared control, so the four lit cells prove both the address latch and
+    the read reset.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 1, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 2, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 3, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 4, 3, 2) != (255, 255, 255),
+            "ES-DE launches the GS3 fixture to its four bank cells")
+    wait_for("RetroArch GS3 audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the GS3 launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
+def exercise_zaxxon():
+    """Launch the authored Zaxxon fixture and require its bank cells and PCM.
+
+    The fixture reads $8000 and $9000 to select ROMH banks 0 and 1 by address
+    bit 12, then repeats, copying each selected bank's $A201 screen code into
+    $0400-$0403. The four codes are authored glyphs and column 4 is the cleared
+    control, so the four lit cells prove the read-address selection.
+    """
+    launch(from_system_view=True)
+    image = screenshot()
+    require(pixel(image, 0, 0, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 1, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 2, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 3, 3, 2) == (255, 255, 255)
+            and pixel(image, 0, 4, 3, 2) != (255, 255, 255),
+            "ES-DE launches the Zaxxon fixture to its four bank cells")
+    wait_for("RetroArch Zaxxon audio delivery",
+             lambda: PCM.exists() and stereo_pcm())
+    require(stereo_pcm(),
+            "RetroArch delivers nonzero stereo PCM to both channels")
+    launch_message = (f'Launching game "{Path(ROM_NAME).stem}" from system '
+                      f'"Commodore 64 Games System (c64gs)"')
+    require((LOGS / "es-de.log").read_text().count(launch_message) == 1,
+            "the Zaxxon launch uses the Commodore 64 Games System entry")
+    quit_to_es_de(1)
+
+
 def exercise_halt():
     """Launch the halting cartridge and require its notice in the core log."""
     launch(from_system_view=True)
@@ -400,6 +482,12 @@ def main():
                 exercise_magic_desk()
             elif mode == "dinamic":
                 exercise_dinamic()
+            elif mode == "ocean":
+                exercise_ocean()
+            elif mode == "gs3":
+                exercise_gs3()
+            elif mode == "zaxxon":
+                exercise_zaxxon()
             else:
                 exercise()
         finally:

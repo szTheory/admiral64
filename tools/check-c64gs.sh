@@ -107,9 +107,9 @@ image=$(cat "$work/image")
 printf 'check-c64gs: firmware=%s candidate_manifest=%s source=%s image=%s\n' \
   "$mode" "$manifest" "$revision" "$image"
 status=0
-# The authored route now makes five ES-DE launches (Beacon, 16 KiB, Ultimax,
-# Dinamic and Magic Desk), so the three-launch 240-second budget is deliberately
-# raised.
+# The authored route now makes eight ES-DE launches (Beacon, 16 KiB, Ultimax,
+# Dinamic, Ocean, GS3, Zaxxon and Magic Desk), so the three-launch 240-second
+# budget is deliberately raised.
 docker run --rm --init --cidfile "$work/container" --pull never --platform linux/amd64 \
   --network none --read-only --tmpfs /tmp:exec,size=768m \
   --user "$(id -u):$(id -g)" \
@@ -117,7 +117,7 @@ docker run --rm --init --cidfile "$work/container" --pull never --platform linux
   --mount "type=bind,source=$work/system,target=/firmware,readonly" \
   --mount "type=bind,source=$candidate,target=/candidate,readonly" \
   --mount "type=bind,source=$root/tools/c64gs,target=/smoke,readonly" \
-  "$image" timeout -k 5s 360s /smoke/run.sh "$mode" > "$work/run.log" 2>&1 ||
+  "$image" timeout -k 5s 900s /smoke/run.sh "$mode" > "$work/run.log" 2>&1 ||
   status=$?
 cat "$work/run.log"
 [ "$status" -eq 0 ] || fail "container route exited with status $status"
@@ -135,6 +135,9 @@ authored16=
 authored_ultimax=
 authored_magic_desk=
 authored_dinamic=
+authored_ocean=
+authored_gs3=
+authored_zaxxon=
 if [ "$mode" = authored ]; then
   authored16=$(sed -n 's/^authored16_crt_sha256=//p' "$work/run.log" | tail -n 1)
   case "$authored16" in
@@ -160,6 +163,24 @@ if [ "$mode" = authored ]; then
   esac
   [ "${#authored_dinamic}" -eq 64 ] ||
     fail 'authored Dinamic digest must be 64 hex characters'
+  authored_ocean=$(sed -n 's/^authored_ocean_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_ocean" in
+    ''|*[!0-9a-f]*) fail 'authored Ocean digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_ocean}" -eq 64 ] ||
+    fail 'authored Ocean digest must be 64 hex characters'
+  authored_gs3=$(sed -n 's/^authored_gs3_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_gs3" in
+    ''|*[!0-9a-f]*) fail 'authored GS3 digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_gs3}" -eq 64 ] ||
+    fail 'authored GS3 digest must be 64 hex characters'
+  authored_zaxxon=$(sed -n 's/^authored_zaxxon_crt_sha256=//p' "$work/run.log" | tail -n 1)
+  case "$authored_zaxxon" in
+    ''|*[!0-9a-f]*) fail 'authored Zaxxon digest is missing or not lowercase hex' ;;
+  esac
+  [ "${#authored_zaxxon}" -eq 64 ] ||
+    fail 'authored Zaxxon digest must be 64 hex characters'
 fi
 # The receipt names its mode twice, so an authored pass cannot be read as stock
 # evidence or overwrite it.
@@ -179,6 +200,9 @@ receipt_part=$(mktemp "$receipts/.c64gs.XXXXXX")
     printf 'authored_ultimax_crt_sha256=%s\n' "$authored_ultimax"
     printf 'authored_magic_desk_crt_sha256=%s\n' "$authored_magic_desk"
     printf 'authored_dinamic_crt_sha256=%s\n' "$authored_dinamic"
+    printf 'authored_ocean_crt_sha256=%s\n' "$authored_ocean"
+    printf 'authored_gs3_crt_sha256=%s\n' "$authored_gs3"
+    printf 'authored_zaxxon_crt_sha256=%s\n' "$authored_zaxxon"
   fi
   printf 'source_revision=%s\n' "$revision"
   printf 'candidate_manifest=%s\n' "$manifest"
