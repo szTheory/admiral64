@@ -324,6 +324,29 @@ mutant_witness gs3-read-reset \
   's/if (!is_write && descriptor->io_read_resets_bank != 0U &&/if (!is_write \&\& 0 \&\&/' \
   DECODE_GS3_READ_RESET
 
+# A Dinamic write must not latch: the READ_ADDRESS branch returns on a write.
+# Removing that early return lets the write value select a bank, so the decode
+# sweep's post-write "bank stays 3" witness fails.
+mutant_witness dinamic-write-no-latch \
+  'if (is_write) {' \
+  's/if (is_write) {/if (0) {/' \
+  DECODE_DINAMIC_NO_WRITE_LATCH
+
+# Zaxxon selects ROMH bank 0 or 1 by address bit 12. Forcing the selected bank
+# to 0 makes a $9000 read keep bank 0, so the ROMH-select witness fails.
+mutant_witness zaxxon-address-bit \
+  'selected = ((size_t)address >> descriptor->select_bit) & 1U;' \
+  's/selected = ((size_t)address >> descriptor->select_bit) & 1U;/selected = 0U;/' \
+  DECODE_ZAXXON_ROMH_SELECT
+
+# Zaxxon mirrors its fixed 4 KiB ROML at $8000-$9FFF. Shifting the second copy
+# by one byte breaks the mirror without over-reading, so the mirror witness
+# fails on the high half's first byte.
+mutant_witness zaxxon-mirror \
+  'memcpy(candidate->bus.roml + 4096U, image->roml.data, 4096U);' \
+  's/memcpy(candidate->bus.roml + 4096U, image->roml.data, 4096U);/memcpy(candidate->bus.roml + 4095U, image->roml.data, 4096U);/' \
+  DECODE_ZAXXON_MIRROR
+
 # The latch-removal fixture mutants run the fixture boot rows, not the decode
 # sweep: removing the Ocean value latch breaks the bank-marker loop, and
 # removing the GS3 read-reset leaves bank 63 selected after the reset read.
@@ -336,3 +359,17 @@ mutant_fixture_witness gs3-read-reset-removed '^native_cartridge_gs3$' \
   'if (!is_write && descriptor->io_read_resets_bank != 0U &&' \
   's/if (!is_write && descriptor->io_read_resets_bank != 0U &&/if (!is_write \&\& 0 \&\&/' \
   'NATIVE_CARTRIDGE_GS3 painted glyph column'
+
+# Removing the Dinamic read latch leaves bank 0 selected, so the fixture's
+# bank-1 marker fails after the $DE01 read.
+mutant_fixture_witness dinamic-latch-removed '^native_cartridge_dinamic$' \
+  'if (is_write) {' \
+  's/if (is_write) {/if (1) {/' \
+  'NATIVE_CARTRIDGE_DINAMIC bank 1 marker'
+
+# Removing the Zaxxon address-bit select keeps ROMH bank 0 selected, so the
+# fixture's bank-1 marker fails after the $9000 read.
+mutant_fixture_witness zaxxon-select-removed '^native_cartridge_zaxxon$' \
+  'selected = ((size_t)address >> descriptor->select_bit) & 1U;' \
+  's/selected = ((size_t)address >> descriptor->select_bit) & 1U;/selected = 0U;/' \
+  'NATIVE_CARTRIDGE_ZAXXON ROMH bank 1 marker'

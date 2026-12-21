@@ -702,18 +702,21 @@ static int decode_sweep_zaxxon(a64_machine *machine, const uint8_t table[24]) {
                "DECODE_ZAXXON_ROMH_0")) {
     return 0;
   }
-  if (!require(a64_bus_read_cpu(machine, 0x9000U) == 0x09U,
-               "DECODE_ZAXXON_SELECT_1_READ") ||
-      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
-               "DECODE_ZAXXON_ROMH_SELECT")) {
-    return 0;
-  }
+  /* Assert the mirror before the select-1 row: both observe the high half's
+   * first byte, so a broken mirror must fail at DECODE_ZAXXON_MIRROR rather
+   * than being masked by the subsuming select-1 read. */
   {
     const uint8_t low = a64_bus_read_cpu(machine, 0x8000U);
     const uint8_t high = a64_bus_read_cpu(machine, 0x9000U);
     if (!require(low == high && low == 0x09U, "DECODE_ZAXXON_MIRROR")) {
       return 0;
     }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x9000U) == 0x09U,
+               "DECODE_ZAXXON_SELECT_1_READ") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+               "DECODE_ZAXXON_ROMH_SELECT")) {
+    return 0;
   }
   if (!require(a64_bus_read_cpu(machine, 0x8FFFU) == 0x00U,
                "DECODE_ZAXXON_SELECT_0_READ_LOW") ||

@@ -1,7 +1,8 @@
 #!/bin/sh
 # The ASan/UBSan boundary gate: a temporary build with the address and
-# undefined-behavior sanitizers runs the banked, preflight, latch, Zaxxon and
-# differential-matrix cases. It is a phase gate, never part of the fast check.
+# undefined-behavior sanitizers runs the banked, preflight, latch, Zaxxon,
+# differential-matrix and the Dinamic and Zaxxon fixture cases. It is a phase
+# gate, never part of the fast check.
 #
 # Usage: tools/check-asan.sh
 set -eu
@@ -49,7 +50,7 @@ fi
 
 if ! ctest --test-dir "$build" --no-tests=error --output-on-failure \
   --timeout 60 \
-  -R '^(native_mapper_banked|native_mapper_preflight|native_mapper_latch|native_mapper_zaxxon|crt_decode_matrix|native_cartridge_decode|native_cartridge_ocean|native_cartridge_gs3)$' \
+  -R '^(native_mapper_banked|native_mapper_preflight|native_mapper_latch|native_mapper_zaxxon|crt_decode_matrix|native_cartridge_decode|native_cartridge_ocean|native_cartridge_gs3|native_cartridge_dinamic|native_cartridge_zaxxon)$' \
   >"$log" 2>&1; then
   cat "$log" >&2
   fail 'a sanitizer case failed'
