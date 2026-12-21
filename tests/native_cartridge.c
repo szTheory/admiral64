@@ -4,6 +4,7 @@
 #include "fixtures/cartridge_decode_ultimax.h"
 #include "fixtures/cartridge_decode_magic_desk.h"
 #include "fixtures/cartridge_decode_ocean.h"
+#include "fixtures/cartridge_decode_gs3.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 #include "../integrations/libretro/crt_decode.h"
@@ -22,6 +23,10 @@
 
 #ifndef A64_CARTRIDGE_DECODE_OCEAN_PRESENT
 #error "capture the pinned VICE 3.9 Ocean decode table: tests/fixtures/cartridge_decode_ocean.h lacks A64_CARTRIDGE_DECODE_OCEAN_PRESENT; re-derive it with tools/capture-cartridge-decode-ocean.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_GS3_PRESENT
+#error "capture the pinned VICE 3.9 GS3 decode table: tests/fixtures/cartridge_decode_gs3.h lacks A64_CARTRIDGE_DECODE_GS3_PRESENT; re-derive it with tools/capture-cartridge-decode-gs3.sh"
 #endif
 
 #include <stdio.h>
@@ -474,6 +479,94 @@ static int decode_sweep_ocean(a64_machine *machine, const uint8_t table[24]) {
                  "DECODE_OCEAN_NO_LATCH");
 }
 
+/* Stable per-row witnesses for the GS3 table's own column invariants. */
+static const char *const decode_gs3_table_8000_witness[9] = {
+    "DECODE_GS3_TABLE_8000_ROW_0", "DECODE_GS3_TABLE_8000_ROW_1",
+    "DECODE_GS3_TABLE_8000_ROW_2", "DECODE_GS3_TABLE_8000_ROW_3",
+    "DECODE_GS3_TABLE_8000_ROW_4", "DECODE_GS3_TABLE_8000_ROW_5",
+    "DECODE_GS3_TABLE_8000_ROW_6", "DECODE_GS3_TABLE_8000_ROW_7",
+    "DECODE_GS3_TABLE_8000_ROW_8"};
+static const char *const decode_gs3_table_a000_witness[9] = {
+    "DECODE_GS3_TABLE_A000_ROW_0", "DECODE_GS3_TABLE_A000_ROW_1",
+    "DECODE_GS3_TABLE_A000_ROW_2", "DECODE_GS3_TABLE_A000_ROW_3",
+    "DECODE_GS3_TABLE_A000_ROW_4", "DECODE_GS3_TABLE_A000_ROW_5",
+    "DECODE_GS3_TABLE_A000_ROW_6", "DECODE_GS3_TABLE_A000_ROW_7",
+    "DECODE_GS3_TABLE_A000_ROW_8"};
+static const char *const decode_gs3_table_d020_witness[9] = {
+    "DECODE_GS3_TABLE_D020_ROW_0", "DECODE_GS3_TABLE_D020_ROW_1",
+    "DECODE_GS3_TABLE_D020_ROW_2", "DECODE_GS3_TABLE_D020_ROW_3",
+    "DECODE_GS3_TABLE_D020_ROW_4", "DECODE_GS3_TABLE_D020_ROW_5",
+    "DECODE_GS3_TABLE_D020_ROW_6", "DECODE_GS3_TABLE_D020_ROW_7",
+    "DECODE_GS3_TABLE_D020_ROW_8"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same nine writes and
+ * reads. The $DE00 column is recorded but never asserted: VICE returns 0 on a
+ * read while the machine returns open bus, and a read resets the bank, so the
+ * witness is the post-read bank in the $8000 column. */
+static int decode_sweep_gs3(a64_machine *machine, const uint8_t table[36]) {
+  static const uint8_t bank_8000[9] = {0x09U, 0x09U, 0x7FU, 0x41U, 0x09U,
+                                       0x7FU, 0x7FU, 0x7FU, 0x09U};
+  for (unsigned row = 0U; row < 9U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_gs3_table_8000_witness[row]) ||
+        !require(table[row * 4U + 1U] == 0x94U,
+                 decode_gs3_table_a000_witness[row]) ||
+        !require((table[row * 4U + 2U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 2U] != 0x7CU,
+                 decode_gs3_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x94U,
+               "DECODE_GS3_A000_BASIC")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_ADDRESS")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE01U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x41U,
+               "DECODE_GS3_VALUE_IGNORED")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE40U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_MIRROR")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE7FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_MIRROR_HIGH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDF00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_NO_LATCH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_BANK_63")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  return require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 "DECODE_GS3_READ_RESET");
+}
+
 /* The committed capture is the independent reference: assert its own column
  * invariants first, then drive the machine. The $DE00 column is recorded but
  * never asserted because the latch is write-only and the capture reads open
@@ -661,6 +754,38 @@ static int test_decode(void) {
                                                   &diagnostic) == A64_OK,
                  "the Ocean image boots for the decode sweep") ||
         !decode_sweep_ocean(machine, a64_cartridge_decode_ocean)) {
+      goto done;
+    }
+  }
+
+  {
+    /* A 64-bank GS3 block is 512 KiB, so it is a static local, never a stack
+     * array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks 1..63
+     * carry 0x40 + bank at offset 0, so bank 63 reads 0x7F. */
+    static uint8_t gs3_banks[64][A64_ROML_ROM_BYTES];
+    a64_rom_view gs3_views[64];
+    a64_cartridge_descriptor gs3_descriptor;
+    image_roml_initialize(gs3_banks[0]);
+    for (unsigned bank = 1U; bank < 64U; ++bank) {
+      memset(gs3_banks[bank], 0, A64_ROML_ROM_BYTES);
+      gs3_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 64U; ++bank) {
+      gs3_views[bank] = (a64_rom_view){gs3_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_GS3,
+                                               &gs3_descriptor) == 1,
+                 "the GS3 layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_GS3,
+        (a64_rom_view){gs3_banks[0], A64_ROML_ROM_BYTES}, gs3_views, 64U,
+        &gs3_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the GS3 image boots for the decode sweep") ||
+        !decode_sweep_gs3(machine, a64_cartridge_decode_gs3)) {
       goto done;
     }
   }

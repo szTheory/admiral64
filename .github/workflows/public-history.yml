@@ -150,6 +150,7 @@ jobs:
           tools/capture-cartridge-decode-ultimax.sh --check
           tools/capture-cartridge-decode-magic-desk.sh --check
           tools/capture-cartridge-decode-ocean.sh --check
+          tools/capture-cartridge-decode-gs3.sh --check
       - name: Prove a perturbed committed table fails its capture check
         run: tools/check-capture-mutant.sh
       - name: Prove the cartridge decode gate catches planted mutations
