@@ -360,9 +360,12 @@ static int layout_matches_tag(a64_cartridge_layout layout, const char *tag) {
 }
 
 /* The only place the decoder's refusal strings meet the classifier's category
- * vocabulary. Every string is named explicitly here; this function calls no
- * decoder or classifier helper. A CHIP-level truncation is a refused-chip
- * case, not a refused-header one, so the 79-byte 8 KiB case agrees. */
+ * vocabulary; this function calls no decoder or classifier helper. Only the
+ * strings a matrix case can reach are named here. Every other refusal,
+ * including the Dinamic and Zaxxon shape strings, falls through to refused-chip,
+ * which is the tag the classifier reports for those bytes. A CHIP-level
+ * truncation is a refused-chip case, not a refused-header one, so the 79-byte
+ * 8 KiB case agrees. */
 static const char *decoder_reason_to_category(const char *reason) {
   if (strcmp(reason, "header is truncated") == 0 ||
       strcmp(reason, "header signature is invalid") == 0 ||
@@ -371,11 +374,6 @@ static const char *decoder_reason_to_category(const char *reason) {
   }
   if (strcmp(reason, "only CRT version 1.0 is supported") == 0) {
     return "refused-version";
-  }
-  if (strcmp(reason, "only normal hardware type 0 is supported") == 0 ||
-      strcmp(reason,
-             "bank-switched cartridge hardware types are not supported") == 0) {
-    return "bank-switched";
   }
   /* The decoder reaches its Ultimax parser on the (1,0) pair before it names a
    * non-zero hardware type; the classifier calls that same header
