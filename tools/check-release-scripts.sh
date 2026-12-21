@@ -1798,6 +1798,7 @@ case_replay_line() {
 RUNBOOK="$PROJECT_ROOT/docs/deck-qualification.md"
 CHECKLIST="$PROJECT_ROOT/docs/release-checklist.md"
 MAINTAINER="$PROJECT_ROOT/docs/maintainer-workflow.md"
+RELEASING="$PROJECT_ROOT/docs/releasing.md"
 
 line_of() {
   grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
@@ -1945,6 +1946,27 @@ case_doc_checklist() {
   if grep -nE 'git[[:space:]]+(push|tag)|gh[[:space:]]+(release|api|pr)|curl[[:space:]]' \
       "$CHECKLIST" "$RUNBOOK"; then
     die 'a publication action is in the documents'
+  fi
+}
+
+# The releasing doc states how the release PR number is parsed, the prs_created
+# guard and the receipt exclusion. A scratch copy with the parsed-PR line deleted
+# must fail the same needles.
+case_doc_releasing() {
+  [ -s "$RELEASING" ] || die 'docs/releasing.md is missing'
+  present() {
+    grep -qF -- 'parses the release PR number' "$1" &&
+      grep -qF -- 'prs_created' "$1" &&
+      grep -qF -- 'release/receipts/' "$1" &&
+      grep -qF -- 'mode=frozen' "$1"
+  }
+  present "$RELEASING" || die 'the releasing doc is missing a fact'
+  tree=$CASE/tree
+  mkdir -p "$tree/docs"
+  cp "$RELEASING" "$tree/docs/releasing.md"
+  edit "$tree/docs/releasing.md" '/parses the release PR number/d'
+  if present "$tree/docs/releasing.md"; then
+    die 'the scratch releasing doc still passes'
   fi
 }
 
@@ -2535,6 +2557,7 @@ check 'release-please parses the pr JSON to a number' case_release_please_pr
 check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
+check 'the releasing doc names the parsed PR and the receipt exclusion' case_doc_releasing
 check 'the maintainer workflow documents the fast check, --case and the Docker cache' \
   case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths
