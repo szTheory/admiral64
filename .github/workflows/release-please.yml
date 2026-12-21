@@ -2,12 +2,13 @@ name: Release please
 
 # Opens or updates the release pull request from Conventional Commits. The
 # manifest baselines at 0.5.0, which is published. The release App is installed
-# and its client ID and private key are stored. This workflow stays
-# dispatch-only until the next milestone's first real feat: a run at the 0.5.0
-# baseline would propose 0.6.0 because the landing merge commit is a feat after
-# the v0.5.0 tag. Use dry_run=true to prove the wiring. In v5 the `pr` output is
-# a JSON object string, so the sync job parses `.number` with
-# tools/release-please-pr.sh and never splices the JSON into a gh command.
+# and its client ID and private key are stored. The push trigger is enabled
+# because the v0.11 evidence is committed and the 0.6.0 release is due; a run
+# at the 0.5.0 baseline proposes 0.6.0, and the release PR's changelog drops the
+# v0.9 landing line before it merges. Use dry_run=true to prove the wiring
+# without opening a release PR. In v5 the `pr` output is a JSON object string,
+# so the sync job parses `.number` with tools/release-please-pr.sh and never
+# splices the JSON into a gh command.
 
 on:
   workflow_dispatch:
@@ -17,8 +18,8 @@ on:
         required: false
         default: false
         type: boolean
-  # push:
-  #   branches: [main]
+  push:
+    branches: [main]
 
 concurrency:
   group: release-please

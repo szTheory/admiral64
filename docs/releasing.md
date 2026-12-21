@@ -110,9 +110,11 @@ Prove the wiring without opening a release PR:
 gh workflow run release-please.yml --ref main -f dry_run=true
 ```
 
-The push trigger stays commented until the next milestone's first real `feat:`,
-because a run at the 0.5.0 baseline proposes 0.6.0 from the landing merge
-commit. Uncomment `push: branches: [main]` when that first `feat:` is ready.
+The push trigger is enabled: the v0.11 evidence is committed and the 0.6.0
+release is due, so a push to `main` runs release-please. Commits after the
+release merge use only hidden types (`chore:`, `docs:`, `test:`, `ci:`,
+`build:`, `refactor:`), so they never open another release PR; a `feat:` or
+`fix:` after the merge would propose the next version.
 
 ## Recovery
 
