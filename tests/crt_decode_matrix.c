@@ -409,6 +409,34 @@ static int matrix_case(const char *name, const uint8_t *bytes, size_t size) {
   return 1;
 }
 
+/* Run matrix_case on an exactly-sized heap block so a sanitizer sees any read
+ * past the declared length. EXPECT_DECODED is the decoder verdict the case
+ * asserts, so a truncation boundary that silently decodes still fails. */
+static int matrix_case_exact(const char *name, const crt_builder *builder,
+                             size_t size, int expect_decoded) {
+  const size_t alloc = size == 0U ? 1U : size;
+  uint8_t *block = malloc(alloc);
+  a64_crt_spans spans = {0};
+  const char *error;
+  int passed;
+  if (block == NULL) {
+    (void)fprintf(stderr, "FAIL: MATRIX_EXACT_ALLOC %s\n", name);
+    exit(1);
+  }
+  memcpy(block, builder->bytes, size);
+  error = a64_parse_crt(block, size, &spans);
+  passed = matrix_case(name, block, size);
+  if (((error == NULL) ? 1 : 0) != expect_decoded) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_EXACT_VERDICT %s (decoder=%s expected=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  expect_decoded ? "accepted" : "refused");
+    passed = 0;
+  }
+  free(block);
+  return passed;
+}
+
 /* The type arm must precede the EXROM/GAME pair: a type-19 image declaring
  * (0,1) is Magic Desk even though the pair alone selects the 8 KiB route. */
 static int type_first_magic_desk_pair_high(const char *name,
@@ -465,6 +493,42 @@ static int type_first_gs3_pair_high(const char *name, const uint8_t *bytes,
   return 1;
 }
 
+/* A type-17 image declaring (0,1) is Dinamic, not the 8 KiB route. */
+static int type_first_dinamic_pair_high(const char *name,
+                                        const uint8_t *bytes, size_t size) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error != NULL || spans.layout != A64_CARTRIDGE_LAYOUT_DINAMIC ||
+      strcmp(tag, "dinamic") != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_TYPE_FIRST_DINAMIC_PAIR_HIGH %s "
+                  "(decoder=%s layout=%s tag=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  layout_name(spans.layout), tag);
+    return 0;
+  }
+  return 1;
+}
+
+/* A type-18 image declaring (0,0) is Zaxxon, not the 16 KiB route. */
+static int type_first_zaxxon_pair_low(const char *name, const uint8_t *bytes,
+                                      size_t size) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error != NULL || spans.layout != A64_CARTRIDGE_LAYOUT_ZAXXON ||
+      strcmp(tag, "zaxxon") != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_TYPE_FIRST_ZAXXON_PAIR_LOW %s "
+                  "(decoder=%s layout=%s tag=%s)\n",
+                  name, error == NULL ? "accepted" : error,
+                  layout_name(spans.layout), tag);
+    return 0;
+  }
+  return 1;
+}
+
 int main(void) {
   static const uint16_t banked_types[] = {5U, 15U, 17U, 18U};
   static const uint16_t magic_two[] = {0U, 1U};
@@ -476,6 +540,12 @@ int main(void) {
   static const uint16_t magic_bank_64[] = {0U, 64U};
   static const uint16_t ocean_duplicate[] = {0U, 0U, 1U, 2U};
   static const uint16_t ocean_gap[] = {0U, 1U, 3U, 4U};
+  /* Sixteen Dinamic packets with bank 0 twice and bank 15 missing, and a
+   * gapped sequence that skips bank 15 and includes bank 16. */
+  static const uint16_t dinamic_duplicate[] = {
+      0U, 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U};
+  static const uint16_t dinamic_gap[] = {
+      0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U, 16U};
   /* A 512 KiB builder is static, never a stack local. */
   static crt_builder builder;
   int passed = 1;
@@ -527,12 +597,11 @@ int main(void) {
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("trailing-byte", builder.bytes, builder.size);
 
-  /* Types 5 and 15 now reach their own parsers on every pair value, so a
-   * one-CHIP type-5 or type-15 image is refused by the Ocean/GS3 count reason
-   * and tagged refused-chip. Types 17 and 18 still reach the pair routes: the
-   * (0,1) route names the type, the (0,0) route names bank-switched, the (1,0)
-   * route refuses at the Ultimax parser, and the classifier tags all three
-   * bank-switched. */
+  /* Types 5, 15, 17 and 18 reach their own parsers on every pair value, so a
+   * one-CHIP image of any of them is refused by that parser's reason and
+   * tagged refused-chip. A one-CHIP type-17 shape is refused by the Dinamic
+   * count reason and a one-CHIP type-18 shape by the Zaxxon shape reason; the
+   * loop itself is unchanged. */
   {
     size_t index;
     for (index = 0U; index < sizeof(banked_types) / sizeof(banked_types[0]);
@@ -703,6 +772,126 @@ int main(void) {
   crt_append_trailing(&builder, 0xAAU);
   passed &= matrix_case("gs3-trailing-byte", builder.bytes, builder.size);
 
+  /* Dinamic refusals: 15 and 17 banks, a duplicate bank, a gap, a wrong load,
+   * a wrong declared size, a wrong image size, a non-zero ROM type, a reserved
+   * byte and a trailing byte. */
+  {
+    uint16_t dinamic_15[16];
+    uint16_t dinamic_17[17];
+    size_t index;
+    for (index = 0U; index < 15U; ++index) {
+      dinamic_15[index] = (uint16_t)index;
+    }
+    for (index = 0U; index < 17U; ++index) {
+      dinamic_17[index] = (uint16_t)index;
+    }
+    build_dinamic_banks(&builder, dinamic_15, 15U, 0U, 1U);
+    passed &= matrix_case("dinamic-15-banks", builder.bytes, builder.size);
+    build_dinamic_banks(&builder, dinamic_17, 17U, 0U, 1U);
+    passed &= matrix_case("dinamic-17-banks", builder.bytes, builder.size);
+  }
+  build_dinamic_banks(&builder, dinamic_duplicate, 16U, 0U, 1U);
+  passed &= matrix_case("dinamic-duplicate-bank", builder.bytes, builder.size);
+  build_dinamic_banks(&builder, dinamic_gap, 16U, 0U, 1U);
+  passed &= matrix_case("dinamic-gap", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  crt_set_chip_load(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
+                    UINT16_C(0x9000));
+  passed &= matrix_case("dinamic-wrong-load", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES,
+                             (uint32_t)MATRIX_CHIP_PACKET_BYTES + 1U);
+  passed &=
+      matrix_case("dinamic-wrong-declared-size", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  /* No image-size knob: patch the first packet's image-size field directly. */
+  put_be16(builder.bytes + MATRIX_HEADER_BYTES + 14U,
+           (uint16_t)(A64_ROML_ROM_BYTES - 1U));
+  passed &= matrix_case("dinamic-wrong-image-size", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  crt_set_chip_rom_type(&builder, MATRIX_HEADER_BYTES, UINT16_C(1));
+  passed &= matrix_case("dinamic-wrong-rom-type", builder.bytes, builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  crt_set_reserved_byte(&builder, 0U, 1U);
+  passed &= matrix_case("dinamic-reserved-nonzero", builder.bytes,
+                        builder.size);
+  build_dinamic(&builder, 0U, 1U);
+  crt_append_trailing(&builder, 0xAAU);
+  passed &= matrix_case("dinamic-trailing-byte", builder.bytes, builder.size);
+
+  /* Zaxxon refusals: the 8 KiB-ROML variant, a wrong first-chip load, declared
+   * size, image size and bank, a ROMH bank above 1, a duplicate ROMH bank, a
+   * reserved byte and a trailing byte. */
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES,
+                             (uint32_t)MATRIX_CHIP_PACKET_BYTES);
+  put_be16(builder.bytes + MATRIX_HEADER_BYTES + 14U,
+           (uint16_t)A64_ROML_ROM_BYTES);
+  passed &= matrix_case("zaxxon-8k-roml-variant", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_load(&builder, MATRIX_HEADER_BYTES, UINT16_C(0x9000));
+  passed &= matrix_case("zaxxon-wrong-first-load", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_declared_size(&builder, MATRIX_HEADER_BYTES, 4111U);
+  passed &= matrix_case("zaxxon-wrong-declared-size", builder.bytes,
+                        builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  put_be16(builder.bytes + MATRIX_HEADER_BYTES + 14U, 4095U);
+  passed &= matrix_case("zaxxon-wrong-image-size", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_bank(&builder, MATRIX_HEADER_BYTES, 1U);
+  passed &= matrix_case("zaxxon-first-bank-1", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_bank(&builder, MATRIX_HEADER_BYTES +
+                                  (MATRIX_CHIP_HEADER_BYTES + 4096U) +
+                                  MATRIX_CHIP_PACKET_BYTES,
+                    2U);
+  passed &= matrix_case("zaxxon-romh-bank-2", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_chip_bank(&builder, MATRIX_HEADER_BYTES +
+                                  (MATRIX_CHIP_HEADER_BYTES + 4096U) +
+                                  MATRIX_CHIP_PACKET_BYTES,
+                    0U);
+  passed &= matrix_case("zaxxon-romh-duplicate", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_set_reserved_byte(&builder, 0U, 1U);
+  passed &= matrix_case("zaxxon-reserved-nonzero", builder.bytes, builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  crt_append_trailing(&builder, 0xAAU);
+  passed &= matrix_case("zaxxon-trailing-byte", builder.bytes, builder.size);
+
+  /* Exact-size truncation boundaries. The full lengths decode; every shorter
+   * length is refused. matrix_case_exact copies the first SIZE bytes into an
+   * exactly-sized heap block so a sanitizer sees any read past the length. */
+  {
+    static const size_t dinamic_truncations[] = {0U, 1U, 63U, 64U,
+                                                 79U, 80U, 131391U};
+    static const size_t zaxxon_truncations[] = {0U, 1U, 63U, 64U,
+                                                79U, 80U, 20591U};
+    size_t index;
+    build_dinamic(&builder, 0U, 1U);
+    for (index = 0U;
+         index < sizeof(dinamic_truncations) / sizeof(dinamic_truncations[0]);
+         ++index) {
+      char name[40];
+      (void)snprintf(name, sizeof(name), "dinamic-truncated-%zu",
+                     dinamic_truncations[index]);
+      passed &=
+          matrix_case_exact(name, &builder, dinamic_truncations[index], 0);
+    }
+    passed &= matrix_case_exact("dinamic-exact-131392", &builder, 131392U, 1);
+    build_zaxxon(&builder, 0U, 0U);
+    for (index = 0U;
+         index < sizeof(zaxxon_truncations) / sizeof(zaxxon_truncations[0]);
+         ++index) {
+      char name[40];
+      (void)snprintf(name, sizeof(name), "zaxxon-truncated-%zu",
+                     zaxxon_truncations[index]);
+      passed &= matrix_case_exact(name, &builder, zaxxon_truncations[index], 0);
+    }
+    passed &= matrix_case_exact("zaxxon-exact-20592", &builder, 20592U, 1);
+  }
+
   /* Truncation boundaries: a type-5 image cut inside the first CHIP header and
    * a type-15 image one byte short of the exact 64-bank length. */
   build_ocean(&builder, 4U, 0U, 1U);
@@ -749,6 +938,16 @@ int main(void) {
   build_gs3(&builder, 0U, 1U);
   passed &= type_first_gs3_pair_high("type15-(0,1)", builder.bytes,
                                      builder.size);
+
+  /* Type-first dispatch for the Dinamic and Zaxxon arms: a type-17 image
+   * declaring (0,1) is Dinamic and a type-18 image declaring (0,0) is Zaxxon,
+   * not the 8 KiB or 16 KiB route. */
+  build_dinamic(&builder, 0U, 1U);
+  passed &= type_first_dinamic_pair_high("type17-(0,1)", builder.bytes,
+                                         builder.size);
+  build_zaxxon(&builder, 0U, 0U);
+  passed &= type_first_zaxxon_pair_low("type18-(0,0)", builder.bytes,
+                                       builder.size);
 
   return passed ? 0 : 1;
 }
