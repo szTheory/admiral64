@@ -645,8 +645,9 @@ int main(void) {
   /* Types 5, 15, 17 and 18 reach their own parsers on every pair value, so a
    * one-CHIP image of any of them is refused by that parser's reason and
    * tagged refused-chip. A one-CHIP type-17 shape is refused by the Dinamic
-   * count reason and a one-CHIP type-18 shape by the Zaxxon shape reason; the
-   * loop itself is unchanged. */
+   * count reason; a one-CHIP type-18 shape declares an 8208-byte ROML, so it
+   * is refused by the Zaxxon 8 KiB-ROML-variant reason before the shape fields
+   * are read. The loop itself is unchanged. */
   {
     size_t index;
     for (index = 0U; index < sizeof(banked_types) / sizeof(banked_types[0]);
