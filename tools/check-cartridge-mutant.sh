@@ -48,9 +48,10 @@ stage() {
   cp "$TRUSTED_MACHINE" "$source_root/src/machine.c"
 }
 
-# run_decode NAME: build and run only native_cartridge_decode; returns the
-# CTest status.
-run_decode() {
+# run_case NAME REGEX: build native_cartridge_test and run only the CTest rows
+# matching REGEX; returns the CTest status. The regex lets a fixture mutant run
+# native_cartridge_ocean/native_cartridge_gs3 instead of only the decode sweep.
+run_case() {
   build="$TASK_ROOT/$1-build"
   log="$TASK_ROOT/$1.log"
   if ! {
@@ -61,7 +62,7 @@ run_decode() {
     fail "$1 did not build"
   fi
   ctest --test-dir "$build" --no-tests=error --verbose --output-on-failure \
-    --timeout 10 -R '^native_cartridge_decode$' >"$log" 2>&1
+    --timeout 10 -R "$2" >"$log" 2>&1
 }
 
 # run_open_firmware NAME FIXTURE: build and run only the authored 16 KiB
@@ -98,7 +99,7 @@ mutant() {
     awk '/^</ { old += 1 } /^>/ { new += 1 } END { print old + 0, new + 0 }')
   [ "$changed" = '1 1' ] || fail "$name: the mutant did not change one line"
 
-  if run_decode "$name"; then
+  if run_case "$name" '^native_cartridge_decode$'; then
     fail "$name: mutant unexpectedly passed native_cartridge_decode"
   fi
   log="$TASK_ROOT/$name.log"
@@ -135,8 +136,46 @@ mutant_witness() {
     awk '/^</ { old += 1 } /^>/ { new += 1 } END { print old + 0, new + 0 }')
   [ "$changed" = '1 1' ] || fail "$name: the mutant did not change one line"
 
-  if run_decode "$name"; then
+  if run_case "$name" '^native_cartridge_decode$'; then
     fail "$name: mutant unexpectedly passed native_cartridge_decode"
+  fi
+  log="$TASK_ROOT/$name.log"
+  if grep -E '(^|\*\*\*)Timeout|\*\*\*Exception|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|Segmentation fault|Abort trap|Subprocess aborted' \
+    "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant run timed out or aborted"
+  fi
+  if ! grep -F "FAIL: $expected_witness" "$log" >/dev/null; then
+    cat "$log" >&2
+    fail "$name: mutant failed without the $expected_witness witness"
+  fi
+  printf 'check-cartridge-mutant: changed_rule=%s baseline=pass mutant=expected-failure\n' \
+    "$name"
+  grep -F "FAIL: $expected_witness" "$log"
+}
+
+# mutant_fixture_witness NAME REGEX ORIGINAL SED_SCRIPT EXPECTED_WITNESS: apply
+# one line and require the named fixture-test failure. The REGEX selects
+# native_cartridge_ocean/native_cartridge_gs3, so a latch-removal mutant is
+# exercised by the fixture boot rather than only the decode sweep.
+mutant_fixture_witness() {
+  name=$1
+  regex=$2
+  original=$3
+  script=$4
+  expected_witness=$5
+
+  [ "$(grep -Fc -- "$original" "$TRUSTED_MACHINE")" -eq 1 ] ||
+    fail "$name: the line to mutate is missing or ambiguous"
+  stage "$name"
+  mutated="$TASK_ROOT/$name-source/src/machine.c"
+  sed "$script" "$TRUSTED_MACHINE" >"$mutated"
+  changed=$(diff "$TRUSTED_MACHINE" "$mutated" |
+    awk '/^</ { old += 1 } /^>/ { new += 1 } END { print old + 0, new + 0 }')
+  [ "$changed" = '1 1' ] || fail "$name: the mutant did not change one line"
+
+  if run_case "$name" "$regex"; then
+    fail "$name: mutant unexpectedly passed $regex"
   fi
   log="$TASK_ROOT/$name.log"
   if grep -E '(^|\*\*\*)Timeout|\*\*\*Exception|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|Segmentation fault|Abort trap|Subprocess aborted' \
@@ -191,7 +230,7 @@ mutant_open_firmware() {
 }
 
 stage baseline
-if ! run_decode baseline; then
+if ! run_case baseline '^native_cartridge_decode$'; then
   cat "$TASK_ROOT/baseline.log" >&2
   fail 'trusted native_cartridge_decode baseline did not pass'
 fi
@@ -245,3 +284,55 @@ mutant_witness magic-desk-last-bank \
   '(bus->cartridge_bank_count - 1U)' \
   's/(bus->cartridge_bank_count - 1U)/0U/' \
   DECODE_MAGIC_DESK_LAST_BANK
+
+# Ocean selects by the write value, not the address. Swapping the source makes
+# the $DE00 write value 15 select bank 0, so the bank-15 witness fails.
+mutant_witness ocean-write-value \
+  '? (size_t)value' \
+  's/? (size_t)value/? (size_t)address/' \
+  DECODE_OCEAN_VALUE
+
+# Ocean mirrors the selected bank at $A000. Selecting the next bank makes the
+# post-reset mirror read bank 1 (0x41) instead of bank 0 (0x09), so the mirror
+# witness fails.
+mutant_witness ocean-romh-mirror \
+  ': machine->bus.cartridge_bank_selected;' \
+  's/: machine->bus.cartridge_bank_selected;/: machine->bus.cartridge_bank_selected + 1U;/' \
+  DECODE_OCEAN_MIRROR
+
+# GS3 selects by the write address, not the value. Reading the value instead
+# makes a $DE3F write with value 0 select bank 0, so the address witness fails.
+mutant_witness gs3-write-address \
+  ': (size_t)address;' \
+  's/: (size_t)address;/: (size_t)value;/' \
+  DECODE_GS3_ADDRESS
+
+# GS3's $DE40/$DE7F aliases mask to bank 0 and bank 63. A GS3-only 0x7F mask
+# keeps seven address bits on the 64-bank path: $DE40 selects 64 and $DE7F
+# selects 127, both out of range, so $8000 reads $FF and the $DE40 mirror
+# witness fails. The 4/8/16-bank Ocean rows take the else branch and still
+# pass, so the Ocean sweep cannot pre-empt the GS3 witness.
+mutant_witness gs3-de40-mirror \
+  'selected = source & cartridge_bank_mask(bus->cartridge_bank_count);' \
+  's/selected = source & cartridge_bank_mask(bus->cartridge_bank_count);/selected = source \& (bus->cartridge_bank_count == 64U ? 0x7FU : cartridge_bank_mask(bus->cartridge_bank_count));/' \
+  DECODE_GS3_MIRROR
+
+# A visible I/O-1 read resets the GS3 bank to 0. Disabling the read-reset
+# leaves bank 63 selected, so the post-read read-reset witness fails.
+mutant_witness gs3-read-reset \
+  'if (!is_write && descriptor->io_read_resets_bank != 0U &&' \
+  's/if (!is_write && descriptor->io_read_resets_bank != 0U &&/if (!is_write \&\& 0 \&\&/' \
+  DECODE_GS3_READ_RESET
+
+# The latch-removal fixture mutants run the fixture boot rows, not the decode
+# sweep: removing the Ocean value latch breaks the bank-marker loop, and
+# removing the GS3 read-reset leaves bank 63 selected after the reset read.
+mutant_fixture_witness ocean-value-latch-removed '^native_cartridge_ocean$' \
+  '? (size_t)value' \
+  's/? (size_t)value/? (size_t)address/' \
+  'NATIVE_CARTRIDGE_OCEAN bank marker'
+
+mutant_fixture_witness gs3-read-reset-removed '^native_cartridge_gs3$' \
+  'if (!is_write && descriptor->io_read_resets_bank != 0U &&' \
+  's/if (!is_write && descriptor->io_read_resets_bank != 0U &&/if (!is_write \&\& 0 \&\&/' \
+  'NATIVE_CARTRIDGE_GS3 painted glyph column'

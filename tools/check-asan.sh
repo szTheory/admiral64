@@ -41,7 +41,7 @@ if ! {
     -DCMAKE_C_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
     -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined' &&
     cmake --build "$build" --target native_mapper_test crt_decode_matrix_test \
-      --parallel 2
+      native_cartridge_test --parallel 2
 } >"$log" 2>&1; then
   cat "$log" >&2
   fail 'the sanitizer configure or build failed'
@@ -49,7 +49,7 @@ fi
 
 if ! ctest --test-dir "$build" --no-tests=error --output-on-failure \
   --timeout 60 \
-  -R '^(native_mapper_banked|native_mapper_preflight|native_mapper_latch|native_mapper_zaxxon|crt_decode_matrix)$' \
+  -R '^(native_mapper_banked|native_mapper_preflight|native_mapper_latch|native_mapper_zaxxon|crt_decode_matrix|native_cartridge_decode|native_cartridge_ocean|native_cartridge_gs3)$' \
   >"$log" 2>&1; then
   cat "$log" >&2
   fail 'a sanitizer case failed'
