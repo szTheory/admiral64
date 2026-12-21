@@ -124,6 +124,9 @@ report=$(awk '
         if ($0 !~ /needs\.release-please\.outputs\.pr/)
           bad("the read step PR_JSON is not the release-please pr output")
       }
+      if (job == "sync" && step_name == "" && key == "persist-credentials" &&
+          $0 ~ /persist-credentials:[ \t]*false/)
+        bad("the sync branch checkout cannot push without persisted credentials")
       if (job == "sync" && key == "PR") {
         if ($0 ~ /needs\.release-please\.outputs\.pr/)
           bad("a PR environment value is the raw pr output")
