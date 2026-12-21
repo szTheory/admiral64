@@ -1903,6 +1903,261 @@ done:
   return passed;
 }
 
+/* The authored Dinamic fixture: 16 8 KiB banks selected by a read of
+ * $DE00-$DE0F. Every bank carries the raw marker 0x40 + bank at $8200 and
+ * glyphs[bank % 4] at $8201; the bank-0 routine paints banks 0, 1 and 15 and
+ * the reselected bank 0 at $0400-$0403. The 128 KiB fixture is a heap block,
+ * never a stack local. */
+static int test_dinamic(const char *crt_path) {
+  static const size_t fixture_bytes = 131392U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0FU, 0x31U};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_DINAMIC fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_DINAMIC fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_DINAMIC fixture is exactly 131392 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_DINAMIC &&
+                   spans.bank_count == 16U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_DINAMIC decodes as 16 type-17 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_DINAMIC layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_DINAMIC boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 16U,
+               "NATIVE_CARTRIDGE_DINAMIC owns 16 ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_DINAMIC reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_DINAMIC advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xDE00U) == 0xFFU,
+               "NATIVE_CARTRIDGE_DINAMIC I/O read returns open bus") ||
+      !require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_DINAMIC bank 0 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE01U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x41U,
+               "NATIVE_CARTRIDGE_DINAMIC bank 1 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE0FU);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "NATIVE_CARTRIDGE_DINAMIC bank 15 marker")) {
+    goto done;
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_DINAMIC painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_DINAMIC resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_DINAMIC reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_DINAMIC produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+/* The authored Zaxxon fixture: one 4 KiB ROML mirrored at $8000-$9FFF plus two
+ * 8 KiB ROMH banks selected by address bit 12. ROMH bank 0 carries 0x40 at
+ * $A200 and glyphs[0] at $A201; bank 1 carries 0x41 and glyphs[1]. The routine
+ * paints both banks at $0400-$0403. The 20592-byte fixture is a static block,
+ * never a stack local. */
+static int test_zaxxon(const char *crt_path) {
+  static const size_t fixture_bytes = 20592U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x31U, 0x36U};
+  static uint8_t container[20592U];
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  uint8_t roml_byte;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_ZAXXON fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_ZAXXON fixture is exactly 20592 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_ZAXXON &&
+                   spans.bank_count == 2U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_ZAXXON decodes as two type-18 ROMH banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1 &&
+                   descriptor.roml_size_bytes == 4096U,
+               "NATIVE_CARTRIDGE_ZAXXON layout has a 4096-byte ROML "
+               "descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_ZAXXON boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 2U,
+               "NATIVE_CARTRIDGE_ZAXXON owns two ordered ROMH banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_romh_selected == 0U,
+               "NATIVE_CARTRIDGE_ZAXXON reset selects ROMH bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_ZAXXON advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  roml_byte = a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0x9000U) == roml_byte,
+               "NATIVE_CARTRIDGE_ZAXXON ROML is mirrored at $9000")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 0 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x9000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 1 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 0 reselects")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x9000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 1 reselects")) {
+    goto done;
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_ZAXXON painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_ZAXXON resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(machine->bus.cartridge_romh_selected == 0U &&
+                   a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON reset returns to ROMH bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_ZAXXON produces nonzero PCM");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
   return left->halted == right->halted && left->opcode == right->opcode &&
          left->address == right->address &&
@@ -2038,6 +2293,12 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--gs3") == 0) {
     return test_gs3(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--dinamic") == 0) {
+    return test_dinamic(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--zaxxon") == 0) {
+    return test_zaxxon(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

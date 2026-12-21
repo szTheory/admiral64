@@ -28,6 +28,8 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-magic-desk.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ocean.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-gs3.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-dinamic.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-zaxxon.crt"
     DESTINATION "${A64_CARTRIDGE_FIXTURES_DIR}")
   add_custom_target(cartridge_fixtures)
   if(NOT WIN32)
@@ -260,6 +262,14 @@ if(BUILD_TESTING)
     COMMAND native_cartridge_test --gs3
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
   set_tests_properties(native_cartridge_gs3 PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_dinamic
+    COMMAND native_cartridge_test --dinamic
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-dinamic.crt")
+  set_tests_properties(native_cartridge_dinamic PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_zaxxon
+    COMMAND native_cartridge_test --zaxxon
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-zaxxon.crt")
+  set_tests_properties(native_cartridge_zaxxon PROPERTIES TIMEOUT 10)
 
   # The end-to-end tracer links the extracted decoder directly, so it builds
   # and runs in the cheap preflight without the libretro core.
