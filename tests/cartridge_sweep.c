@@ -705,7 +705,7 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 7,
+  FIXTURE_CASES = 9,
   FIXTURE_ULTIMAX = 4
 };
 
@@ -793,7 +793,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   static const char *const fixture_names[FIXTURE_CASES] = {
       "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
       "normal-magic-desk.crt", "normal-ultimax.crt", "normal-ocean.crt",
-      "normal-gs3.crt"};
+      "normal-gs3.crt", "normal-dinamic.crt", "normal-zaxxon.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -821,7 +821,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes all seven cartridges twice")) {
+              "the fixture script writes all nine cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -873,8 +873,9 @@ static int self_test_cases(const char *core_path, const char *directory) {
   }
   /* The type-first arm reaches the Ocean parser: a one-CHIP type-5 copy of the
    * 8 KiB fixture fails the 4/8/16 count and is refused-chip, while the
-   * genuine four-bank Ocean fixture is tagged ocean. Types 17/18 keep
-   * bank-switched until Phase 28. */
+   * genuine four-bank Ocean fixture is tagged ocean. Types 17 and 18 resolve
+   * to their own arms too: the Dinamic and Zaxxon fixtures are tagged dinamic
+   * and zaxxon and are non-refused. */
   {
     size_t eight_size = 0U;
     uint8_t *eight = read_cartridge(fixture_files[0], &eight_size);
@@ -1043,6 +1044,14 @@ static int self_test_cases(const char *core_path, const char *directory) {
   passed &= expect(row_has_layout(directory, "normal-gs3.crt", "gs3") &&
                        row_is_not_refused(directory, "normal-gs3.crt"),
                    "the GS3 fixture is admitted as gs3");
+  passed &= expect(
+      row_has_layout(directory, "normal-dinamic.crt", "dinamic") &&
+          row_is_not_refused(directory, "normal-dinamic.crt"),
+      "the Dinamic fixture is admitted as dinamic");
+  passed &= expect(
+      row_has_layout(directory, "normal-zaxxon.crt", "zaxxon") &&
+          row_is_not_refused(directory, "normal-zaxxon.crt"),
+      "the Zaxxon fixture is admitted as zaxxon");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
