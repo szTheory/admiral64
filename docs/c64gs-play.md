@@ -5,8 +5,9 @@ a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
 `$8000`. The KERNAL starts from its reset vector and dispatches through the
 cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
 
-The decoder accepts four layouts, in dispatch order: Magic Desk (hardware type
-19), the 8 KiB layout, the plain 16 KiB normal layout, and Ultimax. The 8 KiB
+The decoder accepts six layouts: Magic Desk (hardware type 19), the 8 KiB
+layout, the plain 16 KiB normal layout, Ultimax, Ocean type 1 (hardware type 5)
+and C64 Game System System 3 (hardware type 15). The 8 KiB
 layout has EXROM low and GAME high. The plain 16 KiB normal layout has EXROM
 low and GAME low and arrives in two encodings:
 two 8 KiB ROM CHIP packets in bank 0 at `$8000` and `$A000`, or
@@ -22,34 +23,48 @@ stays BASIC. A write to `$DE00` selects the bank, `$DE00-$DFFF` reads return
 `$FF`, and reset selects bank 0. The 8 KiB Beacon route is unchanged.
 
 The remaining limits are named as counts only. The decoder refuses the
-bank-switched mappers (hardware types 5, 15, 17 and 18), other CRT versions,
+bank-switched mappers (hardware types 17 and 18), other CRT versions,
 malformed shapes, the three 8 KiB images that also carry GAME low,
 the single 8 KiB Ultimax-pair image, and the 16 KiB image rejected on its
 ROML vector or autostart signature. Those groups stay unresolved until a later
 compatibility milestone.
 
+Ocean type 1 (hardware type 5) accepts 4, 8 or 16 contiguous 8 KiB banks and
+C64 Game System System 3 (hardware type 15) accepts exactly 64 contiguous 8 KiB
+banks; each selected bank answers at `$8000-$9FFF`, Ocean mirrors it at
+`$A000-$BFFF`, and a write to `$DE00-$DEFF` selects the bank by value for Ocean
+and by address for GS3. The three Ocean and one GS3 corpus cartridges are
+non-refused (never admitted; rung admitted stays 0), though one Ocean cartridge
+halts on an undocumented CPU opcode the machine does not implement, so none is
+claimed playable. The VIC read path does not serve cartridge ROM, so a corpus
+game that uses cartridge ROM as VIC memory is not claimed playable; the authored
+fixtures use RAM.
+
 ## Cartridge sweep
 
-The private 36-cartridge sweep was re-run at 1800 frames on the core built at
-revision b7498d3ae745366a64568329c4d846983aa3266f. It reports counts only: no
+The private 36-cartridge sweep was re-run at 300 frames on the core built at
+revision a812f3c12c9bc96c5e12a4057398349401debff1. It reports counts only: no
 title, byte or owner path is recorded here.
 
 ```text
 cartridges: 36
-rung refused: 12
+rung refused: 8
 rung admitted: 0
-rung video: 0
-rung non-uniform: 13
-rung audio: 4
-rung input: 7
+rung video: 1
+rung non-uniform: 18
+rung audio: 5
+rung input: 4
 ```
 
 | layout | first fault | count |
 |--------|-------------|-------|
-| bank-switched | refused: only normal hardware type 0 is supported | 6 |
+| bank-switched | refused: only normal hardware type 0 is supported | 2 |
 | magic-desk | none | 3 |
+| ocean | none | 2 |
 | refused-chip | refused: Ultimax ROM CHIP packet must load at $8000 | 1 |
+| gs3 | none | 1 |
 | ultimax | none | 1 |
+| ocean | halted $FF@$A408 | 1 |
 | bank-switched | refused: bank-switched cartridge hardware types are not supported | 1 |
 | roml-8k | none | 9 |
 | roml-romh-16k | none | 11 |

@@ -1945,7 +1945,9 @@ case_doc_play() {
       'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
       '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
       'Magic Desk' 'open bus' 'HIRAM' 'reset selects bank 0' \
-      'LORAM and CHAREN do not matter' 'hardware types 5, 15, 17 and 18' \
+      'LORAM and CHAREN do not matter' 'hardware types 17 and 18' \
+      'Ocean type 1 (hardware type 5)' \
+      'C64 Game System System 3 (hardware type 15)' 'non-refused' \
       'other CRT versions' 'malformed shapes' \
       'three 8 KiB images that also carry GAME low' \
       'single 8 KiB Ultimax-pair image' \
