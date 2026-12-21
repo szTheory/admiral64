@@ -161,6 +161,16 @@ if(A64_BUILD_LIBRETRO)
         "$<TARGET_FILE:admiral64_libretro>"
         "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
     set_tests_properties(libretro_abi_gs3 PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_dinamic
+      COMMAND libretro_abi_test cartridge-dinamic
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-dinamic.crt")
+    set_tests_properties(libretro_abi_dinamic PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_zaxxon
+      COMMAND libretro_abi_test cartridge-zaxxon
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-zaxxon.crt")
+    set_tests_properties(libretro_abi_zaxxon PROPERTIES TIMEOUT 45)
     add_dependencies(libretro_abi_test cartridge_fixtures)
     add_executable(cartridge_sweep tests/cartridge_sweep.c
       tests/cartridge_classify.c)

@@ -30,6 +30,10 @@
 #define CRT_MAGIC_DESK_BYTES (64U + 3U * (16U + A64_ROML_ROM_BYTES))
 #define CRT_OCEAN_BYTES (64U + 4U * (16U + A64_ROML_ROM_BYTES))
 #define CRT_GS3_BYTES (64U + 64U * (16U + A64_ROML_ROM_BYTES))
+/* Dinamic: 16 contiguous 8 KiB CHIP packets. Zaxxon: one 4 KiB ROML packet plus
+ * two 8 KiB ROMH packets. Both sizes are the authored fixtures' exact lengths. */
+#define CRT_DINAMIC_BYTES (64U + 16U * (16U + A64_ROML_ROM_BYTES))
+#define CRT_ZAXXON_BYTES (64U + (16U + 4096U) + 2U * (16U + A64_ROML_ROM_BYTES))
 #define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
@@ -1710,6 +1714,13 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "Ultimax high ROM CHIP packet must load at $E000"},
       {0, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ocean requires 4, 8 or 16 ROM CHIP banks"},
+      /* The 16 KiB base has two 8 KiB CHIP packets, so hardware type 17 reaches
+       * the Dinamic parser's exact-16 count refusal and type 18 reaches the
+       * Zaxxon 8 KiB-ROML-variant refusal by name. */
+      {0, 0x17U, 17U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Dinamic requires exactly 16 ROM CHIP banks"},
+      {0, 0x17U, 18U, NO_OFFSET, 0U, CRT_16K_BYTES,
+       "Zaxxon 8 KiB ROML variant is not supported"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
       {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
@@ -2224,6 +2235,83 @@ static int test_cartridge_gs3(const char *core_path, const char *directory,
   return 1;
 }
 
+/* The authored Dinamic fixture paints glyphs for banks 0, 1, 15 and the
+ * reselected bank 0 at $0400-$0403: 0x31, 0x36, 0x0F and 0x31, all white at
+ * pixel (3, 2). Column 4 stays cleared. The 131392-byte fixture is a static
+ * block, never a stack local. The core boots through the read latch over
+ * $DE00-$DE0F, so a wrong latch or bank view fails this row. */
+static int test_cartridge_dinamic(const char *core_path, const char *directory,
+                                  const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  static uint8_t cartridge[CRT_DINAMIC_BYTES];
+  const struct retro_game_info game = {.path = "normal-dinamic.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  char message[96];
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Dinamic fixture is exactly 131392 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Dinamic cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Dinamic boot advances six PAL frames");
+  for (unsigned column = 0U; column < 4U; ++column) {
+    (void)snprintf(message, sizeof(message),
+                   "the Dinamic fixture paints column %u white", column);
+    CHECK(beacon_pixel(0U, column, 3U, 2U) == white, message);
+  }
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) != white,
+        "the Dinamic fixture leaves column 4 cleared");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Dinamic fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Zaxxon fixture paints ROMH banks 0, 1, 0 and 1 at $0400-$0403:
+ * 0x31, 0x36, 0x31 and 0x36, all white at pixel (3, 2). Column 4 stays cleared.
+ * The 20592-byte fixture is a static block. The core boots only when the
+ * adapter builds the ROML view with descriptor.roml_size_bytes (4096); a
+ * hardcoded 8192 view is refused BAD_DESCRIPTOR, so this row is the end-to-end
+ * witness of the descriptor-sized view. */
+static int test_cartridge_zaxxon(const char *core_path, const char *directory,
+                                 const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  static uint8_t cartridge[CRT_ZAXXON_BYTES];
+  const struct retro_game_info game = {.path = "normal-zaxxon.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  char message[96];
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Zaxxon fixture is exactly 20592 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Zaxxon cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Zaxxon boot advances six PAL frames");
+  for (unsigned column = 0U; column < 4U; ++column) {
+    (void)snprintf(message, sizeof(message),
+                   "the Zaxxon fixture paints column %u white", column);
+    CHECK(beacon_pixel(0U, column, 3U, 2U) == white, message);
+  }
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) != white,
+        "the Zaxxon fixture leaves column 4 cleared");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Zaxxon fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
 /* Fake frontend that proves partial, zero, overflow and scalar audio delivery. */
 static int test_audio(const char *core_path, const char *directory) {
   uint8_t cartridge[BEACON_CRT_BYTES];
@@ -2726,6 +2814,16 @@ int main(int argc, char **argv) {
                ? 0
                : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "cartridge-dinamic") == 0) {
+    return run_with_firmware_path(test_cartridge_dinamic, argv[2], argv[3]) != 0
+               ? 0
+               : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-zaxxon") == 0) {
+    return run_with_firmware_path(test_cartridge_zaxxon, argv[2], argv[3]) != 0
+               ? 0
+               : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -2758,6 +2856,8 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge-magic-desk CORE CRT\n"
                   "       libretro_abi_test cartridge-ocean CORE CRT\n"
                   "       libretro_abi_test cartridge-gs3 CORE CRT\n"
+                  "       libretro_abi_test cartridge-dinamic CORE CRT\n"
+                  "       libretro_abi_test cartridge-zaxxon CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"
