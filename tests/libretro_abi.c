@@ -1359,7 +1359,10 @@ static int test_cartridge(const char *core_path, const char *rom_directory,
       {0U, 'X', "header signature"},
       {0x13U, 0x3FU, "header size"},
       {0x15U, 1U, "version 1.0"},
-      {0x17U, 17U, "type 0"},
+      {0x17U, 17U, "Dinamic requires exactly 16 ROM CHIP banks"},
+      /* Keep a witness for the 8 KiB type refusal: a type the new arms do not
+       * intercept still reaches the normal 8 KiB parser. */
+      {0x16U, 1U, "type 0"},
       {0x19U, 0U, "exactly two ROM CHIP packets"},
       {64U, 'X', "ROM CHIP"},
       {0x4BU, 1U, "bank 0"},
