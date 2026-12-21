@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-# Writes seven authored, rights-cleared CRT fixtures into OUTPUT_DIR. The bytes
+# Writes nine authored, rights-cleared CRT fixtures into OUTPUT_DIR. The bytes
 # match the in-memory builders in tests/cartridge_sweep.c, so every run is
 # reproducible and carries no owner media.
 
@@ -44,6 +44,31 @@ write_packet_header() {
   write_byte "$header_out" "$(( header_bank / 256 ))"
   write_byte "$header_out" "$(( header_bank % 256 ))"
   printf '\200\000\040\000' >> "$header_out"
+}
+
+# write_packet_header_4k FILE BANK: append one 16-byte 4 KiB CHIP packet header
+# declaring BANK at $8000 (declared 4112, ROM type 0, image 4096).
+write_packet_header_4k() {
+  header_out=$1
+  header_bank=$2
+  printf 'CHIP\000\000\020\020\000\000' >> "$header_out"
+  write_byte "$header_out" "$(( header_bank / 256 ))"
+  write_byte "$header_out" "$(( header_bank % 256 ))"
+  printf '\200\000\020\000' >> "$header_out"
+}
+
+# write_packet_header_8k_at FILE BANK LOAD: append one 16-byte 8 KiB CHIP packet
+# header declaring BANK at LOAD (declared 8208, ROM type 0, image 8192).
+write_packet_header_8k_at() {
+  header_out=$1
+  header_bank=$2
+  header_load=$3
+  printf 'CHIP\000\000\040\020\000\000' >> "$header_out"
+  write_byte "$header_out" "$(( header_bank / 256 ))"
+  write_byte "$header_out" "$(( header_bank % 256 ))"
+  write_byte "$header_out" "$(( header_load / 256 ))"
+  write_byte "$header_out" "$(( header_load % 256 ))"
+  printf '\040\000' >> "$header_out"
 }
 
 # glyph_value BANK: the authored glyph-backed screen code for a bank, chosen
@@ -323,6 +348,82 @@ build_gs3() {
   done
 }
 
+# Dinamic: hardware type 17, EXROM/GAME 0/1, and exactly 16 8 KiB CHIP packets
+# at $8000 declaring banks 0..15. Every bank carries 0x40 + bank at $8200 and
+# glyphs[bank % 4] at $8201. Bank 0 carries CBM80, the cold/warm vectors and
+# the copy loop at $8009; the routine runs from RAM at $C000 because a read of
+# $DE00-$DE0F changes the ROML bank at the fetch address. The routine selects
+# bank 0, 1 and 15 by a read of $DE00, $DE01 and $DE0F, paints each bank's
+# $8201 glyph at $0400-$0402, reselects bank 0 by a read of $DE00 and paints
+# its glyph at $0403, then starts a gated SID voice.
+build_dinamic() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\021\000\001\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  write_packet_header "$out" 0
+  printf '\011\200\011\200\303\302\315\070\060' >> "$out"
+  printf '\242\000\275\000\201\235\000\300\350\320\367\114\000\300' >> "$out"
+  pad_to "$out" 336
+  write_fixture_setup "$out"
+  printf '\255\000\336\255\001\202\215\000\004' >> "$out"
+  printf '\255\001\336\255\001\202\215\001\004' >> "$out"
+  printf '\255\017\336\255\001\202\215\002\004' >> "$out"
+  printf '\255\000\336\255\001\202\215\003\004' >> "$out"
+  write_fixture_sid "$out"
+  printf '\114\230\300' >> "$out"
+  pad_to "$out" 592
+  write_byte "$out" 64
+  write_byte "$out" 49
+  pad_to "$out" 8272
+  bank=1
+  while [ "$bank" -le 15 ]; do
+    write_packet_header "$out" "$bank"
+    pad_to "$out" "$(( 592 + bank * 8208 ))"
+    write_byte "$out" "$(( 64 + bank ))"
+    write_byte "$out" "$(glyph_value "$bank")"
+    pad_to "$out" "$(( 8272 + bank * 8208 ))"
+    bank=$(( bank + 1 ))
+  done
+}
+
+# Zaxxon: hardware type 18, EXROM/GAME 0/0, one 4 KiB CHIP at $8000 (bank 0)
+# and two 8 KiB CHIPs at $A000 (banks 0 and 1). The 4 KiB ROML is mirrored at
+# $8000-$9FFF and carries CBM80, the cold/warm vectors and the copy loop at
+# $8009; the routine runs from RAM at $C000 because every fetch from
+# $8000-$8FFF selects ROMH bank 0. ROMH bank 0 carries 0x40 at $A200 and glyphs[0]
+# at $A201; bank 1 carries 0x41 and glyphs[1]. The routine reads $8000 and
+# $9000 to select ROMH banks 0 and 1 by address bit 12 and paints the selected
+# bank's $A201 glyph at $0400-$0403, then starts a gated SID voice.
+build_zaxxon() {
+  out=$1
+  : > "$out"
+  printf 'C64 CARTRIDGE   \000\000\000\100\001\000\000\022\000\000\000\000\000\000\000\000ADMIRAL64' >> "$out"
+  printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >> "$out"
+  write_packet_header_4k "$out" 0
+  printf '\011\200\011\200\303\302\315\070\060' >> "$out"
+  printf '\242\000\275\000\201\235\000\300\350\320\367\114\000\300' >> "$out"
+  pad_to "$out" 336
+  write_fixture_setup "$out"
+  printf '\255\000\200\255\001\242\215\000\004' >> "$out"
+  printf '\255\000\220\255\001\242\215\001\004' >> "$out"
+  printf '\255\000\200\255\001\242\215\002\004' >> "$out"
+  printf '\255\000\220\255\001\242\215\003\004' >> "$out"
+  write_fixture_sid "$out"
+  printf '\114\230\300' >> "$out"
+  pad_to "$out" 4176
+  write_packet_header_8k_at "$out" 0 40960
+  pad_to "$out" 4704
+  write_byte "$out" 64
+  write_byte "$out" 49
+  pad_to "$out" 12384
+  write_packet_header_8k_at "$out" 1 40960
+  pad_to "$out" 12912
+  write_byte "$out" 65
+  write_byte "$out" 54
+  pad_to "$out" 20592
+}
+
 build_8k "$work/normal-8k.crt"
 build_16k "$work/normal-16k.crt"
 build_16k_single "$work/normal-16k-single.crt"
@@ -330,6 +431,8 @@ build_ultimax "$work/normal-ultimax.crt"
 build_magic_desk "$work/normal-magic-desk.crt"
 build_ocean "$work/normal-ocean.crt"
 build_gs3 "$work/normal-gs3.crt"
+build_dinamic "$work/normal-dinamic.crt"
+build_zaxxon "$work/normal-zaxxon.crt"
 
 [ "$(wc -c < "$work/normal-8k.crt" | tr -d ' ')" -eq 8272 ] ||
   fail 'normal-8k.crt is not 8272 bytes'
@@ -345,6 +448,10 @@ build_gs3 "$work/normal-gs3.crt"
   fail 'normal-ocean.crt is not 32896 bytes'
 [ "$(wc -c < "$work/normal-gs3.crt" | tr -d ' ')" -eq 525376 ] ||
   fail 'normal-gs3.crt is not 525376 bytes'
+[ "$(wc -c < "$work/normal-dinamic.crt" | tr -d ' ')" -eq 131392 ] ||
+  fail 'normal-dinamic.crt is not 131392 bytes'
+[ "$(wc -c < "$work/normal-zaxxon.crt" | tr -d ' ')" -eq 20592 ] ||
+  fail 'normal-zaxxon.crt is not 20592 bytes'
 
 mv -f "$work/normal-8k.crt" "$directory/normal-8k.crt"
 mv -f "$work/normal-16k.crt" "$directory/normal-16k.crt"
@@ -353,3 +460,5 @@ mv -f "$work/normal-ultimax.crt" "$directory/normal-ultimax.crt"
 mv -f "$work/normal-magic-desk.crt" "$directory/normal-magic-desk.crt"
 mv -f "$work/normal-ocean.crt" "$directory/normal-ocean.crt"
 mv -f "$work/normal-gs3.crt" "$directory/normal-gs3.crt"
+mv -f "$work/normal-dinamic.crt" "$directory/normal-dinamic.crt"
+mv -f "$work/normal-zaxxon.crt" "$directory/normal-zaxxon.crt"
