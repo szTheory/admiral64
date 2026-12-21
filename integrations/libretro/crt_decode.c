@@ -515,7 +515,10 @@ static const char *a64_parse_crt_zaxxon(const uint8_t *data, size_t size,
       return "Zaxxon ROML ROM CHIP packet must declare 4096 bytes";
     }
   }
-  if (size != A64_LIBRETRO_CRT_ZAXXON_BYTES) {
+  if (size < A64_LIBRETRO_CRT_ZAXXON_BYTES) {
+    return "Zaxxon cartridge is truncated";
+  }
+  if (size > A64_LIBRETRO_CRT_ZAXXON_BYTES) {
     return "expected Zaxxon ROM CHIP packets and no trailing data";
   }
   if (a64_read_be16(data + header + 8U) != 0U) {
