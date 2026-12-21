@@ -150,7 +150,7 @@ tools/check-promotion.sh --check-receipt deck .local/receipts/deck-MANIFEST.txt 
 Then ask the gate:
 
 ```sh
-tools/check-promotion.sh dist/admiral64-v0.5.0-linux-x86_64.tar.gz \
+tools/check-promotion.sh dist/admiral64-v0.6.0-linux-x86_64.tar.gz \
   --stock .local/receipts/c64gs-stock-MANIFEST.txt \
   --deck .local/receipts/deck-MANIFEST.txt \
   --platforms .local/receipts/platforms.txt
