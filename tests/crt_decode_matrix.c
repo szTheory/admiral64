@@ -409,6 +409,34 @@ static int matrix_case(const char *name, const uint8_t *bytes, size_t size) {
   return 1;
 }
 
+/* A named-reason refusal case: the decoder must return exactly EXPECTED_REASON
+ * and the classifier must tag the same bytes refused-chip. Pinning the reason
+ * (not just the category) means removing or reordering a guard fails at the
+ * case name instead of silently falling through to another refusal. */
+static int matrix_case_reason(const char *name, const uint8_t *bytes,
+                              size_t size, const char *expected_reason) {
+  a64_crt_spans spans = {0};
+  const char *error = a64_parse_crt(bytes, size, &spans);
+  const char *tag = a64_classify_crt_bytes(bytes, size);
+  if (error == NULL) {
+    (void)fprintf(stderr, "FAIL: MATRIX_EXPECTED_REFUSAL %s (decoder=accepted)\n",
+                  name);
+    return 0;
+  }
+  if (strcmp(error, expected_reason) != 0) {
+    (void)fprintf(stderr,
+                  "FAIL: MATRIX_REFUSAL_REASON %s (decoder=%s expected=%s)\n",
+                  name, error, expected_reason);
+    return 0;
+  }
+  if (strcmp(tag, "refused-chip") != 0) {
+    (void)fprintf(stderr, "FAIL: MATRIX_REFUSAL_TAG %s (decoder=%s tag=%s)\n",
+                  name, error, tag);
+    return 0;
+  }
+  return 1;
+}
+
 /* Run matrix_case on an exactly-sized heap block so a sanitizer sees any read
  * past the declared length. EXPECT_DECODED is the decoder verdict the case
  * asserts, so a truncation boundary that silently decodes still fails. */
@@ -546,6 +574,12 @@ int main(void) {
       0U, 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U};
   static const uint16_t dinamic_gap[] = {
       0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U, 16U};
+  /* The boundary just above the accepted 0..15 run, and the first bank past
+   * the 64-entry seen[]/banks[] cap. */
+  static const uint16_t dinamic_bank_17[] = {
+      0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U, 17U};
+  static const uint16_t dinamic_bank_64[] = {
+      0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U, 14U, 64U};
   /* A 512 KiB builder is static, never a stack local. */
   static crt_builder builder;
   int passed = 1;
@@ -794,6 +828,15 @@ int main(void) {
   passed &= matrix_case("dinamic-duplicate-bank", builder.bytes, builder.size);
   build_dinamic_banks(&builder, dinamic_gap, 16U, 0U, 1U);
   passed &= matrix_case("dinamic-gap", builder.bytes, builder.size);
+  /* Bank 17 is in range but outside the accepted run (a gap); bank 64 is the
+   * first value past the 64-entry array cap and must be refused by name before
+   * the parser indexes seen[] or banks[]. */
+  build_dinamic_banks(&builder, dinamic_bank_17, 16U, 0U, 1U);
+  passed &= matrix_case_reason("dinamic-bank-17", builder.bytes, builder.size,
+                               "Dinamic ROM CHIP bank sequence has a gap");
+  build_dinamic_banks(&builder, dinamic_bank_64, 16U, 0U, 1U);
+  passed &= matrix_case_reason("dinamic-bank-64", builder.bytes, builder.size,
+                               "Dinamic ROM CHIP bank must be below 64");
   build_dinamic(&builder, 0U, 1U);
   crt_set_chip_load(&builder, MATRIX_HEADER_BYTES + MATRIX_CHIP_PACKET_BYTES,
                     UINT16_C(0x9000));

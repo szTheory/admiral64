@@ -552,6 +552,28 @@ static int dinamic_refusals(void) {
                               "TRACER_DINAMIC_REFUSAL")) {
     goto done;
   }
+  /* Bank 17 is still inside the 64-entry array but outside the accepted
+   * 0..15 run, so it is a gap rather than a cap failure. */
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + 15U * MAPPER_CHIP_BYTES + 10U, 17U); /* gap at 15/16 */
+  if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
+                              "TRACER_DINAMIC_REFUSAL")) {
+    goto done;
+  }
+  /* Bank 64 is the first value past the 64-entry seen[]/banks[] arrays: the
+   * parser must refuse it by name before indexing either one. */
+  memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
+  put_be16(scratch + 64U + 15U * MAPPER_CHIP_BYTES + 10U, 64U);
+  {
+    a64_crt_spans spans = {0};
+    const char *error = a64_parse_crt(scratch, DINAMIC_CRT_BYTES, &spans);
+    if (!require(error != NULL &&
+                     strcmp(error,
+                            "Dinamic ROM CHIP bank must be below 64") == 0,
+                 "TRACER_DINAMIC_BANK_CAP")) {
+      goto done;
+    }
+  }
   memcpy(scratch, dinamic_crt, DINAMIC_CRT_BYTES);
   put_be16(scratch + 64U + MAPPER_CHIP_BYTES + 12U, UINT16_C(0xA000));
   if (!expect_dinamic_refusal(scratch, DINAMIC_CRT_BYTES,
