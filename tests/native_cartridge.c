@@ -5,6 +5,7 @@
 #include "fixtures/cartridge_decode_magic_desk.h"
 #include "fixtures/cartridge_decode_ocean.h"
 #include "fixtures/cartridge_decode_gs3.h"
+#include "fixtures/cartridge_decode_dinamic.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 #include "../integrations/libretro/crt_decode.h"
@@ -27,6 +28,10 @@
 
 #ifndef A64_CARTRIDGE_DECODE_GS3_PRESENT
 #error "capture the pinned VICE 3.9 GS3 decode table: tests/fixtures/cartridge_decode_gs3.h lacks A64_CARTRIDGE_DECODE_GS3_PRESENT; re-derive it with tools/capture-cartridge-decode-gs3.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_DINAMIC_PRESENT
+#error "capture the pinned VICE 3.9 Dinamic decode table: tests/fixtures/cartridge_decode_dinamic.h lacks A64_CARTRIDGE_DECODE_DINAMIC_PRESENT; re-derive it with tools/capture-cartridge-decode-dinamic.sh"
 #endif
 
 #include <stdio.h>
@@ -567,6 +572,86 @@ static int decode_sweep_gs3(a64_machine *machine, const uint8_t table[36]) {
                  "DECODE_GS3_READ_RESET");
 }
 
+/* Stable per-row witnesses for the Dinamic table's own column invariants. */
+static const char *const decode_dinamic_table_8000_witness[8] = {
+    "DECODE_DINAMIC_TABLE_8000_ROW_0", "DECODE_DINAMIC_TABLE_8000_ROW_1",
+    "DECODE_DINAMIC_TABLE_8000_ROW_2", "DECODE_DINAMIC_TABLE_8000_ROW_3",
+    "DECODE_DINAMIC_TABLE_8000_ROW_4", "DECODE_DINAMIC_TABLE_8000_ROW_5",
+    "DECODE_DINAMIC_TABLE_8000_ROW_6", "DECODE_DINAMIC_TABLE_8000_ROW_7"};
+static const char *const decode_dinamic_table_d020_witness[8] = {
+    "DECODE_DINAMIC_TABLE_D020_ROW_0", "DECODE_DINAMIC_TABLE_D020_ROW_1",
+    "DECODE_DINAMIC_TABLE_D020_ROW_2", "DECODE_DINAMIC_TABLE_D020_ROW_3",
+    "DECODE_DINAMIC_TABLE_D020_ROW_4", "DECODE_DINAMIC_TABLE_D020_ROW_5",
+    "DECODE_DINAMIC_TABLE_D020_ROW_6", "DECODE_DINAMIC_TABLE_D020_ROW_7"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same eight rows. The
+ * trigger read-return column is recorded but never asserted because the latch
+ * is a read side effect, VICE returns open bus there, and the machine returns
+ * its own open bus value. Row 0 is the no-trigger reset; rows 1-3 select banks
+ * 0, 15 and 3 by the read address; row 4 is $DE10 (outside the latch range);
+ * row 5 is $DF00 (outside the device); row 6 is a write that must not latch;
+ * row 7 reselects bank 15. */
+static int decode_sweep_dinamic(a64_machine *machine, const uint8_t table[32]) {
+  static const uint8_t bank_8000[8] = {0x09U, 0x09U, 0x4FU, 0x43U,
+                                       0x43U, 0x43U, 0x43U, 0x4FU};
+  for (unsigned row = 0U; row < 8U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_dinamic_table_8000_witness[row]) ||
+        !require((table[row * 4U + 1U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 1U] != 0x7CU,
+                 decode_dinamic_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_DINAMIC_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xDE00U) == 0xFFU,
+               "DECODE_DINAMIC_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_DINAMIC_BANK_0")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE0FU) == 0xFFU,
+               "DECODE_DINAMIC_BANK_15_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_DINAMIC_BANK_15")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE03U) == 0xFFU,
+               "DECODE_DINAMIC_BANK_3_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_BANK_3")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE10U) == 0xFFU,
+               "DECODE_DINAMIC_DE10_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_DE10_NO_LATCH")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDF00U) == 0xFFU,
+               "DECODE_DINAMIC_DF00_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_DF00_NO_LATCH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 15U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_NO_WRITE_LATCH")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE0FU) == 0xFFU,
+               "DECODE_DINAMIC_BANK_15_AGAIN_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_DINAMIC_BANK_15_AGAIN")) {
+    return 0;
+  }
+  return 1;
+}
+
 /* The committed capture is the independent reference: assert its own column
  * invariants first, then drive the machine. The $DE00 column is recorded but
  * never asserted because the latch is write-only and the capture reads open
@@ -786,6 +871,40 @@ static int test_decode(void) {
                                                   &diagnostic) == A64_OK,
                  "the GS3 image boots for the decode sweep") ||
         !decode_sweep_gs3(machine, a64_cartridge_decode_gs3)) {
+      goto done;
+    }
+  }
+
+  {
+    /* A 16-bank Dinamic block is 128 KiB, so it is a static local, never a
+     * stack array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks
+     * 1..15 carry 0x40 + bank at offset 0, so bank 15 reads 0x4F and bank 3
+     * reads 0x43. */
+    static uint8_t dinamic_banks[16][A64_ROML_ROM_BYTES];
+    a64_rom_view dinamic_views[16];
+    a64_cartridge_descriptor dinamic_descriptor;
+    image_roml_initialize(dinamic_banks[0]);
+    for (unsigned bank = 1U; bank < 16U; ++bank) {
+      memset(dinamic_banks[bank], 0, A64_ROML_ROM_BYTES);
+      dinamic_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 16U; ++bank) {
+      dinamic_views[bank] =
+          (a64_rom_view){dinamic_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_DINAMIC,
+                                               &dinamic_descriptor) == 1,
+                 "the Dinamic layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_DINAMIC,
+        (a64_rom_view){dinamic_banks[0], A64_ROML_ROM_BYTES}, dinamic_views,
+        16U, &dinamic_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Dinamic image boots for the decode sweep") ||
+        !decode_sweep_dinamic(machine, a64_cartridge_decode_dinamic)) {
       goto done;
     }
   }
