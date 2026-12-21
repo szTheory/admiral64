@@ -54,7 +54,7 @@ fixtures use RAM.
 ## Cartridge sweep
 
 The private 36-cartridge sweep was re-run at 300 frames on the core built at
-revision c9b8ef5ba8b0ea120bbd234c5d3fd2fabff7e8a5. It reports counts only: no
+revision ebc7a49f79efdddbe2abc13da5829c1a99857834. It reports counts only: no
 title, byte or owner path is recorded here.
 
 ```text
