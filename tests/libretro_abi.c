@@ -28,6 +28,8 @@
 #define SECOND_CHIP_OFFSET (64U + 16U + A64_ROML_ROM_BYTES)
 #define CRT_16K_SINGLE_BYTES (64U + 16U + 2U * A64_ROML_ROM_BYTES)
 #define CRT_MAGIC_DESK_BYTES (64U + 3U * (16U + A64_ROML_ROM_BYTES))
+#define CRT_OCEAN_BYTES (64U + 4U * (16U + A64_ROML_ROM_BYTES))
+#define CRT_GS3_BYTES (64U + 64U * (16U + A64_ROML_ROM_BYTES))
 #define NO_OFFSET SIZE_MAX
 
 typedef struct abi_api {
@@ -1707,7 +1709,7 @@ static int test_crt_layout(const char *core_path, const char *directory) {
       {0, 0x18U, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax high ROM CHIP packet must load at $E000"},
       {0, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
-       "bank-switched cartridge hardware types are not supported"},
+       "Ocean requires 4, 8 or 16 ROM CHIP banks"},
       {0, 0x18U, 1U, 0x19U, 1U, CRT_16K_BYTES,
        "normal 8 KiB mode requires EXROM low and GAME high"},
       {0, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_BYTES + 1U,
@@ -1720,8 +1722,6 @@ static int test_crt_layout(const char *core_path, const char *directory) {
        "16 KiB single ROM CHIP packet is truncated"},
       {1, NO_OFFSET, 0U, NO_OFFSET, 0U, CRT_16K_SINGLE_BYTES + 1U,
        "expected one 16 KiB ROM CHIP packet and no trailing data"},
-      {2, 0x17U, 5U, NO_OFFSET, 0U, CRT_16K_BYTES,
-       "Ultimax mode requires hardware type 0"},
       {2, 0x1AU, 1U, NO_OFFSET, 0U, CRT_16K_BYTES,
        "Ultimax reserved header bytes must be zero"},
       {2, NO_OFFSET, 0U, NO_OFFSET, 0U, 79U,
@@ -1838,6 +1838,16 @@ static int test_crt_layout(const char *core_path, const char *directory) {
     }
     CHECK(distinct, "every refusal names a distinct, non-empty cause");
   }
+  /* The Ultimax base mutated to hardware type 5 also reaches the Ocean parser
+   * and is refused by the same count reason as the 16 KiB type-5 row above. It
+   * stays outside the table because the distinctness check cannot hold two
+   * identical literals; the table row already witnesses the reachable string. */
+  memcpy(ultimax_mutated, ultimax_cartridge, CRT_16K_BYTES);
+  ultimax_mutated[0x17U] = 5U;
+  bad.data = ultimax_mutated;
+  bad.size = CRT_16K_BYTES;
+  CHECK(cartridge_refuses(&bad, "Ocean requires 4, 8 or 16 ROM CHIP banks"),
+        "an Ultimax base mutated to type 5 reaches the Ocean count refusal");
   /* The 16 KiB pair routes to Magic Desk once its hardware type is 19. Its two
    * CHIPs both declare bank 0, so the type-19 dispatch is witnessed outside the
    * table without sharing a row with the base-3 duplicate. */
@@ -2131,6 +2141,82 @@ static int test_cartridge_magic_desk(const char *core_path,
     CHECK(nonzero_audio_samples > before_audio,
           "the EXROM-low GAME-high image produces nonzero PCM through the core");
   }
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored Ocean fixture paints glyphs[bank % 4] into $0400-$0403 through
+ * a $DE00 write-value latch: 0x31, 0x36, 0x0B and 0x0F. The text firmware
+ * renders those four glyphs white at pixel (3, 2) and the cleared cell 0x20
+ * blank, so the four sampled columns identify the painted banks and column 4
+ * stays cleared. The raw 0x40 + bank marker at $8200 is the native witness and
+ * is not sampled here. */
+static int test_cartridge_ocean(const char *core_path, const char *directory,
+                                const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  uint8_t cartridge[CRT_OCEAN_BYTES];
+  const struct retro_game_info game = {.path = "normal-ocean.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  char message[96];
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored Ocean fixture is exactly 32896 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored Ocean cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the Ocean boot advances six PAL frames");
+  for (unsigned column = 0U; column < 4U; ++column) {
+    (void)snprintf(message, sizeof(message),
+                   "the Ocean fixture paints column %u white", column);
+    CHECK(beacon_pixel(0U, column, 3U, 2U) == white, message);
+  }
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) != white,
+        "the Ocean fixture leaves column 4 cleared");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored Ocean fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
+  api.unload_game();
+  api.deinit();
+  CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
+  core_handle = NULL;
+  return 1;
+}
+
+/* The authored GS3 fixture paints glyphs[bank % 4] for banks 0, 5, 63 and the
+ * post-read-reset bank 0 at $0400-$0403: 0x31, 0x36, 0x0F and 0x31, all white
+ * at pixel (3, 2). Column 4 stays cleared. The 512 KiB fixture is a static
+ * block, never a stack local. */
+static int test_cartridge_gs3(const char *core_path, const char *directory,
+                              const char *crt_path) {
+  const uint32_t white = UINT32_C(0xFFFFFF);
+  static uint8_t cartridge[CRT_GS3_BYTES];
+  const struct retro_game_info game = {.path = "normal-gs3.crt",
+                                       .data = cartridge,
+                                       .size = sizeof(cartridge)};
+  uint64_t before_audio;
+  char message[96];
+  CHECK(read_exact_path(crt_path, cartridge, sizeof(cartridge)),
+        "authored GS3 fixture is exactly 525376 bytes");
+  CHECK(load_api(core_path) && initialize_frontend(directory),
+        "frontend initializes the exact staged core and PAL AV");
+  CHECK(api.load_game(&game), "authored GS3 cartridge boots");
+  before_audio = nonzero_audio_samples;
+  CHECK(run_frames(6U), "the GS3 boot advances six PAL frames");
+  for (unsigned column = 0U; column < 4U; ++column) {
+    (void)snprintf(message, sizeof(message),
+                   "the GS3 fixture paints column %u white", column);
+    CHECK(beacon_pixel(0U, column, 3U, 2U) == white, message);
+  }
+  CHECK(beacon_pixel(0U, 4U, 3U, 2U) != white,
+        "the GS3 fixture leaves column 4 cleared");
+  CHECK(nonzero_audio_samples > before_audio,
+        "the authored GS3 fixture produces nonzero PCM through the core");
+  CHECK(callback_error == 0, "the core reports no callback error");
   api.unload_game();
   api.deinit();
   CHECK(dlclose(core_handle) == 0, "frontend closes the tested core");
@@ -2630,6 +2716,16 @@ int main(int argc, char **argv) {
                ? 0
                : 1;
   }
+  if (argc == 4 && strcmp(argv[1], "cartridge-ocean") == 0) {
+    return run_with_firmware_path(test_cartridge_ocean, argv[2], argv[3]) != 0
+               ? 0
+               : 1;
+  }
+  if (argc == 4 && strcmp(argv[1], "cartridge-gs3") == 0) {
+    return run_with_firmware_path(test_cartridge_gs3, argv[2], argv[3]) != 0
+               ? 0
+               : 1;
+  }
   if (argc == 5 && strcmp(argv[1], "cartridge") == 0) {
     const int result = test_cartridge(argv[2], argv[3], argv[4]);
     if (core_handle != NULL) {
@@ -2660,6 +2756,8 @@ int main(int argc, char **argv) {
                   "       libretro_abi_test cartridge-16k-single CORE CRT\n"
                   "       libretro_abi_test cartridge-ultimax CORE CRT\n"
                   "       libretro_abi_test cartridge-magic-desk CORE CRT\n"
+                  "       libretro_abi_test cartridge-ocean CORE CRT\n"
+                  "       libretro_abi_test cartridge-gs3 CORE CRT\n"
                   "       libretro_abi_test halt CORE\n"
                   "       libretro_abi_test pads CORE\n"
                   "       libretro_abi_test audio CORE\n"

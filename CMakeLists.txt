@@ -149,6 +149,16 @@ if(A64_BUILD_LIBRETRO)
         "$<TARGET_FILE:admiral64_libretro>"
         "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
     set_tests_properties(libretro_abi_magic_desk PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_ocean
+      COMMAND libretro_abi_test cartridge-ocean
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ocean.crt")
+    set_tests_properties(libretro_abi_ocean PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_gs3
+      COMMAND libretro_abi_test cartridge-gs3
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
+    set_tests_properties(libretro_abi_gs3 PROPERTIES TIMEOUT 45)
     add_dependencies(libretro_abi_test cartridge_fixtures)
     add_executable(cartridge_sweep tests/cartridge_sweep.c
       tests/cartridge_classify.c)

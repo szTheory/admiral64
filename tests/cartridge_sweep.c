@@ -705,7 +705,8 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 5
+  FIXTURE_CASES = 7,
+  FIXTURE_ULTIMAX = 4
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -791,7 +792,8 @@ static int run_fixture_script(const char *script, const char *directory) {
 static int self_test_cases(const char *core_path, const char *directory) {
   static const char *const fixture_names[FIXTURE_CASES] = {
       "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
-      "normal-magic-desk.crt", "normal-ultimax.crt"};
+      "normal-magic-desk.crt", "normal-ultimax.crt", "normal-ocean.crt",
+      "normal-gs3.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -819,7 +821,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes all five cartridges twice")) {
+              "the fixture script writes all seven cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -843,7 +845,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   {
     size_t ultimax_size = 0U;
     uint8_t *ultimax =
-        read_cartridge(fixture_files[FIXTURE_CASES - 1U], &ultimax_size);
+        read_cartridge(fixture_files[FIXTURE_ULTIMAX], &ultimax_size);
     uint8_t *copy = ultimax == NULL ? NULL : malloc(ultimax_size);
     char tag[24];
     char path[PATH_BYTES];
@@ -869,8 +871,10 @@ static int self_test_cases(const char *core_path, const char *directory) {
     free(copy);
     free(ultimax);
   }
-  /* The legacy bank-switched string must stay reachable: a genuine type-5
-   * image is still tagged bank-switched, not routed to a layout parser. */
+  /* The type-first arm reaches the Ocean parser: a one-CHIP type-5 copy of the
+   * 8 KiB fixture fails the 4/8/16 count and is refused-chip, while the
+   * genuine four-bank Ocean fixture is tagged ocean. Types 17/18 keep
+   * bank-switched until Phase 28. */
   {
     size_t eight_size = 0U;
     uint8_t *eight = read_cartridge(fixture_files[0], &eight_size);
@@ -884,9 +888,10 @@ static int self_test_cases(const char *core_path, const char *directory) {
       (void)snprintf(path, sizeof(path), "%s/normal-type5.crt", fixtures);
       ok = write_file(fixtures, "normal-type5.crt", copy, eight_size);
       classify_file(path, tag, sizeof(tag));
-      ok = ok && strcmp(tag, "bank-switched") == 0;
+      ok = ok && strcmp(tag, "refused-chip") == 0;
     }
-    passed &= expect(ok, "a genuine type-5 image stays bank-switched");
+    passed &= expect(ok, "a one-CHIP type-5 image is refused-chip by the "
+                         "Ocean count");
     free(copy);
     free(eight);
   }
@@ -1032,6 +1037,12 @@ static int self_test_cases(const char *core_path, const char *directory) {
       row_has_layout(directory, "normal-magic-desk.crt", "magic-desk") &&
           row_is_not_refused(directory, "normal-magic-desk.crt"),
       "the Magic Desk fixture is admitted as magic-desk");
+  passed &= expect(row_has_layout(directory, "normal-ocean.crt", "ocean") &&
+                       row_is_not_refused(directory, "normal-ocean.crt"),
+                   "the Ocean fixture is admitted as ocean");
+  passed &= expect(row_has_layout(directory, "normal-gs3.crt", "gs3") &&
+                       row_is_not_refused(directory, "normal-gs3.crt"),
+                   "the GS3 fixture is admitted as gs3");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
