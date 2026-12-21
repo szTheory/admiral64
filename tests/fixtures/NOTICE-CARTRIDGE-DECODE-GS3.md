@@ -41,7 +41,8 @@ is a 525376-byte type-15 CRT (`64 + 64*8208`).
   order.
 - Bank 0's payload carries the cold/warm vectors at `$8000-$8003` pointing to
   `$8009`, CBM80 at `$8004` and a ROML-to-RAM copy loop at `$8009` that copies
-  the 235-byte routine from `$8100` to `$C000`. Its byte at `$8000` is `$09`.
+  235 bytes from `$8100` to `$C000` (the 161-byte routine plus zero padding).
+  Its byte at `$8000` is `$09`.
   Banks 1..63 carry `0x40 + bank` at offset 0, so bank 63's byte at `$8000` is
   `$7F` and bank 1's is `$41`.
 - The routine runs from RAM at `$C000` because a bank switch changes the bytes
