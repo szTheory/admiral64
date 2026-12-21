@@ -140,3 +140,35 @@ mutant classifier-divergence \
   'tag = magic_desk_shape_matches(bytes, size) ? "magic-desk" : "refused-chip";' \
   's/tag = magic_desk_shape_matches(bytes, size) ? "magic-desk" : "refused-chip";/tag = "refused-chip";/' \
   'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'
+
+# The Ocean type arm must precede the EXROM/GAME pair: disabling it sends a
+# type-5 image down the (0,1) 8 KiB route, so the type-first witness fails.
+mutant ocean-type-late \
+  "$TRUSTED_DECODE" integrations/libretro/crt_decode.c \
+  'if (a64_read_be16(data + 0x16U) == 5U) {' \
+  's/if (a64_read_be16(data + 0x16U) == 5U) {/if (0) {/' \
+  'FAIL: MATRIX_TYPE_FIRST_OCEAN_PAIR_HIGH'
+
+# The GS3 type arm must precede the EXROM/GAME pair: disabling it sends a
+# type-15 image down the (0,1) 8 KiB route, so the type-first witness fails.
+mutant gs3-type-late \
+  "$TRUSTED_DECODE" integrations/libretro/crt_decode.c \
+  'if (a64_read_be16(data + 0x16U) == 15U) {' \
+  's/if (a64_read_be16(data + 0x16U) == 15U) {/if (0) {/' \
+  'FAIL: MATRIX_TYPE_FIRST_GS3_PAIR_HIGH'
+
+# The classifier must accept a valid Ocean shape: forcing every type-5 image
+# to refused-chip makes the two implementations diverge.
+mutant ocean-classifier-divergence \
+  "$TRUSTED_CLASSIFY" tests/cartridge_classify.c \
+  'tag = ocean_shape_matches(bytes, size) ? "ocean" : "refused-chip";' \
+  's/tag = ocean_shape_matches(bytes, size) ? "ocean" : "refused-chip";/tag = "refused-chip";/' \
+  'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'
+
+# The classifier must accept a valid GS3 shape: forcing every type-15 image to
+# refused-chip makes the two implementations diverge.
+mutant gs3-classifier-divergence \
+  "$TRUSTED_CLASSIFY" tests/cartridge_classify.c \
+  'tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";' \
+  's/tag = gs3_shape_matches(bytes, size) ? "gs3" : "refused-chip";/tag = "refused-chip";/' \
+  'FAIL: MATRIX_(ACCEPTANCE|LAYOUT)_DIVERGENCE'

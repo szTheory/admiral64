@@ -104,3 +104,7 @@ check_table cartridge-decode-ultimax \
   capture-cartridge-decode-ultimax.sh cartridge_decode_ultimax.h
 check_table cartridge-decode-magic-desk \
   capture-cartridge-decode-magic-desk.sh cartridge_decode_magic_desk.h
+check_table cartridge-decode-ocean \
+  capture-cartridge-decode-ocean.sh cartridge_decode_ocean.h
+check_table cartridge-decode-gs3 \
+  capture-cartridge-decode-gs3.sh cartridge_decode_gs3.h
