@@ -366,6 +366,9 @@ static const char *a64_parse_crt_gs3(const uint8_t *data, size_t size,
     seen[bank] = 1U;
     offset += packet_bytes;
   }
+  /* Defence in depth: unreachable while the exact-64 and distinct-bank rules
+   * above both hold, since 64 distinct values drawn from {0..63} cover every
+   * bank. Kept so a future relaxation of either rule still refuses a gap. */
   for (index = 0U; index < bank_count; ++index) {
     if (seen[index] == 0U) {
       return "GS3 ROM CHIP bank sequence has a gap";
@@ -602,7 +605,7 @@ int a64_crt_descriptor_for_layout(a64_cartridge_layout layout,
   return 1;
 }
 
-/* Every refusal names its own cause; hardware types 5 and 19 are resolved
+/* Every refusal names its own cause; hardware types 5, 15 and 19 are resolved
  * before the EXROM/GAME pair, and the remaining pair order keeps each existing
  * 8 KiB string reachable. */
 const char *a64_parse_crt(const uint8_t *data, size_t size,
