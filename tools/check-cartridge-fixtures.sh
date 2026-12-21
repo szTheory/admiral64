@@ -27,10 +27,11 @@ trap 'exit 1' HUP TERM
 "$PROJECT_ROOT/tools/make-cartridge-fixtures.sh" "$work"
 
 for name in normal-8k.crt normal-16k.crt normal-16k-single.crt \
-  normal-ultimax.crt normal-magic-desk.crt; do
+  normal-ultimax.crt normal-magic-desk.crt normal-ocean.crt normal-gs3.crt \
+  normal-dinamic.crt normal-zaxxon.crt; do
   [ -f "$COMMITTED/$name" ] || fail "the committed fixture $name is missing"
   cmp -s "$work/$name" "$COMMITTED/$name" ||
     fail "the committed $name differs from the generator output"
 done
 
-printf 'check-cartridge-fixtures: ok 5 fixtures\n'
+printf 'check-cartridge-fixtures: ok 9 fixtures\n'

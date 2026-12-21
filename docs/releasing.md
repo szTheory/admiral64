@@ -11,9 +11,14 @@ carried paths change.
    are `ci-required` and `PR title`.
 2. **release-please opens the release PR.** On a push to `main`, a `feat:` or
    `fix:` makes release-please open `chore(main): release X.Y.Z`. It bumps
-   `version.txt` and `CHANGELOG.md`; the `sync` job runs `tools/set-version.sh`
-   to update the `.info`, the bundle README and rights titles, and every
-   archive-name example, then arms auto-merge. The PR's final head is green.
+   `version.txt` and `CHANGELOG.md`. The action exposes `pr` as a JSON object
+   string, so the `sync` job parses the release PR number from that JSON with
+   `tools/release-please-pr.sh` and runs only when `prs_created` is `true`. It
+   then runs `tools/set-version.sh` to update the `.info`, the bundle README and
+   rights titles, and every archive-name example, and arms auto-merge. The sync
+   excludes `release/receipts/`, so a published release's notes are never
+   rewritten while the current version sites are still updated. The PR's final
+   head is green.
 3. **Merging creates the draft and the tag.** release-please creates a draft
    release and the `vX.Y.Z` tag at the release PR's merge commit.
 4. **The release workflow publishes.** It verifies the tag binding, the

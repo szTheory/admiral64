@@ -1102,7 +1102,7 @@ case_ci_required_planted() {
     new-job)
       printf '\n  planted-job:\n    runs-on: ubuntu-latest\n' >> "$planted" ;;
     dropped)
-      edit "$planted" 's/^\(    needs: .*\), pal-native\]$/\1]/' ;;
+      edit "$planted" 's/^\(    needs: .*\), pal-native\(, .*\)\]$/\1\2]/' ;;
     no-needs)
       edit "$planted" '/^    needs: /d' ;;
     no-gate)
@@ -1124,12 +1124,13 @@ case_ci_required_block_list() {
   refuses 1 'job two is missing' "$PROJECT_ROOT/tools/check-ci-required.sh" "$planted"
 }
 
-# The real workflow gates libfuturo and speed before pal-native, and every job
-# stays wired: the exact needs order, the fingerprint control, both speed
-# scripts, and pal-native last so a job appended after it is caught.
+# The real workflow gates libfuturo and speed before pal-native, keeps the
+# mapper gates wired after pal-native, and every job stays wired: the exact
+# needs order, the fingerprint control, both speed scripts, and pal-native
+# last so a job appended after it is caught.
 case_ci_needs_order() {
   workflow="$PROJECT_ROOT/.github/workflows/public-history.yml"
-  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]'
+  need='    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native, mapper-gates]'
   grep -qxF -- "$need" "$workflow" ||
     die 'the ci-required needs list is not the expected order'
   last_job=$(grep -E '^  [A-Za-z_][A-Za-z0-9_-]*:$' "$workflow" |
@@ -1151,6 +1152,16 @@ case_ci_needs_order() {
        inside' "$workflow" |
     grep -qF -- 'tools/check-speed-mutant.sh' ||
     die 'the speed job does not run tools/check-speed-mutant.sh'
+  awk '/^  mapper-gates:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-asan.sh' ||
+    die 'the mapper-gates job does not run tools/check-asan.sh'
+  awk '/^  mapper-gates:$/ { inside = 1; next }
+       /^  [A-Za-z_]/ { inside = 0 }
+       inside' "$workflow" |
+    grep -qF -- 'tools/check-mapper-mutant.sh' ||
+    die 'the mapper-gates job does not run tools/check-mapper-mutant.sh'
 }
 
 case_promotion_blank_form() {
@@ -1330,6 +1341,14 @@ case "$1" in
         printf 'authored_ultimax_crt_sha256=%s\n' \
           0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         printf 'authored_magic_desk_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_dinamic_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_ocean_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_gs3_crt_sha256=%s\n' \
+          0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        printf 'authored_zaxxon_crt_sha256=%s\n' \
           0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         break
       fi
@@ -1787,17 +1806,46 @@ case_replay_line() {
 RUNBOOK="$PROJECT_ROOT/docs/deck-qualification.md"
 CHECKLIST="$PROJECT_ROOT/docs/release-checklist.md"
 MAINTAINER="$PROJECT_ROOT/docs/maintainer-workflow.md"
+RELEASING="$PROJECT_ROOT/docs/releasing.md"
 
 line_of() {
   grep -n -x -- "$1" "$2" | sed -n '1s/:.*//p'
 }
 
+# The release-please pr output is a JSON object string in v5, so the helper
+# parses .number and the workflow checker refuses a raw pass, a dropped guard or
+# a helper invocation before the helper scripts are checked out.
+case_release_please_pr() {
+  mkdir "$CASE/profile"
+  PROFILE=$CASE/profile
+  out=$("$PROJECT_ROOT/tools/release-please-pr.sh" \
+    '{"number":42,"title":"chore(main): release 0.6.0"}') ||
+    die 'the helper refused a good pr JSON'
+  [ "$out" = 42 ] || die "the helper printed $out, wanted 42"
+  for json in '{}' '{"number":"abc"}' '{"number":42.5}' 'not json'; do
+    refuses 1 'no numeric .number in the pr JSON' \
+      "$PROJECT_ROOT/tools/release-please-pr.sh" "$json"
+  done
+  cp "$PROJECT_ROOT/.github/workflows/release-please.yml" "$CASE/workflow.yml"
+  edit "$CASE/workflow.yml" '/^      prs_created:/d'
+  refuses 1 'outputs no prs_created' \
+    "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow.yml"
+  cp "$PROJECT_ROOT/.github/workflows/release-please.yml" \
+    "$CASE/workflow-nocheckout.yml"
+  edit "$CASE/workflow-nocheckout.yml" \
+    '/- name: Check out the helper scripts/,/persist-credentials: false/d'
+  refuses 1 'invokes the helper before any actions/checkout' \
+    "$PROJECT_ROOT/tools/check-release-please.sh" "$CASE/workflow-nocheckout.yml"
+}
+
 # A scratch tree of the files the version check reads, then one disagreement.
 case_version() {
   tree=$CASE/tree
-  mkdir -p "$tree/tools/release" "$tree/integrations/libretro"
+  mkdir -p "$tree/tools/release" "$tree/integrations/libretro" \
+    "$tree/release/receipts/v0.5.0"
   for path in version.txt CMakeLists.txt README.md tools/release/README.md tools/release/RIGHTS.md \
-      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info; do
+      integrations/libretro/admiral64_adapter.c integrations/libretro/admiral64_libretro.info \
+      release/receipts/v0.5.0/RELEASE-NOTES.md tools/version.sh; do
     cp "$PROJECT_ROOT/$path" "$tree/$path"
   done
   git init -q "$tree"
@@ -1807,6 +1855,42 @@ case_version() {
   edit "$tree/$1" "$2"
   PROFILE=$tree
   refuses 1 "$3" "$PROJECT_ROOT/tools/check-version.sh" "$tree"
+}
+
+# The version sync excludes the historical receipts, so a later release cannot
+# rewrite a published release's notes. The current version sites are still
+# updated, and a planted copy without the exclusion must rewrite the receipt.
+case_version_receipts() {
+  tree=$CASE/tree
+  old=0.5.0
+  bump=0.6.0
+  next=0.7.0
+  mkdir -p "$tree/tools/release" "$tree/integrations/libretro" \
+    "$tree/release/receipts/v0.5.0"
+  for path in version.txt CMakeLists.txt README.md tools/release/README.md \
+      tools/release/RIGHTS.md integrations/libretro/admiral64_adapter.c \
+      integrations/libretro/admiral64_libretro.info \
+      release/receipts/v0.5.0/RELEASE-NOTES.md \
+      tools/version.sh tools/set-version.sh tools/check-version.sh; do
+    cp "$PROJECT_ROOT/$path" "$tree/$path"
+  done
+  chmod +x "$tree/tools/set-version.sh" "$tree/tools/check-version.sh"
+  git init -q "$tree"
+  git -C "$tree" add .
+  "$tree/tools/set-version.sh" "$bump" > "$CASE/out" 2>&1 ||
+    { cat "$CASE/out"; die 'the copied set-version failed'; }
+  grep -qx "# admiral64 v$old (experimental prerelease)" \
+    "$tree/release/receipts/v0.5.0/RELEASE-NOTES.md" ||
+    die 'the historical receipt was rewritten'
+  grep -qx "# admiral64 v$bump (experimental prerelease)" \
+    "$tree/tools/release/README.md" ||
+    die 'the current version site was not updated'
+  "$tree/tools/check-version.sh" "$tree" > /dev/null ||
+    die 'the bumped tree is refused'
+  edit "$tree/tools/set-version.sh" "s| ':(exclude)release/receipts/'||"
+  "$tree/tools/set-version.sh" "$next" > /dev/null 2>&1 || true
+  grep -q "v$next" "$tree/release/receipts/v0.5.0/RELEASE-NOTES.md" ||
+    die 'the planted no-exclusion copy did not rewrite the receipt'
 }
 
 # A scratch tree of the gate constant, the checker and the checklist, then one
@@ -1870,6 +1954,27 @@ case_doc_checklist() {
   if grep -nE 'git[[:space:]]+(push|tag)|gh[[:space:]]+(release|api|pr)|curl[[:space:]]' \
       "$CHECKLIST" "$RUNBOOK"; then
     die 'a publication action is in the documents'
+  fi
+}
+
+# The releasing doc states how the release PR number is parsed, the prs_created
+# guard and the receipt exclusion. A scratch copy with the parsed-PR line deleted
+# must fail the same needles.
+case_doc_releasing() {
+  [ -s "$RELEASING" ] || die 'docs/releasing.md is missing'
+  present() {
+    grep -qF -- 'parses the release PR number' "$1" &&
+      grep -qF -- 'prs_created' "$1" &&
+      grep -qF -- 'release/receipts/' "$1" &&
+      grep -qF -- 'mode=frozen' "$1"
+  }
+  present "$RELEASING" || die 'the releasing doc is missing a fact'
+  tree=$CASE/tree
+  mkdir -p "$tree/docs"
+  cp "$RELEASING" "$tree/docs/releasing.md"
+  edit "$tree/docs/releasing.md" '/parses the release PR number/d'
+  if present "$tree/docs/releasing.md"; then
+    die 'the scratch releasing doc still passes'
   fi
 }
 
@@ -1938,24 +2043,45 @@ case_doc_claims() {
 # The play doc states both new layouts, the $DE00 latch and every remaining
 # refusal group, and names the full sweep core revision, so the public claim
 # cannot silently widen or narrow. It names no private corpus path.
-case_doc_play() {
-  doc="$PROJECT_ROOT/docs/c64gs-play.md"
-  [ -s "$doc" ] || die 'docs/c64gs-play.md is missing'
+# Pins the play doc's layout, latch, refusal and revision facts against a given
+# file. Taking the path lets case_doc_play prove a planted deletion fails the
+# same check rather than trusting the committed text.
+check_play_doc() {
+  file=$1
+  [ -s "$file" ] || { printf '%s\n' 'docs/c64gs-play.md is missing' >&2; return 1; }
   for needle in 'one 16384-byte ROM CHIP at' \
       'two 8 KiB ROM CHIP packets in bank 0 at' 'ROMH at `$A000`' \
       '| layout | first fault | count |' 'Ultimax' 'bank-switched' '$DE00' \
       'Magic Desk' 'open bus' 'HIRAM' 'reset selects bank 0' \
-      'LORAM and CHAREN do not matter' 'hardware types 5, 15, 17 and 18' \
+      'LORAM and CHAREN do not matter' 'Dinamic (hardware type 17)' \
+      'Zaxxon (hardware type 18)' '$DE00-$DE0F' 'address bit 12' \
+      'Ocean type 1 (hardware type 5)' \
+      'C64 Game System System 3 (hardware type 15)' 'non-refused' \
       'other CRT versions' 'malformed shapes' \
       'three 8 KiB images that also carry GAME low' \
       'single 8 KiB Ultimax-pair image' \
       'ROML vector or autostart signature'; do
-    grep -qF -- "$needle" "$doc" || die "the play doc lacks $needle"
+    grep -qF -- "$needle" "$file" ||
+      { printf '%s\n' "the play doc lacks $needle" >&2; return 1; }
   done
-  grep -qE '[0-9a-f]{40}' "$doc" ||
-    die 'the play doc names no full 40-hex core revision'
-  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$doc"; then
-    die 'the play doc names a private corpus path'
+  grep -qE '[0-9a-f]{40}' "$file" ||
+    { printf '%s\n' 'the play doc names no full 40-hex core revision' >&2; return 1; }
+  if grep -nE 'retail-corpus|inventory\.tsv|sweep-out|sweep-counts' "$file"; then
+    printf '%s\n' 'the play doc names a private corpus path' >&2
+    return 1
+  fi
+}
+
+# The real doc must satisfy the pin, and a scratch copy with the Dinamic layout
+# line deleted must fail the same check.
+case_doc_play() {
+  check_play_doc "$PROJECT_ROOT/docs/c64gs-play.md" ||
+    die 'the play doc does not satisfy its needles'
+  mkdir -p "$CASE/tree/docs"
+  cp "$PROJECT_ROOT/docs/c64gs-play.md" "$CASE/tree/docs/c64gs-play.md"
+  edit "$CASE/tree/docs/c64gs-play.md" '/Dinamic (hardware type 17)/d'
+  if check_play_doc "$CASE/tree/docs/c64gs-play.md"; then
+    die 'a scratch play doc with the Dinamic layout deleted still passes'
   fi
 }
 
@@ -2452,9 +2578,12 @@ check 'the version check refuses a rights review without its title' \
 check 'the version check refuses a literal core version' \
   case_version integrations/libretro/admiral64_adapter.c \
     "s/= A64_VERSION;/= \"$OTHER_VERSION\";/" 'admiral64_adapter.c lacks the line'
+check 'version sync leaves the historical receipts' case_version_receipts
+check 'release-please parses the pr JSON to a number' case_release_please_pr
 check 'the speed floor matches the gate' case_speed_floor
 check 'the Deck runbook names the steps, the keys and the order' case_doc_runbook
 check 'the checklist holds the gates and ends at authorization' case_doc_checklist
+check 'the releasing doc names the parsed PR and the receipt exclusion' case_doc_releasing
 check 'the maintainer workflow documents the fast check, --case and the Docker cache' \
   case_doc_maintainer
 check 'the documents name no private path and only real scripts' case_doc_paths

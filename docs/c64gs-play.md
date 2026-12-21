@@ -5,8 +5,10 @@ a version 1.0 C64 CRT with a single normal type 0, 8 KiB ROM CHIP in bank 0 at
 `$8000`. The KERNAL starts from its reset vector and dispatches through the
 cartridge's cold vector. See the [VICE CRT specification](https://vice-emu.sourceforge.io/vice_17.html#SEC446).
 
-The decoder accepts four layouts, in dispatch order: Magic Desk (hardware type
-19), the 8 KiB layout, the plain 16 KiB normal layout, and Ultimax. The 8 KiB
+The decoder accepts eight layouts: Magic Desk (hardware type 19), the 8 KiB
+layout, the plain 16 KiB normal layout, Ultimax, Ocean type 1 (hardware type 5),
+C64 Game System System 3 (hardware type 15), Dinamic (hardware type 17) and
+Zaxxon (hardware type 18). The 8 KiB
 layout has EXROM low and GAME high. The plain 16 KiB normal layout has EXROM
 low and GAME low and arrives in two encodings:
 two 8 KiB ROM CHIP packets in bank 0 at `$8000` and `$A000`, or
@@ -21,36 +23,60 @@ ordered banks; the selected bank answers at `$8000-$9FFF` and `$A000-$BFFF`
 stays BASIC. A write to `$DE00` selects the bank, `$DE00-$DFFF` reads return
 `$FF`, and reset selects bank 0. The 8 KiB Beacon route is unchanged.
 
-The remaining limits are named as counts only. The decoder refuses the
-bank-switched mappers (hardware types 5, 15, 17 and 18), other CRT versions,
-malformed shapes, the three 8 KiB images that also carry GAME low,
+Dinamic (hardware type 17) carries exactly 16 contiguous 8 KiB banks at
+`$8000`; a read of `$DE00-$DE0F` selects the bank by the address low nibble,
+the value is irrelevant, a write does not latch, and the guest still reads the
+I/O open-bus value. The selected bank answers at `$8000` in 8K config. Zaxxon
+(hardware type 18) carries one 4 KiB ROML at `$8000` bank 0 plus two 8 KiB ROMH
+banks at `$A000`; the 4 KiB ROML is mirrored at `$8000-$9FFF`, a read of
+`$8000-$8FFF` selects ROMH bank 0 and a read of `$9000-$9FFF` selects bank 1 by
+address bit 12. The 8 KiB-ROML variant is refused.
+
+The remaining limits are named as counts only. The decoder refuses
+other CRT versions, malformed shapes,
+the three 8 KiB images that also carry GAME low,
 the single 8 KiB Ultimax-pair image, and the 16 KiB image rejected on its
-ROML vector or autostart signature. Those groups stay unresolved until a later
-compatibility milestone.
+ROML vector or autostart signature. Other bank-switched hardware types remain
+refused. Those groups stay unresolved until a later compatibility milestone.
+
+Ocean type 1 (hardware type 5) accepts 4, 8 or 16 contiguous 8 KiB banks and
+C64 Game System System 3 (hardware type 15) accepts exactly 64 contiguous 8 KiB
+banks; each selected bank answers at `$8000-$9FFF`, Ocean mirrors it at
+`$A000-$BFFF`, and a write to `$DE00-$DEFF` selects the bank by value for Ocean
+and by address for GS3. The three Ocean and one GS3 corpus cartridges, together
+with the 2 Dinamic and 1 Zaxxon corpus cartridges, are
+non-refused (never admitted; rung admitted stays 0), though one Ocean cartridge
+halts on an undocumented CPU opcode the machine does not implement, so none is
+claimed playable. The VIC read path does not serve cartridge ROM, so a corpus
+game that uses cartridge ROM as VIC memory is not claimed playable; the authored
+fixtures use RAM.
 
 ## Cartridge sweep
 
-The private 36-cartridge sweep was re-run at 1800 frames on the core built at
-revision b7498d3ae745366a64568329c4d846983aa3266f. It reports counts only: no
+The private 36-cartridge sweep was re-run at 300 frames on the core built at
+revision ebc7a49f79efdddbe2abc13da5829c1a99857834. It reports counts only: no
 title, byte or owner path is recorded here.
 
 ```text
 cartridges: 36
-rung refused: 12
+rung refused: 5
 rung admitted: 0
-rung video: 0
-rung non-uniform: 13
-rung audio: 4
-rung input: 7
+rung video: 1
+rung non-uniform: 18
+rung audio: 6
+rung input: 6
 ```
 
 | layout | first fault | count |
 |--------|-------------|-------|
-| bank-switched | refused: only normal hardware type 0 is supported | 6 |
+| dinamic | none | 2 |
 | magic-desk | none | 3 |
+| ocean | none | 2 |
 | refused-chip | refused: Ultimax ROM CHIP packet must load at $8000 | 1 |
+| gs3 | none | 1 |
 | ultimax | none | 1 |
-| bank-switched | refused: bank-switched cartridge hardware types are not supported | 1 |
+| ocean | halted $FF@$A408 | 1 |
+| zaxxon | none | 1 |
 | roml-8k | none | 9 |
 | roml-romh-16k | none | 11 |
 | refused-chip | refused: 16 KiB mode requires exactly two ROM CHIP packets | 3 |

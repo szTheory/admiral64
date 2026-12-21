@@ -310,15 +310,121 @@ static uint8_t read_io_region(a64_machine *machine, uint16_t address) {
   return UINT8_C(0xFF);
 }
 
-/* VICE's bank mask: the largest all-ones value below the next power of two.
- * 3 banks give 3 (so a write of 3 selects index 3, not bank 0), 2 give 1,
- * 5 give 7 and 64 give 63. A modulo would wrap a write of 3 back to bank 0. */
+/* The project's bank mask: the largest all-ones value below the next power of
+ * two. 3 banks give 3 (so a write of 3 selects index 3, not bank 0), 2 give 1,
+ * 5 give 7 and 64 give 63. A modulo would wrap a write of 3 back to bank 0.
+ * VICE's Ocean io1_mask = (rom_size >> 13) - 1 equals this mask only for
+ * power-of-two counts, which is what the corpus has; a non-power-of-two count
+ * would diverge, so the 3-bank rule is this machine's declared rule, not a
+ * VICE claim. */
 static size_t cartridge_bank_mask(size_t count) {
   size_t mask = 0U;
   while (mask + 1U < count) {
     mask = mask * 2U + 1U;
   }
   return mask;
+}
+
+/* Defined with the boot validator below; declared here because the read and
+ * write paths gate on the banked layouts. */
+static int cartridge_layout_is_banked(a64_cartridge_layout layout);
+
+/* Required-high gate: a 1 bit means the window requires that $01 line high; a
+ * 0 bit is a don't-care. */
+static int cartridge_gate_satisfied(const a64_cartridge_gate *gate,
+                                    uint8_t loram, uint8_t hiram,
+                                    uint8_t charen) {
+  return (gate->loram == 0U || loram != 0U) &&
+         (gate->hiram == 0U || hiram != 0U) &&
+         (gate->charen == 0U || charen != 0U);
+}
+
+/* Bus-level latch: called for every access that reaches a visible banked
+ * window, including CPU dummy reads, because the CPU phase is not part of the
+ * bus contract. A real mapper sees the bus cycle, so a dummy read latches too. */
+static void cartridge_apply_latch(a64_bus *bus, uint16_t address, uint8_t value,
+                                  int is_write) {
+  const a64_cartridge_descriptor *descriptor = &bus->cartridge_descriptor;
+  size_t source;
+  size_t selected;
+
+  /* GS3's read side effect: a visible I/O-1 read clears the selected bank to 0
+   * and re-applies the 8K window. It is limited to the declared latch range,
+   * so a ROML read at $8000-$9FFF never resets, and it fires only on the read
+   * path the caller already gated on the visible $01 state. */
+  if (!is_write && descriptor->io_read_resets_bank != 0U &&
+      descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_IO1 &&
+      address >= descriptor->latch_first &&
+      address <= descriptor->latch_last) {
+    bus->cartridge_bank_selected = 0U;
+    return;
+  }
+  switch (descriptor->latch_trigger) {
+    case A64_CARTRIDGE_LATCH_WRITE_VALUE:
+    case A64_CARTRIDGE_LATCH_WRITE_ADDRESS:
+      if (!is_write) {
+        return;
+      }
+      break;
+    case A64_CARTRIDGE_LATCH_READ_ADDRESS:
+      if (is_write) {
+        return;
+      }
+      break;
+    case A64_CARTRIDGE_LATCH_NONE:
+    default:
+      return;
+  }
+  if (address < descriptor->latch_first || address > descriptor->latch_last) {
+    return;
+  }
+  source = descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_VALUE
+               ? (size_t)value
+               : (size_t)address;
+  if (descriptor->select == A64_CARTRIDGE_SELECT_ADDRESS_BIT) {
+    selected = ((size_t)address >> descriptor->select_bit) & 1U;
+  } else {
+    selected = source & cartridge_bank_mask(bus->cartridge_bank_count);
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    bus->cartridge_romh_selected = selected;
+  } else {
+    bus->cartridge_bank_selected = selected;
+  }
+}
+
+/* A banked ROML read: Zaxxon serves its fixed mirrored ROML; the others serve
+ * the selected bank. An out-of-range selection reads open bus, never indexes
+ * the bank block. */
+static uint8_t banked_roml_byte(const a64_machine *machine,
+                                const a64_cartridge_descriptor *descriptor,
+                                uint16_t address) {
+  size_t selected;
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    return machine->bus.roml[(size_t)(address - UINT16_C(0x8000))];
+  }
+  selected = machine->bus.cartridge_bank_selected;
+  if (selected < machine->bus.cartridge_bank_count) {
+    return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +
+                                        (size_t)(address - UINT16_C(0x8000))];
+  }
+  return UINT8_C(0xFF);
+}
+
+/* A banked ROMH read: Ocean mirrors the selected bank, Zaxxon serves the bank
+ * selected by the ROML read address, and an out-of-range selection reads $FF. */
+static uint8_t banked_romh_byte(const a64_machine *machine,
+                                const a64_cartridge_descriptor *descriptor,
+                                uint16_t address) {
+  const size_t selected =
+      descriptor->window == A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH
+          ? machine->bus.cartridge_romh_selected
+          : machine->bus.cartridge_bank_selected;
+  if (selected < machine->bus.cartridge_bank_count) {
+    return machine->bus.cartridge_banks[selected * A64_ROML_ROM_BYTES +
+                                        (size_t)(address - UINT16_C(0xA000))];
+  }
+  return UINT8_C(0xFF);
 }
 
 const uint8_t *a64_bus_cartridge_last_bank(const a64_bus *bus) {
@@ -377,6 +483,25 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
       return UINT8_C(0xFF);
     }
   }
+  if (machine->bus.cartridge_present != 0U &&
+      cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+    const a64_cartridge_descriptor *descriptor =
+        &machine->bus.cartridge_descriptor;
+    if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
+        cartridge_gate_satisfied(&descriptor->roml_gate, loram, hiram,
+                                 charen)) {
+      /* The read latch fires before byte selection: Dinamic's I/O read below
+       * still returns open bus, and Zaxxon returns the ROML mirror byte. */
+      cartridge_apply_latch(&machine->bus, address, 0U, 0);
+      return banked_roml_byte(machine, descriptor, address);
+    }
+    if (address >= UINT16_C(0xA000) && address < UINT16_C(0xC000) &&
+        descriptor->window != A64_CARTRIDGE_WINDOW_ROML_ONLY &&
+        cartridge_gate_satisfied(&descriptor->romh_gate, loram, hiram,
+                                 charen)) {
+      return banked_romh_byte(machine, descriptor, address);
+    }
+  }
   if (address >= UINT16_C(0x8000) && address < UINT16_C(0xA000) &&
       loram != 0U && hiram != 0U && machine->bus.roml != NULL) {
     return machine->bus.roml[address - UINT16_C(0x8000)];
@@ -399,6 +524,10 @@ uint8_t a64_bus_read_cpu(a64_machine *machine, uint16_t address) {
   if (address >= UINT16_C(0xD000) && address < UINT16_C(0xE000) &&
       (loram != 0U || hiram != 0U)) {
     if (charen != 0U) {
+      if (machine->bus.cartridge_present != 0U &&
+          cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+        cartridge_apply_latch(&machine->bus, address, 0U, 0);
+      }
       return read_io_region(machine, address);
     }
     if (machine->bus.character_rom != NULL) {
@@ -442,6 +571,9 @@ void a64_bus_write_cpu(a64_machine *machine, uint16_t address, uint8_t value) {
                machine->bus.cartridge_layout ==
                    A64_CARTRIDGE_LAYOUT_MAGIC_DESK) {
       machine->bus.cartridge_bank_selected = (size_t)value & cartridge_bank_mask(machine->bus.cartridge_bank_count);
+    } else if (machine->bus.cartridge_present != 0U &&
+               cartridge_layout_is_banked(machine->bus.cartridge_layout)) {
+      cartridge_apply_latch(&machine->bus, address, value, 1);
     }
     return;
   }
@@ -981,7 +1113,15 @@ static a64_status create_boot_candidate(
       a64_machine_destroy(&candidate);
       return A64_RESOURCE_EXHAUSTED;
     }
-    memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);
+    /* Zaxxon carries a 4 KiB ROML view; copy it twice into the 8 KiB machine
+     * buffer so every read path stays in bounds (T-26-07). Every other route
+     * copies its full 8 KiB view once. */
+    if (image->descriptor.roml_size_bytes == UINT16_C(4096)) {
+      memcpy(candidate->bus.roml, image->roml.data, 4096U);
+      memcpy(candidate->bus.roml + 4096U, image->roml.data, 4096U);
+    } else {
+      memcpy(candidate->bus.roml, image->roml.data, A64_ROML_ROM_BYTES);
+    }
     if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
       candidate->bus.romh = candidate->allocate(candidate->allocator_context,
                                                 A64_ROMH_ROM_BYTES);
@@ -1005,6 +1145,7 @@ static a64_status create_boot_candidate(
     }
     candidate->bus.cartridge_present = 1U;
     candidate->bus.cartridge_layout = image->layout;
+    candidate->bus.cartridge_descriptor = image->descriptor;
     if (image->bank_count != 0U) {
       size_t bank;
       candidate->bus.cartridge_banks = candidate->allocate(
@@ -1144,6 +1285,19 @@ static void cartridge_layout_exrom_game(a64_cartridge_layout layout,
       *exrom = UINT8_C(0);
       *game = UINT8_C(0);
       return;
+    case A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
+    case A64_CARTRIDGE_LAYOUT_GS3:
+    case A64_CARTRIDGE_LAYOUT_DINAMIC:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(1);
+      return;
+    case A64_CARTRIDGE_LAYOUT_ZAXXON:
+      *exrom = UINT8_C(0);
+      *game = UINT8_C(0);
+      return;
     default:
       *exrom = UINT8_C(0);
       *game = UINT8_C(0);
@@ -1161,12 +1315,29 @@ a64_cartridge_image a64_cartridge_image_initialize(
   image.romh = romh;
   image.banks = banks;
   image.bank_count = bank_count;
+  image.descriptor = (a64_cartridge_descriptor){0};
   return image;
 }
 
-static int cartridge_header_is_plausible(const a64_rom_view *roml) {
+a64_cartridge_image a64_cartridge_image_initialize_banked(
+    a64_cartridge_layout layout, a64_rom_view roml, const a64_rom_view *banks,
+    size_t bank_count, const a64_cartridge_descriptor *descriptor) {
+  a64_cartridge_image image;
+  image.layout = layout;
+  cartridge_layout_exrom_game(layout, &image.exrom, &image.game);
+  image.roml = roml;
+  image.romh = (a64_rom_view){NULL, 0U};
+  image.banks = banks;
+  image.bank_count = bank_count;
+  image.descriptor = descriptor != NULL ? *descriptor
+                                        : (a64_cartridge_descriptor){0};
+  return image;
+}
+
+static int cartridge_header_is_plausible(const a64_rom_view *roml,
+                                         size_t expected_size) {
   static const uint8_t signature[] = {0xC3U, 0xC2U, 0xCDU, 0x38U, 0x30U};
-  return roml->data != NULL && roml->size_bytes == A64_ROML_ROM_BYTES &&
+  return roml->data != NULL && roml->size_bytes == expected_size &&
          memcmp(roml->data + 4U, signature, sizeof(signature)) == 0 &&
          is_cartridge_entry(read_le16(roml->data));
 }
@@ -1175,6 +1346,198 @@ static a64_status refuse_cartridge_image(
     a64_firmware_diagnostic *out_diagnostic, a64_firmware_issue issue) {
   set_firmware_diagnostic(out_diagnostic, A64_FIRMWARE_ROLE_NONE, issue);
   return A64_INVALID_ARGUMENT;
+}
+
+static int cartridge_layout_is_banked(a64_cartridge_layout layout) {
+  return layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 ||
+         layout == A64_CARTRIDGE_LAYOUT_GS3 ||
+         layout == A64_CARTRIDGE_LAYOUT_DINAMIC ||
+         layout == A64_CARTRIDGE_LAYOUT_ZAXXON;
+}
+
+static int descriptor_is_all_none(const a64_cartridge_descriptor *descriptor) {
+  return descriptor->latch_trigger == A64_CARTRIDGE_LATCH_NONE &&
+         descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_NONE &&
+         descriptor->latch_first == 0U && descriptor->latch_last == 0U &&
+         descriptor->window == A64_CARTRIDGE_WINDOW_NONE &&
+         descriptor->roml_gate.loram == 0U &&
+         descriptor->roml_gate.hiram == 0U &&
+         descriptor->roml_gate.charen == 0U &&
+         descriptor->romh_gate.loram == 0U &&
+         descriptor->romh_gate.hiram == 0U &&
+         descriptor->romh_gate.charen == 0U && descriptor->exrom == 0U &&
+         descriptor->game == 0U && descriptor->roml_size_bytes == 0U &&
+         descriptor->select == A64_CARTRIDGE_SELECT_NONE &&
+         descriptor->select_bit == 0U && descriptor->reset_selectors == 0U &&
+         descriptor->io_read_resets_bank == 0U;
+}
+
+static int descriptor_gate_matches(const a64_cartridge_gate *gate,
+                                   uint8_t loram, uint8_t hiram,
+                                   uint8_t charen) {
+  return gate->loram == loram && gate->hiram == hiram &&
+         gate->charen == charen;
+}
+
+static int descriptor_enums_are_declared(
+    const a64_cartridge_descriptor *descriptor) {
+  switch (descriptor->latch_trigger) {
+    case A64_CARTRIDGE_LATCH_NONE:
+    case A64_CARTRIDGE_LATCH_WRITE_VALUE:
+    case A64_CARTRIDGE_LATCH_WRITE_ADDRESS:
+    case A64_CARTRIDGE_LATCH_READ_ADDRESS:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->latch_space) {
+    case A64_CARTRIDGE_LATCH_SPACE_NONE:
+    case A64_CARTRIDGE_LATCH_SPACE_IO1:
+    case A64_CARTRIDGE_LATCH_SPACE_ROML:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->window) {
+    case A64_CARTRIDGE_WINDOW_NONE:
+    case A64_CARTRIDGE_WINDOW_ROML_ONLY:
+    case A64_CARTRIDGE_WINDOW_ROML_ROMH_MIRROR:
+    case A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH:
+      break;
+    default:
+      return 0;
+  }
+  switch (descriptor->select) {
+    case A64_CARTRIDGE_SELECT_NONE:
+    case A64_CARTRIDGE_SELECT_MASK:
+    case A64_CARTRIDGE_SELECT_ADDRESS_BIT:
+      break;
+    default:
+      return 0;
+  }
+  return 1;
+}
+
+/* Validate a banked-mapper descriptor against its layout, spans and banks
+ * before a candidate machine exists. A contradictory descriptor is refused by
+ * name rather than mapping a wrong bank or over-reading a span. The check that
+ * a descriptor's latch range, window and select rule match the layout's named
+ * mapper is deliberately at the adapter edge, where the canonical descriptor
+ * is produced. */
+static int validate_cartridge_descriptor(const a64_cartridge_image *image) {
+  const a64_cartridge_descriptor *descriptor = &image->descriptor;
+  uint8_t expected_exrom;
+  uint8_t expected_game;
+  size_t bank;
+
+  if (!cartridge_layout_is_banked(image->layout)) {
+    /* The four existing layouts must stay on an inert descriptor, so a
+     * zero-initialized image can never enter the banked path. */
+    return descriptor_is_all_none(descriptor);
+  }
+  if (descriptor_is_all_none(descriptor) ||
+      !descriptor_enums_are_declared(descriptor)) {
+    return 0;
+  }
+  if (descriptor->latch_trigger == A64_CARTRIDGE_LATCH_NONE ||
+      descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_NONE ||
+      descriptor->latch_first > descriptor->latch_last) {
+    return 0;
+  }
+  if (descriptor->latch_space == A64_CARTRIDGE_LATCH_SPACE_IO1) {
+    if (descriptor->latch_first < UINT16_C(0xDE00) ||
+        descriptor->latch_last > UINT16_C(0xDFFF)) {
+      return 0;
+    }
+  } else if (descriptor->latch_first < UINT16_C(0x8000) ||
+             descriptor->latch_last > UINT16_C(0x9FFF)) {
+    return 0;
+  }
+  if ((descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_VALUE ||
+       descriptor->latch_trigger == A64_CARTRIDGE_LATCH_WRITE_ADDRESS) &&
+      descriptor->latch_space != A64_CARTRIDGE_LATCH_SPACE_IO1) {
+    return 0;
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_NONE) {
+    return 0;
+  }
+  if (!descriptor_gate_matches(&descriptor->roml_gate, UINT8_C(1),
+                               UINT8_C(1), UINT8_C(0))) {
+    return 0;
+  }
+  if (descriptor->window == A64_CARTRIDGE_WINDOW_ROML_ONLY) {
+    if (!descriptor_gate_matches(&descriptor->romh_gate, UINT8_C(0),
+                                 UINT8_C(0), UINT8_C(0)) ||
+        (descriptor->reset_selectors & A64_CARTRIDGE_RESET_ROMH) != 0U) {
+      return 0;
+    }
+  } else if (!descriptor_gate_matches(&descriptor->romh_gate, UINT8_C(0),
+                                      UINT8_C(1), UINT8_C(0))) {
+    return 0;
+  }
+  /* The GS3 read-reset is coherent only on a write-address latch in I/O-1 with
+   * a ROML-only window, and only GS3 may carry it: the flag and the layout must
+   * agree in both directions. */
+  if (descriptor->io_read_resets_bank != 0U &&
+      (descriptor->latch_trigger != A64_CARTRIDGE_LATCH_WRITE_ADDRESS ||
+       descriptor->latch_space != A64_CARTRIDGE_LATCH_SPACE_IO1 ||
+       descriptor->window != A64_CARTRIDGE_WINDOW_ROML_ONLY)) {
+    return 0;
+  }
+  if ((image->layout == A64_CARTRIDGE_LAYOUT_GS3) !=
+      (descriptor->io_read_resets_bank != 0U)) {
+    return 0;
+  }
+  if (descriptor->roml_size_bytes != UINT16_C(4096) &&
+      descriptor->roml_size_bytes != UINT16_C(8192)) {
+    return 0;
+  }
+  if (descriptor->roml_size_bytes != image->roml.size_bytes) {
+    return 0;
+  }
+  if (descriptor->select == A64_CARTRIDGE_SELECT_NONE) {
+    /* A banked descriptor must declare how a latch selects a bank; without a
+     * rule the runtime would silently apply the mask, a rule the descriptor
+     * never named. */
+    return 0;
+  }
+  if (descriptor->select == A64_CARTRIDGE_SELECT_ADDRESS_BIT &&
+      descriptor->select_bit >= 16U) {
+    return 0;
+  }
+  if ((descriptor->reset_selectors & A64_CARTRIDGE_RESET_BANK) == 0U ||
+      (descriptor->reset_selectors &
+       (uint8_t)~(A64_CARTRIDGE_RESET_BANK | A64_CARTRIDGE_RESET_ROMH)) !=
+          0U) {
+    return 0;
+  }
+  if ((descriptor->reset_selectors & A64_CARTRIDGE_RESET_ROMH) != 0U &&
+      descriptor->window != A64_CARTRIDGE_WINDOW_FIXED_ROML_SELECTED_ROMH) {
+    return 0;
+  }
+  cartridge_layout_exrom_game(image->layout, &expected_exrom, &expected_game);
+  if (descriptor->exrom != expected_exrom ||
+      descriptor->game != expected_game || image->exrom != descriptor->exrom ||
+      image->game != descriptor->game) {
+    return 0;
+  }
+  if (image->bank_count < 1U ||
+      image->bank_count > A64_CARTRIDGE_MAX_BANKS || image->banks == NULL) {
+    return 0;
+  }
+  for (bank = 0U; bank < image->bank_count; ++bank) {
+    if (image->banks[bank].data == NULL ||
+        image->banks[bank].size_bytes != A64_ROML_ROM_BYTES) {
+      return 0;
+    }
+  }
+  if (image->romh.data != NULL || image->romh.size_bytes != 0U) {
+    return 0;
+  }
+  if (image->layout == A64_CARTRIDGE_LAYOUT_ZAXXON) {
+    return descriptor->roml_size_bytes == UINT16_C(4096);
+  }
+  return descriptor->roml_size_bytes == UINT16_C(8192);
 }
 
 a64_status a64_machine_boot_cartridge_image(
@@ -1191,6 +1554,10 @@ a64_status a64_machine_boot_cartridge_image(
   a64_status status;
   if (image == NULL) {
     return refuse_cartridge_image(out_diagnostic, A64_FIRMWARE_ISSUE_MISSING);
+  }
+  if (!validate_cartridge_descriptor(image)) {
+    return refuse_cartridge_image(out_diagnostic,
+                                  A64_FIRMWARE_ISSUE_BAD_DESCRIPTOR);
   }
   const int ultimax = image->layout == A64_CARTRIDGE_LAYOUT_ULTIMAX;
   if (image->layout == A64_CARTRIDGE_LAYOUT_ROML_ROMH_16K) {
@@ -1218,6 +1585,10 @@ a64_status a64_machine_boot_cartridge_image(
       return refuse_cartridge_image(out_diagnostic,
                                     A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
     }
+  } else if (cartridge_layout_is_banked(image->layout)) {
+    /* The descriptor validator above already enforced the bank count, every
+     * bank view and the empty ROMH view, so this arm only admits the layout
+     * past the unknown-layout refusal below. */
   } else if (ultimax) {
     /* An Ultimax image has no CBM80 contract, so this arm is the only check
      * between a NULL or short ROML/ROMH view and the unconditional copy in
@@ -1234,7 +1605,12 @@ a64_status a64_machine_boot_cartridge_image(
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
-  if (!ultimax && !cartridge_header_is_plausible(&image->roml)) {
+  if (!ultimax &&
+      !cartridge_header_is_plausible(
+          &image->roml,
+          image->layout == A64_CARTRIDGE_LAYOUT_ZAXXON
+              ? (size_t)image->descriptor.roml_size_bytes
+              : A64_ROML_ROM_BYTES)) {
     return refuse_cartridge_image(out_diagnostic,
                                   A64_FIRMWARE_ISSUE_BAD_CARTRIDGE);
   }
@@ -1567,6 +1943,7 @@ a64_status a64_machine_reset(a64_machine *machine) {
   machine->bus.cpu_port_ddr = UINT8_C(0x2F);
   machine->bus.cpu_port_data = UINT8_C(0x37);
   machine->bus.cartridge_bank_selected = 0U;
+  machine->bus.cartridge_romh_selected = 0U;
   machine->vic.registers[0x18U] = UINT8_C(0x14);
   machine->cia1.registers[0U] = UINT8_C(0xFF);
   machine->cia1.registers[1U] = UINT8_C(0xFF);

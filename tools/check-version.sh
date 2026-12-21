@@ -21,7 +21,8 @@ bad() {
 # records historical versions by design, and the version tool's self-test
 # carries an example version, so neither is a version site.
 named=$(git -C "$root" grep -noIE 'admiral64[- ]v[0-9]+\.[0-9]+\.[0-9]+' \
-  -- . ':(exclude)CHANGELOG.md' ':(exclude)tools/set-version.sh') || named=
+  -- . ':(exclude)CHANGELOG.md' ':(exclude)tools/set-version.sh' \
+       ':(exclude)release/receipts/') || named=
 wrong=$(printf '%s\n' "$named" | awk -v want="v$version" '
   NF && substr($0, length($0) - length(want) + 1) != want')
 [ -z "$wrong" ] || bad "these differ from $version:

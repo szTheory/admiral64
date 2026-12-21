@@ -61,7 +61,8 @@ perl -pi -e "s/^display_version = \"[0-9]+\.[0-9]+\.[0-9]+\"$/display_version = 
   "$PROJECT_ROOT/integrations/libretro/admiral64_libretro.info"
 
 git -C "$PROJECT_ROOT" grep -lIE 'admiral64(-| )v[0-9]+\.[0-9]+\.[0-9]+' \
-  -- . ':(exclude)CHANGELOG.md' ':(exclude)tools/set-version.sh' |
+  -- . ':(exclude)CHANGELOG.md' ':(exclude)tools/set-version.sh' \
+       ':(exclude)release/receipts/' |
   while IFS= read -r file; do
     rewrite_archive_names "$PROJECT_ROOT/$file" "$version"
   done

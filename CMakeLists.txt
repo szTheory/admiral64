@@ -26,6 +26,10 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-16k-single.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ultimax.crt"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-magic-desk.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-ocean.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-gs3.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-dinamic.crt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cartridges/normal-zaxxon.crt"
     DESTINATION "${A64_CARTRIDGE_FIXTURES_DIR}")
   add_custom_target(cartridge_fixtures)
   if(NOT WIN32)
@@ -45,6 +49,17 @@ add_library(admiral64::machine ALIAS admiral64_machine)
 target_include_directories(admiral64_machine PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
+
+# The CRT decoder is a pure bytes-to-spans translation unit. It is defined at
+# the top level so the differential matrix and the native tracer can link it
+# with -DA64_BUILD_LIBRETRO=OFF.
+add_library(admiral64_crt_decode STATIC integrations/libretro/crt_decode.c)
+target_include_directories(admiral64_crt_decode PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_compile_options(admiral64_crt_decode PRIVATE
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
 
 if(A64_BUILD_SDL3)
   find_package(SDL3 3.2 CONFIG REQUIRED)
@@ -71,10 +86,12 @@ if(A64_BUILD_LIBRETRO)
   set_target_properties(admiral64_machine PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
   add_library(admiral64_libretro MODULE
-    integrations/libretro/admiral64_adapter.c)
+    integrations/libretro/admiral64_adapter.c
+    integrations/libretro/firmware_issue_names.c)
   target_include_directories(admiral64_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/integrations/libretro")
-  target_link_libraries(admiral64_libretro PRIVATE admiral64::machine)
+  target_link_libraries(admiral64_libretro PRIVATE
+    admiral64::machine admiral64_crt_decode)
   target_compile_definitions(admiral64_libretro PRIVATE A64_VERSION="${PROJECT_VERSION}")
   target_compile_definitions(admiral64_libretro PRIVATE _POSIX_C_SOURCE=200809L)
   target_compile_options(admiral64_libretro PRIVATE -Wall -Wextra -Wpedantic)
@@ -134,8 +151,29 @@ if(A64_BUILD_LIBRETRO)
         "$<TARGET_FILE:admiral64_libretro>"
         "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
     set_tests_properties(libretro_abi_magic_desk PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_ocean
+      COMMAND libretro_abi_test cartridge-ocean
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ocean.crt")
+    set_tests_properties(libretro_abi_ocean PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_gs3
+      COMMAND libretro_abi_test cartridge-gs3
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
+    set_tests_properties(libretro_abi_gs3 PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_dinamic
+      COMMAND libretro_abi_test cartridge-dinamic
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-dinamic.crt")
+    set_tests_properties(libretro_abi_dinamic PROPERTIES TIMEOUT 45)
+    add_test(NAME libretro_abi_zaxxon
+      COMMAND libretro_abi_test cartridge-zaxxon
+        "$<TARGET_FILE:admiral64_libretro>"
+        "${A64_CARTRIDGE_FIXTURES_DIR}/normal-zaxxon.crt")
+    set_tests_properties(libretro_abi_zaxxon PROPERTIES TIMEOUT 45)
     add_dependencies(libretro_abi_test cartridge_fixtures)
-    add_executable(cartridge_sweep tests/cartridge_sweep.c)
+    add_executable(cartridge_sweep tests/cartridge_sweep.c
+      tests/cartridge_classify.c)
     target_include_directories(cartridge_sweep PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"
       "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -203,7 +241,8 @@ if(BUILD_TESTING)
   set_tests_properties(cpu_undocumented PROPERTIES TIMEOUT 10)
 
   add_executable(native_cartridge_test tests/native_cartridge.c)
-  target_link_libraries(native_cartridge_test PRIVATE admiral64::machine)
+  target_link_libraries(native_cartridge_test PRIVATE
+    admiral64::machine admiral64_crt_decode)
   add_test(NAME native_cartridge_boot COMMAND native_cartridge_test)
   set_tests_properties(native_cartridge_boot PROPERTIES TIMEOUT 5)
   add_test(NAME native_cartridge_halt COMMAND native_cartridge_test --halt)
@@ -225,6 +264,71 @@ if(BUILD_TESTING)
     COMMAND native_cartridge_test --magic-desk
       "${A64_CARTRIDGE_FIXTURES_DIR}/normal-magic-desk.crt")
   set_tests_properties(native_cartridge_magic_desk PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_ocean
+    COMMAND native_cartridge_test --ocean
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-ocean.crt")
+  set_tests_properties(native_cartridge_ocean PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_gs3
+    COMMAND native_cartridge_test --gs3
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-gs3.crt")
+  set_tests_properties(native_cartridge_gs3 PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_dinamic
+    COMMAND native_cartridge_test --dinamic
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-dinamic.crt")
+  set_tests_properties(native_cartridge_dinamic PROPERTIES TIMEOUT 10)
+  add_test(NAME native_cartridge_zaxxon
+    COMMAND native_cartridge_test --zaxxon
+      "${A64_CARTRIDGE_FIXTURES_DIR}/normal-zaxxon.crt")
+  set_tests_properties(native_cartridge_zaxxon PROPERTIES TIMEOUT 10)
+
+  # The end-to-end tracer links the extracted decoder directly, so it builds
+  # and runs in the cheap preflight without the libretro core.
+  add_executable(native_mapper_test tests/native_mapper.c
+    tests/cartridge_classify.c
+    integrations/libretro/firmware_issue_names.c)
+  target_compile_options(native_mapper_test PRIVATE
+    $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
+  target_link_libraries(native_mapper_test PRIVATE
+    admiral64::machine admiral64_crt_decode)
+  add_test(NAME native_mapper_tracer COMMAND native_mapper_test --tracer)
+  set_tests_properties(native_mapper_tracer PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_tracer_ocean
+    COMMAND native_mapper_test --tracer-ocean)
+  set_tests_properties(native_mapper_tracer_ocean PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_tracer_gs3
+    COMMAND native_mapper_test --tracer-gs3)
+  set_tests_properties(native_mapper_tracer_gs3 PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_tracer_dinamic
+    COMMAND native_mapper_test --tracer-dinamic)
+  set_tests_properties(native_mapper_tracer_dinamic PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_tracer_zaxxon
+    COMMAND native_mapper_test --tracer-zaxxon)
+  set_tests_properties(native_mapper_tracer_zaxxon PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_issue_name COMMAND native_mapper_test --issue-name)
+  set_tests_properties(native_mapper_issue_name PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_contract COMMAND native_mapper_test --contract)
+  set_tests_properties(native_mapper_contract PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_descriptor COMMAND native_mapper_test --descriptor)
+  set_tests_properties(native_mapper_descriptor PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_banked COMMAND native_mapper_test --banked)
+  set_tests_properties(native_mapper_banked PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_latch COMMAND native_mapper_test --latch)
+  set_tests_properties(native_mapper_latch PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_preflight COMMAND native_mapper_test --preflight)
+  set_tests_properties(native_mapper_preflight PROPERTIES TIMEOUT 10)
+  add_test(NAME native_mapper_zaxxon COMMAND native_mapper_test --zaxxon)
+  set_tests_properties(native_mapper_zaxxon PROPERTIES TIMEOUT 10)
+
+  # The differential matrix links the decoder and compiles the sweep's own
+  # classifier source, so the two implementations are compared without either
+  # depending on the libretro core.
+  add_executable(crt_decode_matrix_test tests/crt_decode_matrix.c
+    tests/cartridge_classify.c)
+  target_compile_options(crt_decode_matrix_test PRIVATE
+    $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
+  target_link_libraries(crt_decode_matrix_test PRIVATE admiral64_crt_decode)
+  add_test(NAME crt_decode_matrix COMMAND crt_decode_matrix_test)
+  set_tests_properties(crt_decode_matrix PROPERTIES TIMEOUT 10)
 
   add_executable(original_material_test tests/original_material.c)
   target_link_libraries(original_material_test PRIVATE admiral64::machine)

@@ -3,8 +3,13 @@
 #include "fixtures/cartridge_decode.h"
 #include "fixtures/cartridge_decode_ultimax.h"
 #include "fixtures/cartridge_decode_magic_desk.h"
+#include "fixtures/cartridge_decode_ocean.h"
+#include "fixtures/cartridge_decode_gs3.h"
+#include "fixtures/cartridge_decode_dinamic.h"
+#include "fixtures/cartridge_decode_zaxxon.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
+#include "../integrations/libretro/crt_decode.h"
 
 #ifndef A64_CARTRIDGE_DECODE_PRESENT
 #error "capture the pinned VICE 3.9 $01 decode table: tests/fixtures/cartridge_decode.h lacks A64_CARTRIDGE_DECODE_PRESENT"
@@ -16,6 +21,22 @@
 
 #ifndef A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT
 #error "capture the pinned VICE 3.9 Magic Desk decode table: tests/fixtures/cartridge_decode_magic_desk.h lacks A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT; re-derive it with tools/capture-cartridge-decode-magic-desk.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_OCEAN_PRESENT
+#error "capture the pinned VICE 3.9 Ocean decode table: tests/fixtures/cartridge_decode_ocean.h lacks A64_CARTRIDGE_DECODE_OCEAN_PRESENT; re-derive it with tools/capture-cartridge-decode-ocean.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_GS3_PRESENT
+#error "capture the pinned VICE 3.9 GS3 decode table: tests/fixtures/cartridge_decode_gs3.h lacks A64_CARTRIDGE_DECODE_GS3_PRESENT; re-derive it with tools/capture-cartridge-decode-gs3.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_DINAMIC_PRESENT
+#error "capture the pinned VICE 3.9 Dinamic decode table: tests/fixtures/cartridge_decode_dinamic.h lacks A64_CARTRIDGE_DECODE_DINAMIC_PRESENT; re-derive it with tools/capture-cartridge-decode-dinamic.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_ZAXXON_PRESENT
+#error "capture the pinned VICE 3.9 Zaxxon decode table: tests/fixtures/cartridge_decode_zaxxon.h lacks A64_CARTRIDGE_DECODE_ZAXXON_PRESENT; re-derive it with tools/capture-cartridge-decode-zaxxon.sh"
 #endif
 
 #include <stdio.h>
@@ -399,6 +420,320 @@ static const char *const decode_magic_desk_table_d020_witness[4] = {
     "DECODE_MAGIC_DESK_TABLE_D020_ROW_2",
     "DECODE_MAGIC_DESK_TABLE_D020_ROW_3"};
 
+/* Stable per-row witnesses for the Ocean table's own column invariants. */
+static const char *const decode_ocean_table_8000_witness[6] = {
+    "DECODE_OCEAN_TABLE_8000_ROW_0", "DECODE_OCEAN_TABLE_8000_ROW_1",
+    "DECODE_OCEAN_TABLE_8000_ROW_2", "DECODE_OCEAN_TABLE_8000_ROW_3",
+    "DECODE_OCEAN_TABLE_8000_ROW_4", "DECODE_OCEAN_TABLE_8000_ROW_5"};
+static const char *const decode_ocean_table_a000_witness[6] = {
+    "DECODE_OCEAN_TABLE_A000_ROW_0", "DECODE_OCEAN_TABLE_A000_ROW_1",
+    "DECODE_OCEAN_TABLE_A000_ROW_2", "DECODE_OCEAN_TABLE_A000_ROW_3",
+    "DECODE_OCEAN_TABLE_A000_ROW_4", "DECODE_OCEAN_TABLE_A000_ROW_5"};
+static const char *const decode_ocean_table_d020_witness[6] = {
+    "DECODE_OCEAN_TABLE_D020_ROW_0", "DECODE_OCEAN_TABLE_D020_ROW_1",
+    "DECODE_OCEAN_TABLE_D020_ROW_2", "DECODE_OCEAN_TABLE_D020_ROW_3",
+    "DECODE_OCEAN_TABLE_D020_ROW_4", "DECODE_OCEAN_TABLE_D020_ROW_5"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same six writes. The
+ * $DE00 column is recorded but never asserted because the latch is write-only
+ * and the capture reads open bus there. Row 0 is the no-trigger reset; rows 1
+ * and 2 select bank 0 and bank 15 by value; row 3 masks $FF to 15; row 4 is the
+ * $DEFF range-top write; row 5 is the $DF00 out-of-range-address no-latch. */
+static int decode_sweep_ocean(a64_machine *machine, const uint8_t table[24]) {
+  static const uint8_t bank_8000[6] = {0x09U, 0x09U, 0x4FU,
+                                       0x4FU, 0x09U, 0x09U};
+  for (unsigned row = 0U; row < 6U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_ocean_table_8000_witness[row]) ||
+        !require(table[row * 4U + 1U] == bank_8000[row],
+                 decode_ocean_table_a000_witness[row]) ||
+        !require((table[row * 4U + 2U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 2U] != 0x7CU,
+                 decode_ocean_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x09U,
+               "DECODE_OCEAN_MIRROR")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 15U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_OCEAN_VALUE") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x4FU,
+               "DECODE_OCEAN_A000")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_OCEAN_MASK")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDEFFU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_RANGE_TOP")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDF00U, 5U);
+  return require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 "DECODE_OCEAN_NO_LATCH");
+}
+
+/* Stable per-row witnesses for the GS3 table's own column invariants. */
+static const char *const decode_gs3_table_8000_witness[9] = {
+    "DECODE_GS3_TABLE_8000_ROW_0", "DECODE_GS3_TABLE_8000_ROW_1",
+    "DECODE_GS3_TABLE_8000_ROW_2", "DECODE_GS3_TABLE_8000_ROW_3",
+    "DECODE_GS3_TABLE_8000_ROW_4", "DECODE_GS3_TABLE_8000_ROW_5",
+    "DECODE_GS3_TABLE_8000_ROW_6", "DECODE_GS3_TABLE_8000_ROW_7",
+    "DECODE_GS3_TABLE_8000_ROW_8"};
+static const char *const decode_gs3_table_a000_witness[9] = {
+    "DECODE_GS3_TABLE_A000_ROW_0", "DECODE_GS3_TABLE_A000_ROW_1",
+    "DECODE_GS3_TABLE_A000_ROW_2", "DECODE_GS3_TABLE_A000_ROW_3",
+    "DECODE_GS3_TABLE_A000_ROW_4", "DECODE_GS3_TABLE_A000_ROW_5",
+    "DECODE_GS3_TABLE_A000_ROW_6", "DECODE_GS3_TABLE_A000_ROW_7",
+    "DECODE_GS3_TABLE_A000_ROW_8"};
+static const char *const decode_gs3_table_d020_witness[9] = {
+    "DECODE_GS3_TABLE_D020_ROW_0", "DECODE_GS3_TABLE_D020_ROW_1",
+    "DECODE_GS3_TABLE_D020_ROW_2", "DECODE_GS3_TABLE_D020_ROW_3",
+    "DECODE_GS3_TABLE_D020_ROW_4", "DECODE_GS3_TABLE_D020_ROW_5",
+    "DECODE_GS3_TABLE_D020_ROW_6", "DECODE_GS3_TABLE_D020_ROW_7",
+    "DECODE_GS3_TABLE_D020_ROW_8"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same nine writes and
+ * reads. The $DE00 column is recorded but never asserted: VICE returns 0 on a
+ * read while the machine returns open bus, and a read resets the bank, so the
+ * witness is the post-read bank in the $8000 column. */
+static int decode_sweep_gs3(a64_machine *machine, const uint8_t table[36]) {
+  static const uint8_t bank_8000[9] = {0x09U, 0x09U, 0x7FU, 0x41U, 0x09U,
+                                       0x7FU, 0x7FU, 0x7FU, 0x09U};
+  for (unsigned row = 0U; row < 9U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_gs3_table_8000_witness[row]) ||
+        !require(table[row * 4U + 1U] == 0x94U,
+                 decode_gs3_table_a000_witness[row]) ||
+        !require((table[row * 4U + 2U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 2U] != 0x7CU,
+                 decode_gs3_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x94U,
+               "DECODE_GS3_A000_BASIC")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_ADDRESS")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE01U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x41U,
+               "DECODE_GS3_VALUE_IGNORED")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE40U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_GS3_MIRROR")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE7FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_MIRROR_HIGH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDF00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_NO_LATCH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x7FU,
+               "DECODE_GS3_BANK_63")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  return require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 "DECODE_GS3_READ_RESET");
+}
+
+/* Stable per-row witnesses for the Dinamic table's own column invariants. */
+static const char *const decode_dinamic_table_8000_witness[8] = {
+    "DECODE_DINAMIC_TABLE_8000_ROW_0", "DECODE_DINAMIC_TABLE_8000_ROW_1",
+    "DECODE_DINAMIC_TABLE_8000_ROW_2", "DECODE_DINAMIC_TABLE_8000_ROW_3",
+    "DECODE_DINAMIC_TABLE_8000_ROW_4", "DECODE_DINAMIC_TABLE_8000_ROW_5",
+    "DECODE_DINAMIC_TABLE_8000_ROW_6", "DECODE_DINAMIC_TABLE_8000_ROW_7"};
+static const char *const decode_dinamic_table_d020_witness[8] = {
+    "DECODE_DINAMIC_TABLE_D020_ROW_0", "DECODE_DINAMIC_TABLE_D020_ROW_1",
+    "DECODE_DINAMIC_TABLE_D020_ROW_2", "DECODE_DINAMIC_TABLE_D020_ROW_3",
+    "DECODE_DINAMIC_TABLE_D020_ROW_4", "DECODE_DINAMIC_TABLE_D020_ROW_5",
+    "DECODE_DINAMIC_TABLE_D020_ROW_6", "DECODE_DINAMIC_TABLE_D020_ROW_7"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same eight rows. The
+ * trigger read-return column is recorded but never asserted because the latch
+ * is a read side effect, VICE returns open bus there, and the machine returns
+ * its own open bus value. Row 0 is the no-trigger reset; rows 1-3 select banks
+ * 0, 15 and 3 by the read address; row 4 is $DE10 (outside the latch range);
+ * row 5 is $DF00 (outside the device); row 6 is a write that must not latch;
+ * row 7 reselects bank 15. */
+static int decode_sweep_dinamic(a64_machine *machine, const uint8_t table[32]) {
+  static const uint8_t bank_8000[8] = {0x09U, 0x09U, 0x4FU, 0x43U,
+                                       0x43U, 0x43U, 0x43U, 0x4FU};
+  for (unsigned row = 0U; row < 8U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_dinamic_table_8000_witness[row]) ||
+        !require((table[row * 4U + 1U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 1U] != 0x7CU,
+                 decode_dinamic_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_DINAMIC_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xDE00U) == 0xFFU,
+               "DECODE_DINAMIC_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_DINAMIC_BANK_0")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE0FU) == 0xFFU,
+               "DECODE_DINAMIC_BANK_15_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_DINAMIC_BANK_15")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE03U) == 0xFFU,
+               "DECODE_DINAMIC_BANK_3_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_BANK_3")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE10U) == 0xFFU,
+               "DECODE_DINAMIC_DE10_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_DE10_NO_LATCH")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDF00U) == 0xFFU,
+               "DECODE_DINAMIC_DF00_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_DF00_NO_LATCH")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 15U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x43U,
+               "DECODE_DINAMIC_NO_WRITE_LATCH")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0xDE0FU) == 0xFFU,
+               "DECODE_DINAMIC_BANK_15_AGAIN_READ_FF") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_DINAMIC_BANK_15_AGAIN")) {
+    return 0;
+  }
+  return 1;
+}
+
+/* Stable per-row witnesses for the Zaxxon table's own column invariants. */
+static const char *const decode_zaxxon_table_a000_witness[6] = {
+    "DECODE_ZAXXON_TABLE_A000_ROW_0", "DECODE_ZAXXON_TABLE_A000_ROW_1",
+    "DECODE_ZAXXON_TABLE_A000_ROW_2", "DECODE_ZAXXON_TABLE_A000_ROW_3",
+    "DECODE_ZAXXON_TABLE_A000_ROW_4", "DECODE_ZAXXON_TABLE_A000_ROW_5"};
+static const char *const decode_zaxxon_table_select_witness[6] = {
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_0", "DECODE_ZAXXON_TABLE_SELECT_ROW_1",
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_2", "DECODE_ZAXXON_TABLE_SELECT_ROW_3",
+    "DECODE_ZAXXON_TABLE_SELECT_ROW_4", "DECODE_ZAXXON_TABLE_SELECT_ROW_5"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same six rows. The
+ * $A000 column proves the ROMH select; the equal row 1/2 and row 3/4 select
+ * bytes prove the 4 KiB ROML mirror. Row 0 is the no-trigger reset; rows 1 and
+ * 3 select ROMH bank 0 by address bit 12 clear; rows 2 and 4 select bank 1 by
+ * bit 12 set; row 5 reads $A000 with no select read, so the bank stays 1. */
+static int decode_sweep_zaxxon(a64_machine *machine, const uint8_t table[24]) {
+  static const uint8_t romh_a000[6] = {0x50U, 0x50U, 0x51U,
+                                       0x50U, 0x51U, 0x51U};
+  static const uint8_t select_read[6] = {0x00U, 0x09U, 0x09U,
+                                         0x00U, 0x00U, 0x00U};
+  for (unsigned row = 0U; row < 6U; ++row) {
+    if (!require(table[row * 4U + 1U] == romh_a000[row],
+                 decode_zaxxon_table_a000_witness[row]) ||
+        !require(table[row * 4U] == select_read[row],
+                 decode_zaxxon_table_select_witness[row])) {
+      return 0;
+    }
+  }
+  if (!require(table[1U * 4U] == table[2U * 4U],
+               decode_zaxxon_table_select_witness[2]) ||
+      !require(table[3U * 4U] == table[4U * 4U],
+               decode_zaxxon_table_select_witness[4])) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_RESET_ROMH_0") ||
+      !require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_ZAXXON_SELECT_0_READ") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_ROMH_0")) {
+    return 0;
+  }
+  /* Assert the mirror before the select-1 row: both observe the high half's
+   * first byte, so a broken mirror must fail at DECODE_ZAXXON_MIRROR rather
+   * than being masked by the subsuming select-1 read. */
+  {
+    const uint8_t low = a64_bus_read_cpu(machine, 0x8000U);
+    const uint8_t high = a64_bus_read_cpu(machine, 0x9000U);
+    if (!require(low == high && low == 0x09U, "DECODE_ZAXXON_MIRROR")) {
+      return 0;
+    }
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x9000U) == 0x09U,
+               "DECODE_ZAXXON_SELECT_1_READ") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+               "DECODE_ZAXXON_ROMH_SELECT")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x8FFFU) == 0x00U,
+               "DECODE_ZAXXON_SELECT_0_READ_LOW") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x50U,
+               "DECODE_ZAXXON_ROMH_0_AGAIN")) {
+    return 0;
+  }
+  if (!require(a64_bus_read_cpu(machine, 0x9FFFU) == 0x00U,
+               "DECODE_ZAXXON_SELECT_1_READ_LOW") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+               "DECODE_ZAXXON_ROMH_1_AGAIN")) {
+    return 0;
+  }
+  return require(a64_bus_read_cpu(machine, 0xA000U) == 0x51U,
+                 "DECODE_ZAXXON_NO_SELECT");
+}
+
 /* The committed capture is the independent reference: assert its own column
  * invariants first, then drive the machine. The $DE00 column is recorded but
  * never asserted because the latch is write-only and the capture reads open
@@ -555,6 +890,151 @@ static int test_decode(void) {
                "the Magic Desk image boots for the decode sweep") ||
       !decode_sweep_magic_desk(machine, a64_cartridge_decode_magic_desk)) {
     goto done;
+  }
+
+  {
+    /* A 16-bank Ocean block is 128 KiB, so it is a static local, never a stack
+     * array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks 1..15
+     * carry 0x40 + bank at offset 0, so bank 15 reads 0x4F. */
+    static uint8_t ocean_banks[16][A64_ROML_ROM_BYTES];
+    a64_rom_view ocean_views[16];
+    a64_cartridge_descriptor ocean_descriptor;
+    image_roml_initialize(ocean_banks[0]);
+    for (unsigned bank = 1U; bank < 16U; ++bank) {
+      memset(ocean_banks[bank], 0, A64_ROML_ROM_BYTES);
+      ocean_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 16U; ++bank) {
+      ocean_views[bank] =
+          (a64_rom_view){ocean_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(
+                     A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, &ocean_descriptor) == 1,
+                 "the Ocean layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1,
+        (a64_rom_view){ocean_banks[0], A64_ROML_ROM_BYTES}, ocean_views, 16U,
+        &ocean_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Ocean image boots for the decode sweep") ||
+        !decode_sweep_ocean(machine, a64_cartridge_decode_ocean)) {
+      goto done;
+    }
+  }
+
+  {
+    /* A 64-bank GS3 block is 512 KiB, so it is a static local, never a stack
+     * array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks 1..63
+     * carry 0x40 + bank at offset 0, so bank 63 reads 0x7F. */
+    static uint8_t gs3_banks[64][A64_ROML_ROM_BYTES];
+    a64_rom_view gs3_views[64];
+    a64_cartridge_descriptor gs3_descriptor;
+    image_roml_initialize(gs3_banks[0]);
+    for (unsigned bank = 1U; bank < 64U; ++bank) {
+      memset(gs3_banks[bank], 0, A64_ROML_ROM_BYTES);
+      gs3_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 64U; ++bank) {
+      gs3_views[bank] = (a64_rom_view){gs3_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_GS3,
+                                               &gs3_descriptor) == 1,
+                 "the GS3 layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_GS3,
+        (a64_rom_view){gs3_banks[0], A64_ROML_ROM_BYTES}, gs3_views, 64U,
+        &gs3_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the GS3 image boots for the decode sweep") ||
+        !decode_sweep_gs3(machine, a64_cartridge_decode_gs3)) {
+      goto done;
+    }
+  }
+
+  {
+    /* A 16-bank Dinamic block is 128 KiB, so it is a static local, never a
+     * stack array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks
+     * 1..15 carry 0x40 + bank at offset 0, so bank 15 reads 0x4F and bank 3
+     * reads 0x43. */
+    static uint8_t dinamic_banks[16][A64_ROML_ROM_BYTES];
+    a64_rom_view dinamic_views[16];
+    a64_cartridge_descriptor dinamic_descriptor;
+    image_roml_initialize(dinamic_banks[0]);
+    for (unsigned bank = 1U; bank < 16U; ++bank) {
+      memset(dinamic_banks[bank], 0, A64_ROML_ROM_BYTES);
+      dinamic_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 16U; ++bank) {
+      dinamic_views[bank] =
+          (a64_rom_view){dinamic_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_DINAMIC,
+                                               &dinamic_descriptor) == 1,
+                 "the Dinamic layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_DINAMIC,
+        (a64_rom_view){dinamic_banks[0], A64_ROML_ROM_BYTES}, dinamic_views,
+        16U, &dinamic_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Dinamic image boots for the decode sweep") ||
+        !decode_sweep_dinamic(machine, a64_cartridge_decode_dinamic)) {
+      goto done;
+    }
+  }
+
+  {
+    /* The Zaxxon image is a 4 KiB ROML mirrored at $8000-$9FFF plus two 8 KiB
+     * ROMH banks at $A000. The ROML is a static 4 KiB block, never an 8 KiB
+     * view; the machine copies it twice at boot. ROMH bank 0 reads 0x50 and
+     * bank 1 reads 0x51 at $A000. */
+    static uint8_t zaxxon_roml[4096U];
+    static uint8_t zaxxon_banks[2][A64_ROML_ROM_BYTES];
+    a64_rom_view zaxxon_views[2];
+    a64_cartridge_descriptor zaxxon_descriptor;
+    memset(zaxxon_roml, 0, sizeof(zaxxon_roml));
+    zaxxon_roml[0U] = 0x09U;
+    zaxxon_roml[1U] = 0x80U;
+    zaxxon_roml[2U] = 0x09U;
+    zaxxon_roml[3U] = 0x80U;
+    zaxxon_roml[4U] = 0xC3U; /* CBM80 */
+    zaxxon_roml[5U] = 0xC2U;
+    zaxxon_roml[6U] = 0xCDU;
+    zaxxon_roml[7U] = 0x38U;
+    zaxxon_roml[8U] = 0x30U;
+    zaxxon_roml[9U] = 0x4CU; /* JMP $8009 */
+    zaxxon_roml[10U] = 0x09U;
+    zaxxon_roml[11U] = 0x80U;
+    memset(zaxxon_banks[0], 0, A64_ROML_ROM_BYTES);
+    memset(zaxxon_banks[1], 0, A64_ROML_ROM_BYTES);
+    zaxxon_banks[0][0U] = 0x50U;
+    zaxxon_banks[1][0U] = 0x51U;
+    zaxxon_views[0] = (a64_rom_view){zaxxon_banks[0], A64_ROML_ROM_BYTES};
+    zaxxon_views[1] = (a64_rom_view){zaxxon_banks[1], A64_ROML_ROM_BYTES};
+    if (!require(a64_crt_descriptor_for_layout(A64_CARTRIDGE_LAYOUT_ZAXXON,
+                                               &zaxxon_descriptor) == 1 &&
+                     zaxxon_descriptor.roml_size_bytes == 4096U,
+                 "the Zaxxon layout has a 4096-byte ROML descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_ZAXXON,
+        (a64_rom_view){zaxxon_roml, sizeof(zaxxon_roml)}, zaxxon_views, 2U,
+        &zaxxon_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Zaxxon image boots for the decode sweep") ||
+        !decode_sweep_zaxxon(machine, a64_cartridge_decode_zaxxon)) {
+      goto done;
+    }
   }
   passed = 1;
 
@@ -1429,6 +1909,502 @@ done:
   return passed;
 }
 
+/* The authored Ocean fixture: four 8 KiB banks selected by a write to $DE00.
+ * Every bank carries the raw marker 0x40 + bank at $8200 and glyphs[bank % 4]
+ * at $8201; the bank-0 routine paints each selected glyph at $0400-$0403. */
+static int test_ocean(const char *crt_path) {
+  static const size_t fixture_bytes = 32896U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0BU, 0x0FU};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_OCEAN fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_OCEAN fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_OCEAN fixture is exactly 32896 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1 &&
+                   spans.bank_count == 4U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_OCEAN decodes as four type-1 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_OCEAN layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES}, spans.banks,
+      spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_OCEAN boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 4U,
+               "NATIVE_CARTRIDGE_OCEAN owns four ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_OCEAN reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_OCEAN advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  for (unsigned bank = 0U; bank < 4U; ++bank) {
+    a64_bus_write_cpu(machine, 0xDE00U, (uint8_t)bank);
+    if (!require(a64_bus_read_cpu(machine, 0x8200U) ==
+                     (uint8_t)(0x40U + bank),
+                 "NATIVE_CARTRIDGE_OCEAN bank marker")) {
+      goto done;
+    }
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_OCEAN painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_OCEAN resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_OCEAN reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_OCEAN produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+/* The authored GS3 fixture: 64 8 KiB banks selected by the write address in
+ * $DE00-$DE3F. Every bank carries 0x40 + bank at $8200 and glyphs[bank % 4] at
+ * $8201; the routine paints banks 0, 5, 63 and the post-read-reset bank 0 at
+ * $0400-$0403. The 512 KiB fixture is a heap block, never a stack local. */
+static int test_gs3(const char *crt_path) {
+  static const size_t fixture_bytes = 525376U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0FU, 0x31U};
+  static const uint16_t sampled_banks[3] = {0U, 5U, 63U};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_GS3 fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_GS3 fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_GS3 fixture is exactly 525376 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_GS3 &&
+                   spans.bank_count == 64U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_GS3 decodes as 64 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_GS3 layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, A64_ROML_ROM_BYTES}, spans.banks,
+      spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_GS3 boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 64U,
+               "NATIVE_CARTRIDGE_GS3 owns 64 ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_GS3 reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_GS3 advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  for (size_t index = 0U; index < 3U; ++index) {
+    const uint16_t bank = sampled_banks[index];
+    a64_bus_write_cpu(machine, (uint16_t)(0xDE00U + bank), 0U);
+    if (!require(a64_bus_read_cpu(machine, 0x8200U) ==
+                     (uint8_t)(0x40U + bank),
+                 "NATIVE_CARTRIDGE_GS3 bank marker")) {
+      goto done;
+    }
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_GS3 painted glyph column")) {
+      goto done;
+    }
+  }
+  a64_bus_write_cpu(machine, 0xDE3FU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x7FU,
+               "NATIVE_CARTRIDGE_GS3 bank 63 marker before the read reset")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE00U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_GS3 read reset returns to bank 0")) {
+    goto done;
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_GS3 resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_GS3 reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_GS3 produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+/* The authored Dinamic fixture: 16 8 KiB banks selected by a read of
+ * $DE00-$DE0F. Every bank carries the raw marker 0x40 + bank at $8200 and
+ * glyphs[bank % 4] at $8201; the bank-0 routine paints banks 0, 1 and 15 and
+ * the reselected bank 0 at $0400-$0403. The 128 KiB fixture is a heap block,
+ * never a stack local. */
+static int test_dinamic(const char *crt_path) {
+  static const size_t fixture_bytes = 131392U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x0FU, 0x31U};
+  uint8_t *container = NULL;
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  container = malloc(fixture_bytes);
+  if (!require(container != NULL,
+               "NATIVE_CARTRIDGE_DINAMIC fixture buffer allocates")) {
+    return 0;
+  }
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_DINAMIC fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_DINAMIC fixture is exactly 131392 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_DINAMIC &&
+                   spans.bank_count == 16U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_DINAMIC decodes as 16 type-17 banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1,
+               "NATIVE_CARTRIDGE_DINAMIC layout has a production descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_DINAMIC boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 16U,
+               "NATIVE_CARTRIDGE_DINAMIC owns 16 ordered banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_bank_selected == 0U,
+               "NATIVE_CARTRIDGE_DINAMIC reset selects bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_DINAMIC advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0xDE00U) == 0xFFU,
+               "NATIVE_CARTRIDGE_DINAMIC I/O read returns open bus") ||
+      !require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_DINAMIC bank 0 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE01U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x41U,
+               "NATIVE_CARTRIDGE_DINAMIC bank 1 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0xDE0FU);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x4FU,
+               "NATIVE_CARTRIDGE_DINAMIC bank 15 marker")) {
+    goto done;
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_DINAMIC painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_DINAMIC resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8200U) == 0x40U,
+               "NATIVE_CARTRIDGE_DINAMIC reset returns to bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_DINAMIC produces nonzero PCM");
+
+done:
+  free(container);
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
+/* The authored Zaxxon fixture: one 4 KiB ROML mirrored at $8000-$9FFF plus two
+ * 8 KiB ROMH banks selected by address bit 12. ROMH bank 0 carries 0x40 at
+ * $A200 and glyphs[0] at $A201; bank 1 carries 0x41 and glyphs[1]. The routine
+ * paints both banks at $0400-$0403. The 20592-byte fixture is a static block,
+ * never a stack local. */
+static int test_zaxxon(const char *crt_path) {
+  static const size_t fixture_bytes = 20592U;
+  static const uint8_t screen_codes[4] = {0x31U, 0x36U, 0x31U, 0x36U};
+  static uint8_t container[20592U];
+  a64_crt_spans spans;
+  a64_cartridge_descriptor descriptor;
+  uint8_t system[16384];
+  uint8_t character[A64_CHARACTER_ROM_BYTES];
+  const a64_firmware_set firmware = {
+      .basic = {system, A64_BASIC_ROM_BYTES},
+      .kernal = {system + A64_BASIC_ROM_BYTES, A64_KERNAL_ROM_BYTES},
+      .character = {character, sizeof(character)},
+  };
+  a64_firmware_diagnostic diagnostic;
+  a64_cartridge_image image;
+  a64_machine *machine = NULL;
+  uint8_t roml_byte;
+  int heard = 0;
+  int passed = 0;
+  FILE *file;
+  size_t size;
+  int eof;
+  int good_read;
+  int closed;
+
+  file = fopen(crt_path, "rb");
+  if (!require(file != NULL, "NATIVE_CARTRIDGE_ZAXXON fixture opens")) {
+    goto done;
+  }
+  size = fread(container, 1U, fixture_bytes, file);
+  eof = fgetc(file);
+  good_read = !ferror(file);
+  closed = fclose(file);
+  if (!require(size == fixture_bytes && eof == EOF && good_read && closed == 0,
+               "NATIVE_CARTRIDGE_ZAXXON fixture is exactly 20592 bytes plus "
+               "EOF")) {
+    goto done;
+  }
+  if (!require(a64_parse_crt(container, size, &spans) == NULL &&
+                   spans.layout == A64_CARTRIDGE_LAYOUT_ZAXXON &&
+                   spans.bank_count == 2U && spans.romh == NULL,
+               "NATIVE_CARTRIDGE_ZAXXON decodes as two type-18 ROMH banks") ||
+      !require(a64_crt_descriptor_for_layout(spans.layout, &descriptor) == 1 &&
+                   descriptor.roml_size_bytes == 4096U,
+               "NATIVE_CARTRIDGE_ZAXXON layout has a 4096-byte ROML "
+               "descriptor")) {
+    goto done;
+  }
+  a64_cartridge_firmware_initialize_text(system, character);
+  image = a64_cartridge_image_initialize_banked(
+      spans.layout, (a64_rom_view){spans.roml, descriptor.roml_size_bytes},
+      spans.banks, spans.bank_count, &descriptor);
+  if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                &diagnostic) == A64_OK,
+               "NATIVE_CARTRIDGE_ZAXXON boots through the text KERNAL") ||
+      !require(machine->bus.cartridge_bank_count == 2U,
+               "NATIVE_CARTRIDGE_ZAXXON owns two ordered ROMH banks") ||
+      !require(a64_machine_reset(machine) == A64_OK &&
+                   machine->bus.cartridge_romh_selected == 0U,
+               "NATIVE_CARTRIDGE_ZAXXON reset selects ROMH bank 0")) {
+    goto done;
+  }
+  for (unsigned frame = 0U; frame < 6U; ++frame) {
+    int16_t audio[1024U];
+    a64_advance_result result;
+    if (!require(a64_machine_advance_av(machine, A64_PAL_CYCLES_PER_FRAME,
+                                        audio,
+                                        sizeof(audio) / sizeof(audio[0]),
+                                        &result) == A64_OK &&
+                     result.frame_valid != 0U,
+                 "NATIVE_CARTRIDGE_ZAXXON advances a PAL frame")) {
+      goto done;
+    }
+    for (size_t sample = 0U; sample < result.audio_samples_produced; ++sample) {
+      heard |= audio[sample] != 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  roml_byte = a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0x9000U) == roml_byte,
+               "NATIVE_CARTRIDGE_ZAXXON ROML is mirrored at $9000")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 0 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x9000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 1 marker")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x8000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 0 reselects")) {
+    goto done;
+  }
+  (void)a64_bus_read_cpu(machine, 0x9000U);
+  if (!require(a64_bus_read_cpu(machine, 0xA200U) == 0x41U,
+               "NATIVE_CARTRIDGE_ZAXXON ROMH bank 1 reselects")) {
+    goto done;
+  }
+  for (unsigned index = 0U; index < 4U; ++index) {
+    if (!require(machine->bus.ram[0x0400U + index] == screen_codes[index],
+                 "NATIVE_CARTRIDGE_ZAXXON painted glyph column")) {
+      goto done;
+    }
+  }
+  if (!require(a64_machine_reset(machine) == A64_OK,
+               "NATIVE_CARTRIDGE_ZAXXON resets")) {
+    goto done;
+  }
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(machine->bus.cartridge_romh_selected == 0U &&
+                   a64_bus_read_cpu(machine, 0xA200U) == 0x40U,
+               "NATIVE_CARTRIDGE_ZAXXON reset returns to ROMH bank 0")) {
+    goto done;
+  }
+  passed = require(heard, "NATIVE_CARTRIDGE_ZAXXON produces nonzero PCM");
+
+done:
+  a64_machine_destroy(&machine);
+  return passed;
+}
+
 static int same_halt(const a64_cpu_halt *left, const a64_cpu_halt *right) {
   return left->halted == right->halted && left->opcode == right->opcode &&
          left->address == right->address &&
@@ -1558,6 +2534,18 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--magic-desk") == 0) {
     return test_magic_desk(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--ocean") == 0) {
+    return test_ocean(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--gs3") == 0) {
+    return test_gs3(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--dinamic") == 0) {
+    return test_dinamic(argv[2]) ? 0 : 1;
+  }
+  if (argc == 3 && strcmp(argv[1], "--zaxxon") == 0) {
+    return test_zaxxon(argv[2]) ? 0 : 1;
   }
   return argc == 2 && test_beacon(argv[1]) ? 0 : 1;
 }

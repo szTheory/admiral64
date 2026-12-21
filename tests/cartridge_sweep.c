@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "integrations/libretro/libretro.h"
+#include "tests/cartridge_classify.h"
 #include "tests/fixtures/cartridge_kernal.h"
 
 #include <admiral64/machine.h>
@@ -280,162 +281,17 @@ static uint8_t *read_cartridge(const char *path, size_t *size) {
   return bytes;
 }
 
-static uint16_t read_be16(const uint8_t *bytes) {
-  return (uint16_t)(((uint16_t)bytes[0] << 8U) | (uint16_t)bytes[1]);
-}
-
-static uint32_t read_be32(const uint8_t *bytes) {
-  return ((uint32_t)bytes[0] << 24U) | ((uint32_t)bytes[1] << 16U) |
-         ((uint32_t)bytes[2] << 8U) | (uint32_t)bytes[3];
-}
-
-/* One CHIP packet header at OFFSET matches the authored shape and loads at
- * LOAD. Every field is checked against the file length before it is read. */
-static int chip_matches(const uint8_t *bytes, size_t size, size_t offset,
-                        uint16_t load) {
-  const uint8_t *chip;
-  if (size < offset + CRT_CHIP_HEADER_BYTES) {
-    return 0;
-  }
-  chip = bytes + offset;
-  return memcmp(chip, "CHIP", 4U) == 0 &&
-         read_be32(chip + 4U) ==
-             (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) &&
-         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
-         read_be16(chip + 12U) == load &&
-         read_be16(chip + 14U) == (uint16_t)A64_ROML_ROM_BYTES;
-}
-
-/* One 16 KiB ROM CHIP packet at OFFSET: it declares 16 + 16384 bytes, uses
- * ROM type 0 and bank 0, loads at $8000 and holds both 8192-byte halves. */
-static int chip_matches_16k_single(const uint8_t *bytes, size_t size) {
-  const uint8_t *chip;
-  if (size < 64U + CRT_CHIP_HEADER_BYTES) {
-    return 0;
-  }
-  chip = bytes + 64U;
-  return memcmp(chip, "CHIP", 4U) == 0 &&
-         read_be32(chip + 4U) ==
-             (uint32_t)(CRT_CHIP_HEADER_BYTES + 2U * A64_ROML_ROM_BYTES) &&
-         read_be16(chip + 8U) == 0U && read_be16(chip + 10U) == 0U &&
-         read_be16(chip + 12U) == UINT16_C(0x8000) &&
-         read_be16(chip + 14U) == (uint16_t)(2U * A64_ROML_ROM_BYTES);
-}
-
-/* True when every one of the COUNT bytes at BYTES is zero. */
-static int bytes_are_zero(const uint8_t *bytes, size_t count) {
-  for (size_t i = 0U; i < count; ++i) {
-    if (bytes[i] != 0U) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-/* The exact accepted Ultimax shape: 16480 bytes with one CHIP at $8000 and a
- * second at $E000. A single 16 KiB CHIP or any other layout is not Ultimax. */
-static int chip_matches_ultimax(const uint8_t *bytes, size_t size) {
-  return size == CRT_16K_BYTES &&
-         chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
-         chip_matches(bytes, size, SECOND_CHIP_OFFSET, UINT16_C(0xE000));
-}
-
-/* Mirror the decoder's acceptance: hardware type 19 selects Magic Desk and the
- * EXROM/GAME pair is ignored, matching VICE. Zero reserved header bytes and a
- * contiguous run of distinct 8208-byte ROM CHIP packets declaring banks 0..N-1
- * for 2 <= N <= 64, in any packet order and at any load address, are required.
- * Keeping this in step with a64_parse_crt_magic_desk is what lets the sweep
- * name the layout the core actually plays; an exact-shape-only match would
- * report a playable 2-bank or 4-bank cartridge as `refused-chip`. */
-static int magic_desk_shape_matches(const uint8_t *bytes, size_t size) {
-  static const uint8_t chip_signature[] = {'C', 'H', 'I', 'P'};
-  const size_t chip = CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES;
-  unsigned seen[A64_CARTRIDGE_MAX_BANKS];
-  size_t offset = 64U;
-  size_t highest = 0U;
-  unsigned count = 0U;
-  if (read_be16(bytes + 0x16U) != UINT16_C(19) ||
-      !bytes_are_zero(bytes + 0x1AU, 6U)) {
-    return 0;
-  }
-  memset(seen, 0, sizeof(seen));
-  while (offset + chip <= size) {
-    const uint16_t bank = read_be16(bytes + offset + 10U);
-    if (memcmp(bytes + offset, chip_signature, sizeof(chip_signature)) != 0 ||
-        read_be32(bytes + offset + 4U) !=
-            (uint32_t)(CRT_CHIP_HEADER_BYTES + A64_ROML_ROM_BYTES) ||
-        read_be16(bytes + offset + 8U) != 0U ||
-        (size_t)bank >= A64_CARTRIDGE_MAX_BANKS || seen[bank] != 0U ||
-        read_be16(bytes + offset + 14U) != (uint16_t)A64_ROML_ROM_BYTES) {
-      return 0;
-    }
-    seen[bank] = 1U;
-    count += 1U;
-    if ((size_t)bank > highest) {
-      highest = (size_t)bank;
-    }
-    offset += chip;
-  }
-  if (offset != size || count < 2U) {
-    return 0;
-  }
-  for (size_t index = 0U; index <= highest; ++index) {
-    if (seen[index] == 0U) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
 /* Classify a cartridge from its raw header in the parent, never from the core
  * log or the child, so a killed child cannot erase or forge the layout. The
- * order matches the decoder's precedence. */
+ * pure tag decision lives in tests/cartridge_classify.c, so the differential
+ * matrix compiles the same function the sweep uses. */
 static void classify_file(const char *path, char *out, size_t capacity) {
-  static const char signature[] = "C64 CARTRIDGE   ";
   const char *name = strrchr(path, '/');
-  const char *tag = "refused-header";
   size_t size = 0U;
+  const char *tag;
   uint8_t *bytes = read_cartridge(path, &size);
   name = name == NULL ? path : name + 1;
-  if (bytes != NULL && size >= 64U && memcmp(bytes, signature, 16U) == 0 &&
-      read_be32(bytes + 0x10U) == 64U) {
-    const uint8_t exrom = bytes[0x18U];
-    const uint8_t game = bytes[0x19U];
-    if (read_be16(bytes + 0x14U) != UINT16_C(0x0100)) {
-      tag = "refused-version";
-    } else if (read_be16(bytes + 0x16U) == UINT16_C(19)) {
-      tag = magic_desk_shape_matches(bytes, size) ? "magic-desk"
-                                                  : "refused-chip";
-    } else if (exrom == 1U && game == 0U) {
-      if (read_be16(bytes + 0x16U) != 0U) {
-        tag = "bank-switched";
-      } else {
-        tag = size == CRT_16K_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
-                      chip_matches_ultimax(bytes, size)
-                  ? "ultimax"
-                  : "refused-chip";
-      }
-    } else if (!((exrom == 0U && game == 1U) || (exrom == 0U && game == 0U))) {
-      tag = "refused-mode";
-    } else if (read_be16(bytes + 0x16U) != 0U) {
-      tag = "bank-switched";
-    } else if (exrom == 0U && game == 1U) {
-      tag = size == CRT_BYTES && bytes_are_zero(bytes + 0x1AU, 6U) &&
-                    chip_matches(bytes, size, 64U, UINT16_C(0x8000))
-                ? "roml-8k"
-                : "refused-chip";
-    } else {
-      tag = bytes_are_zero(bytes + 0x1AU, 6U) &&
-                    ((size == CRT_16K_BYTES &&
-                      chip_matches(bytes, size, 64U, UINT16_C(0x8000)) &&
-                      chip_matches(bytes, size, SECOND_CHIP_OFFSET,
-                                   UINT16_C(0xA000))) ||
-                     (size == CRT_16K_SINGLE_BYTES &&
-                      chip_matches_16k_single(bytes, size)))
-                ? "roml-romh-16k"
-                : "refused-chip";
-    }
-  }
+  tag = a64_classify_crt_bytes(bytes, size);
   free(bytes);
   if (planted_layout_name != NULL && planted_layout != NULL &&
       strcmp(name, planted_layout_name) == 0) {
@@ -849,7 +705,8 @@ enum {
   CONTROL_CRASH,
   HALT_CRASH,
   CASE_COUNT,
-  FIXTURE_CASES = 5
+  FIXTURE_CASES = 9,
+  FIXTURE_ULTIMAX = 4
 };
 
 static const char *const case_names[CASE_COUNT] = {
@@ -935,7 +792,8 @@ static int run_fixture_script(const char *script, const char *directory) {
 static int self_test_cases(const char *core_path, const char *directory) {
   static const char *const fixture_names[FIXTURE_CASES] = {
       "normal-8k.crt", "normal-16k.crt", "normal-16k-single.crt",
-      "normal-magic-desk.crt", "normal-ultimax.crt"};
+      "normal-magic-desk.crt", "normal-ultimax.crt", "normal-ocean.crt",
+      "normal-gs3.crt", "normal-dinamic.crt", "normal-zaxxon.crt"};
   char paths[CASE_COUNT][PATH_BYTES];
   char *cartridges[CASE_COUNT + FIXTURE_CASES];
   char fixtures[PATH_BYTES];
@@ -963,7 +821,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   if (!expect(mkdir(fixtures, 0700) == 0 && mkdir(fixtures_again, 0700) == 0 &&
                   run_fixture_script(script, fixtures) &&
                   run_fixture_script(script, fixtures_again),
-              "the fixture script writes all five cartridges twice")) {
+              "the fixture script writes all nine cartridges twice")) {
     return 0;
   }
   for (size_t i = 0U; i < FIXTURE_CASES; ++i) {
@@ -987,7 +845,7 @@ static int self_test_cases(const char *core_path, const char *directory) {
   {
     size_t ultimax_size = 0U;
     uint8_t *ultimax =
-        read_cartridge(fixture_files[FIXTURE_CASES - 1U], &ultimax_size);
+        read_cartridge(fixture_files[FIXTURE_ULTIMAX], &ultimax_size);
     uint8_t *copy = ultimax == NULL ? NULL : malloc(ultimax_size);
     char tag[24];
     char path[PATH_BYTES];
@@ -1013,8 +871,11 @@ static int self_test_cases(const char *core_path, const char *directory) {
     free(copy);
     free(ultimax);
   }
-  /* The legacy bank-switched string must stay reachable: a genuine type-5
-   * image is still tagged bank-switched, not routed to a layout parser. */
+  /* The type-first arm reaches the Ocean parser: a one-CHIP type-5 copy of the
+   * 8 KiB fixture fails the 4/8/16 count and is refused-chip, while the
+   * genuine four-bank Ocean fixture is tagged ocean. Types 17 and 18 resolve
+   * to their own arms too: the Dinamic and Zaxxon fixtures are tagged dinamic
+   * and zaxxon and are non-refused. */
   {
     size_t eight_size = 0U;
     uint8_t *eight = read_cartridge(fixture_files[0], &eight_size);
@@ -1028,9 +889,10 @@ static int self_test_cases(const char *core_path, const char *directory) {
       (void)snprintf(path, sizeof(path), "%s/normal-type5.crt", fixtures);
       ok = write_file(fixtures, "normal-type5.crt", copy, eight_size);
       classify_file(path, tag, sizeof(tag));
-      ok = ok && strcmp(tag, "bank-switched") == 0;
+      ok = ok && strcmp(tag, "refused-chip") == 0;
     }
-    passed &= expect(ok, "a genuine type-5 image stays bank-switched");
+    passed &= expect(ok, "a one-CHIP type-5 image is refused-chip by the "
+                         "Ocean count");
     free(copy);
     free(eight);
   }
@@ -1176,6 +1038,20 @@ static int self_test_cases(const char *core_path, const char *directory) {
       row_has_layout(directory, "normal-magic-desk.crt", "magic-desk") &&
           row_is_not_refused(directory, "normal-magic-desk.crt"),
       "the Magic Desk fixture is admitted as magic-desk");
+  passed &= expect(row_has_layout(directory, "normal-ocean.crt", "ocean") &&
+                       row_is_not_refused(directory, "normal-ocean.crt"),
+                   "the Ocean fixture is admitted as ocean");
+  passed &= expect(row_has_layout(directory, "normal-gs3.crt", "gs3") &&
+                       row_is_not_refused(directory, "normal-gs3.crt"),
+                   "the GS3 fixture is admitted as gs3");
+  passed &= expect(
+      row_has_layout(directory, "normal-dinamic.crt", "dinamic") &&
+          row_is_not_refused(directory, "normal-dinamic.crt"),
+      "the Dinamic fixture is admitted as dinamic");
+  passed &= expect(
+      row_has_layout(directory, "normal-zaxxon.crt", "zaxxon") &&
+          row_is_not_refused(directory, "normal-zaxxon.crt"),
+      "the Zaxxon fixture is admitted as zaxxon");
   passed &= expect(row_has(directory, "stick.crt", "roml-8k", "input", "none",
                            "\t1\t1\t1\t0\t1"),
                    "a cartridge that reads the joystick reaches input");
@@ -1351,6 +1227,10 @@ static int self_test(const char *core_path) {
                                         "fixtures/normal-16k-single.crt",
                                         "fixtures/normal-magic-desk.crt",
                                         "fixtures/normal-ultimax.crt",
+                                        "fixtures/normal-ocean.crt",
+                                        "fixtures/normal-gs3.crt",
+                                        "fixtures/normal-dinamic.crt",
+                                        "fixtures/normal-zaxxon.crt",
                                         "fixtures/ultimax-malformed.crt",
                                         "fixtures/ultimax-type19.crt",
                                         "fixtures/normal-type5.crt",
@@ -1367,6 +1247,10 @@ static int self_test(const char *core_path) {
                                         "fixtures-again/normal-16k-single.crt",
                                         "fixtures-again/normal-magic-desk.crt",
                                         "fixtures-again/normal-ultimax.crt",
+                                        "fixtures-again/normal-ocean.crt",
+                                        "fixtures-again/normal-gs3.crt",
+                                        "fixtures-again/normal-dinamic.crt",
+                                        "fixtures-again/normal-zaxxon.crt",
                                         "fixtures",
                                         "fixtures-again",
                                         "planted/results.tsv",
@@ -1393,20 +1277,22 @@ static int self_test(const char *core_path) {
   }
   (void)snprintf(path, sizeof(path), "%s/c64gs", directory);
   a64_cartridge_firmware_initialize_text(system, character);
-  const int passed =
+  int passed =
       mkdir(path, 0700) == 0 &&
       write_file(path, "390852-01.u4", system, sizeof(system)) &&
       write_file(path, "901225-01.u5", character, sizeof(character)) &&
       self_test_cases(core_path, directory);
+  int cleanup_ok = 1;
   for (size_t i = 0U; i < ARRAY_LENGTH(case_names); ++i) {
     (void)snprintf(path, sizeof(path), "%s/%s", directory, case_names[i]);
-    (void)remove(path);
+    cleanup_ok &= remove(path) == 0;
   }
   for (size_t i = 0U; i < ARRAY_LENGTH(created); ++i) {
     (void)snprintf(path, sizeof(path), "%s/%s", directory, created[i]);
-    (void)remove(path);
+    cleanup_ok &= remove(path) == 0;
   }
-  (void)remove(directory);
+  cleanup_ok &= remove(directory) == 0;
+  passed &= expect(cleanup_ok, "the scratch directory is removed completely");
   (void)printf("cartridge_sweep self-test: %s\n", passed ? "passed" : "failed");
   return passed ? 0 : 1;
 }

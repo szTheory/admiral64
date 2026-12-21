@@ -20,7 +20,7 @@ jobs:
   # anything but success fails it.
   ci-required:
     name: ci-required
-    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native]
+    needs: [private-paths, beacon-authored, libfuturo, speed, cartridge-evidence, pal-native, mapper-gates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -44,7 +44,7 @@ jobs:
 
   beacon-authored:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,18 +143,42 @@ jobs:
         run: |
           tools/check-open-inputs.sh --stage "$RUNNER_TEMP/open-roms"
           printf 'A64_OPEN_ROMS_DIR=%s\n' "$RUNNER_TEMP/open-roms" >> "$GITHUB_ENV"
-      - name: Re-derive the three decode tables
+      - name: Re-derive the seven decode tables
         shell: bash
         run: |
           tools/capture-cartridge-decode.sh --check
           tools/capture-cartridge-decode-ultimax.sh --check
           tools/capture-cartridge-decode-magic-desk.sh --check
+          tools/capture-cartridge-decode-ocean.sh --check
+          tools/capture-cartridge-decode-ocean.sh --check
+          tools/capture-cartridge-decode-gs3.sh --check
+          tools/capture-cartridge-decode-gs3.sh --check
+          tools/capture-cartridge-decode-dinamic.sh --check
+          tools/capture-cartridge-decode-dinamic.sh --check
+          tools/capture-cartridge-decode-zaxxon.sh --check
+          tools/capture-cartridge-decode-zaxxon.sh --check
       - name: Prove a perturbed committed table fails its capture check
         run: tools/check-capture-mutant.sh
       - name: Prove the cartridge decode gate catches planted mutations
         shell: bash
         run: |
           A64_TEST_ROM_DIR="$A64_OPEN_ROMS_DIR" tools/check-cartridge-mutant.sh
+
+  # The sanitizer boundary and mapper mutation gates each configure and build
+  # their own temporary trees, so they run in a dedicated job rather than
+  # extending the already-packed pal-native step. check-fast.sh stays free of
+  # both for time.
+  mapper-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the ASan and UBSan boundary gate
+        run: tools/check-asan.sh
+      - name: Prove the mapper mutations fail at their named witnesses
+        run: tools/check-mapper-mutant.sh
 
   pal-native:
     runs-on: ubuntu-latest

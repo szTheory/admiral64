@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prove the three committed decode headers are load-bearing. Each capture
+# Prove the seven committed decode headers are load-bearing. Each capture
 # script is staged with a copy of its committed header, one byte of that header
 # is flipped, and the script's own --check must fail with the named mismatch
 # message rather than a timeout or crash. The baseline for every table is the
@@ -104,3 +104,11 @@ check_table cartridge-decode-ultimax \
   capture-cartridge-decode-ultimax.sh cartridge_decode_ultimax.h
 check_table cartridge-decode-magic-desk \
   capture-cartridge-decode-magic-desk.sh cartridge_decode_magic_desk.h
+check_table cartridge-decode-ocean \
+  capture-cartridge-decode-ocean.sh cartridge_decode_ocean.h
+check_table cartridge-decode-gs3 \
+  capture-cartridge-decode-gs3.sh cartridge_decode_gs3.h
+check_table cartridge-decode-dinamic \
+  capture-cartridge-decode-dinamic.sh cartridge_decode_dinamic.h
+check_table cartridge-decode-zaxxon \
+  capture-cartridge-decode-zaxxon.sh cartridge_decode_zaxxon.h
