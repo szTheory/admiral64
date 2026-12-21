@@ -143,12 +143,13 @@ jobs:
         run: |
           tools/check-open-inputs.sh --stage "$RUNNER_TEMP/open-roms"
           printf 'A64_OPEN_ROMS_DIR=%s\n' "$RUNNER_TEMP/open-roms" >> "$GITHUB_ENV"
-      - name: Re-derive the three decode tables
+      - name: Re-derive the five decode tables
         shell: bash
         run: |
           tools/capture-cartridge-decode.sh --check
           tools/capture-cartridge-decode-ultimax.sh --check
           tools/capture-cartridge-decode-magic-desk.sh --check
+          tools/capture-cartridge-decode-ocean.sh --check
       - name: Prove a perturbed committed table fails its capture check
         run: tools/check-capture-mutant.sh
       - name: Prove the cartridge decode gate catches planted mutations

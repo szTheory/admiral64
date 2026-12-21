@@ -3,6 +3,7 @@
 #include "fixtures/cartridge_decode.h"
 #include "fixtures/cartridge_decode_ultimax.h"
 #include "fixtures/cartridge_decode_magic_desk.h"
+#include "fixtures/cartridge_decode_ocean.h"
 #include "fixtures/cartridge_kernal.h"
 #include "../src/machine_internal.h"
 #include "../integrations/libretro/crt_decode.h"
@@ -17,6 +18,10 @@
 
 #ifndef A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT
 #error "capture the pinned VICE 3.9 Magic Desk decode table: tests/fixtures/cartridge_decode_magic_desk.h lacks A64_CARTRIDGE_DECODE_MAGIC_DESK_PRESENT; re-derive it with tools/capture-cartridge-decode-magic-desk.sh"
+#endif
+
+#ifndef A64_CARTRIDGE_DECODE_OCEAN_PRESENT
+#error "capture the pinned VICE 3.9 Ocean decode table: tests/fixtures/cartridge_decode_ocean.h lacks A64_CARTRIDGE_DECODE_OCEAN_PRESENT; re-derive it with tools/capture-cartridge-decode-ocean.sh"
 #endif
 
 #include <stdio.h>
@@ -400,6 +405,75 @@ static const char *const decode_magic_desk_table_d020_witness[4] = {
     "DECODE_MAGIC_DESK_TABLE_D020_ROW_2",
     "DECODE_MAGIC_DESK_TABLE_D020_ROW_3"};
 
+/* Stable per-row witnesses for the Ocean table's own column invariants. */
+static const char *const decode_ocean_table_8000_witness[6] = {
+    "DECODE_OCEAN_TABLE_8000_ROW_0", "DECODE_OCEAN_TABLE_8000_ROW_1",
+    "DECODE_OCEAN_TABLE_8000_ROW_2", "DECODE_OCEAN_TABLE_8000_ROW_3",
+    "DECODE_OCEAN_TABLE_8000_ROW_4", "DECODE_OCEAN_TABLE_8000_ROW_5"};
+static const char *const decode_ocean_table_a000_witness[6] = {
+    "DECODE_OCEAN_TABLE_A000_ROW_0", "DECODE_OCEAN_TABLE_A000_ROW_1",
+    "DECODE_OCEAN_TABLE_A000_ROW_2", "DECODE_OCEAN_TABLE_A000_ROW_3",
+    "DECODE_OCEAN_TABLE_A000_ROW_4", "DECODE_OCEAN_TABLE_A000_ROW_5"};
+static const char *const decode_ocean_table_d020_witness[6] = {
+    "DECODE_OCEAN_TABLE_D020_ROW_0", "DECODE_OCEAN_TABLE_D020_ROW_1",
+    "DECODE_OCEAN_TABLE_D020_ROW_2", "DECODE_OCEAN_TABLE_D020_ROW_3",
+    "DECODE_OCEAN_TABLE_D020_ROW_4", "DECODE_OCEAN_TABLE_D020_ROW_5"};
+
+/* The committed capture is the independent reference: assert its own column
+ * invariants first, then drive the machine through the same six writes. The
+ * $DE00 column is recorded but never asserted because the latch is write-only
+ * and the capture reads open bus there. Row 0 is the no-trigger reset; rows 1
+ * and 2 select bank 0 and bank 15 by value; row 3 masks $FF to 15; row 4 is the
+ * $DEFF range-top write; row 5 is the $DF00 out-of-range-address no-latch. */
+static int decode_sweep_ocean(a64_machine *machine, const uint8_t table[24]) {
+  static const uint8_t bank_8000[6] = {0x09U, 0x09U, 0x4FU,
+                                       0x4FU, 0x09U, 0x09U};
+  for (unsigned row = 0U; row < 6U; ++row) {
+    if (!require(table[row * 4U] == bank_8000[row],
+                 decode_ocean_table_8000_witness[row]) ||
+        !require(table[row * 4U + 1U] == bank_8000[row],
+                 decode_ocean_table_a000_witness[row]) ||
+        !require((table[row * 4U + 2U] & 0x0FU) == 0x0AU &&
+                     table[row * 4U + 2U] != 0x7CU,
+                 decode_ocean_table_d020_witness[row])) {
+      return 0;
+    }
+  }
+  a64_bus_write_cpu(machine, 0x0000U, 0x2FU);
+  a64_bus_write_cpu(machine, 0x0001U, 0x37U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_RESET_BANK_0") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x09U,
+               "DECODE_OCEAN_MIRROR")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_BANK_0")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 15U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_OCEAN_VALUE") ||
+      !require(a64_bus_read_cpu(machine, 0xA000U) == 0x4FU,
+               "DECODE_OCEAN_A000")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDE00U, 0xFFU);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x4FU,
+               "DECODE_OCEAN_MASK")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDEFFU, 0U);
+  if (!require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+               "DECODE_OCEAN_RANGE_TOP")) {
+    return 0;
+  }
+  a64_bus_write_cpu(machine, 0xDF00U, 5U);
+  return require(a64_bus_read_cpu(machine, 0x8000U) == 0x09U,
+                 "DECODE_OCEAN_NO_LATCH");
+}
+
 /* The committed capture is the independent reference: assert its own column
  * invariants first, then drive the machine. The $DE00 column is recorded but
  * never asserted because the latch is write-only and the capture reads open
@@ -556,6 +630,39 @@ static int test_decode(void) {
                "the Magic Desk image boots for the decode sweep") ||
       !decode_sweep_magic_desk(machine, a64_cartridge_decode_magic_desk)) {
     goto done;
+  }
+
+  {
+    /* A 16-bank Ocean block is 128 KiB, so it is a static local, never a stack
+     * array. Bank 0 carries the boot vectors, CBM80 and JMP loop; banks 1..15
+     * carry 0x40 + bank at offset 0, so bank 15 reads 0x4F. */
+    static uint8_t ocean_banks[16][A64_ROML_ROM_BYTES];
+    a64_rom_view ocean_views[16];
+    a64_cartridge_descriptor ocean_descriptor;
+    image_roml_initialize(ocean_banks[0]);
+    for (unsigned bank = 1U; bank < 16U; ++bank) {
+      memset(ocean_banks[bank], 0, A64_ROML_ROM_BYTES);
+      ocean_banks[bank][0U] = (uint8_t)(0x40U + bank);
+    }
+    for (unsigned bank = 0U; bank < 16U; ++bank) {
+      ocean_views[bank] =
+          (a64_rom_view){ocean_banks[bank], A64_ROML_ROM_BYTES};
+    }
+    if (!require(a64_crt_descriptor_for_layout(
+                     A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1, &ocean_descriptor) == 1,
+                 "the Ocean layout has a production descriptor")) {
+      goto done;
+    }
+    image = a64_cartridge_image_initialize_banked(
+        A64_CARTRIDGE_LAYOUT_OCEAN_TYPE_1,
+        (a64_rom_view){ocean_banks[0], A64_ROML_ROM_BYTES}, ocean_views, 16U,
+        &ocean_descriptor);
+    if (!require(a64_machine_boot_cartridge_image(&machine, &firmware, &image,
+                                                  &diagnostic) == A64_OK,
+                 "the Ocean image boots for the decode sweep") ||
+        !decode_sweep_ocean(machine, a64_cartridge_decode_ocean)) {
+      goto done;
+    }
   }
   passed = 1;
 
